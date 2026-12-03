@@ -1047,6 +1047,66 @@
             "maxLength": 300
           }
         },
+        "egressAllowByFeature": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "vcs": {
+              "type": ["array", "null"],
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[^,\\s]+$",
+                "maxLength": 300
+              }
+            },
+            "trackers": {
+              "type": ["array", "null"],
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[^,\\s]+$",
+                "maxLength": 300
+              }
+            },
+            "ci": {
+              "type": ["array", "null"],
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[^,\\s]+$",
+                "maxLength": 300
+              }
+            },
+            "notifications": {
+              "type": ["array", "null"],
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[^,\\s]+$",
+                "maxLength": 300
+              }
+            },
+            "imports": {
+              "type": ["array", "null"],
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[^,\\s]+$",
+                "maxLength": 300
+              }
+            },
+            "fastmock": {
+              "type": ["array", "null"],
+              "maxItems": 500,
+              "items": {
+                "type": "string",
+                "pattern": "^[^,\\s]+$",
+                "maxLength": 300
+              }
+            }
+          }
+        },
         "secretsKey": {
           "$ref": "#/definitions/passwordRef"
         },

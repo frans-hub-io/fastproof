@@ -30,6 +30,12 @@ pub const MAX_UPLOAD_WAIT: Duration = Duration::from_secs(1800);
 pub const BATCH: i64 = 10;
 /// Days finished deliveries are kept.
 pub const KEEP_DAYS: i64 = 30;
+/// How long a claimed delivery belongs to the replica sending it.
+pub const LEASE: Duration = Duration::from_secs(120);
+/// The longest one delivery may take, all its requests together. Below [`LEASE`], so a slow
+/// target never makes another replica send the same delivery while the first still runs, and a
+/// round never waits on one target longer than this.
+pub const DELIVERY_DEADLINE: Duration = Duration::from_secs(90);
 
 /// The launch page.
 pub fn launch_url(s: &AppState, project: &str, id: Uuid) -> Option<String> {
@@ -298,7 +304,13 @@ pub fn backoff(base: Duration, attempts: i32) -> Duration {
 }
 
 async fn deliver(s: &AppState, job: DeliveryJob) {
-    let outcome = send(s, &job).await;
+    let outcome = match tokio::time::timeout(DELIVERY_DEADLINE, send(s, &job)).await {
+        Ok(o) => o,
+        Err(_) => Outcome::Retry(
+            format!("timed out after {}s", DELIVERY_DEADLINE.as_secs()),
+            None,
+        ),
+    };
     let (ok, err, code, retry) = match outcome {
         Outcome::Delivered(c) => (true, None, c, None),
         Outcome::Retry(e, c) if job.attempts < job.max_attempts => {
@@ -457,10 +469,7 @@ pub async fn tick(s: &AppState) -> anyhow::Result<()> {
         }
     }
     for _ in 0..5 {
-        let jobs = s
-            .store
-            .claim_deliveries(BATCH, Duration::from_secs(120))
-            .await?;
+        let jobs = s.store.claim_deliveries(BATCH, LEASE).await?;
         if jobs.is_empty() {
             break;
         }
@@ -561,6 +570,11 @@ pub async fn run(s: AppState, stop: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delivery_ends_before_its_lease() {
+        const { assert!(DELIVERY_DEADLINE.as_secs() + 20 <= LEASE.as_secs()) };
+    }
 
     #[test]
     fn backoff_doubles_and_caps() {

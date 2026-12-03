@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Egress allowlists per feature.** `FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`,
+  `_IMPORTS` and `_FASTMOCK` (Helm `integrations.egressAllowByFeature`) give merge request comments, issue
+  trackers, CI starts, notifications, the TestOps import and FastMock their own lists, so a host allowed for one
+  feature is not reachable through another. A feature without its own list keeps using
+  `FASTPROOF_EGRESS_ALLOW`; `none` turns a feature's outbound calls off. Every outbound call names its feature in
+  the code, and the addresses a name resolves to are checked against that feature's list when the connection is
+  made. A redirect to another host reaches only public addresses. See
+  [Egress per feature](operations/configuration.md#egress-per-feature) and [Upgrading](operations/upgrading.md).
+  - Errors of denied calls and of secret bindings no longer name the host or origin; the server log does.
+  - `vcs.url` and `fastmock.url` take no user info, query or fragment, webhook and Slack targets no user info or
+    fragment.
+  - A notification or merge request update ends within 90 seconds, below its lease, so another replica never
+    sends it a second time while it runs.
 - **Hardening before the stable release.**
   - Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
     identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a

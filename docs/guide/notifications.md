@@ -5,8 +5,10 @@ Microsoft Teams card, an email, a Telegram message, and a comment and commit sta
 settings, edited on the project's **Notifications** page and **Settings** page or through
 `PUT /api/v1/projects/{key}/settings` (needs `settings:write`).
 
-Every outbound call goes only to hosts on the server's allowlist, `FASTPROOF_EGRESS_ALLOW`, which is empty by
-default; email needs `FASTPROOF_SMTP_URL`. See [Configuration](../operations/configuration.md#integrations).
+Every outbound call goes only to hosts on the server's allowlist, `FASTPROOF_EGRESS_ALLOW` (empty by default),
+or `FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS` for notifications when the operator sets it (merge request comments
+use `FASTPROOF_EGRESS_ALLOW_VCS`); email needs `FASTPROOF_SMTP_URL`. See
+[Configuration](../operations/configuration.md#egress-per-feature).
 
 ## Events
 
@@ -53,7 +55,7 @@ failures.
 | `id` | Unique id, `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` |
 | `kind` | `webhook`, `slack`, `teams`, `email` or `telegram` |
 | `on` | One or more events |
-| `target` | Webhook URL, Slack webhook URL, comma-separated email addresses (at most 20), or a Telegram chat id or `@channel` |
+| `target` | Webhook URL, Slack webhook URL (a URL takes no user info or fragment), comma-separated email addresses (at most 20), or a Telegram chat id or `@channel` |
 | `targetSecretRef` | Webhook and Slack: a [project secret](#project-secrets) holding the URL, instead of `target`. Use it for every URL that is itself a credential, such as a Slack incoming webhook URL. Teams: required, the secret with purpose `teams` holding the workflow URL (Teams takes no `target`) |
 | `secretRef` | Webhook: the [project secret](#project-secrets) with the HMAC signing key; Telegram: the secret with the bot token (required) |
 | `filter` | Optional routing: `branches`, `environments` and `launchNames` globs and `attributes` (see below) |
@@ -170,7 +172,7 @@ gate result with the rules that did not hold, and up to 10 new failures, each li
     A Teams notification takes only `targetSecretRef`: a plain `target` or a secret of another purpose is
     refused with `400`.
 
-5. Allow the workflow host in `FASTPROOF_EGRESS_ALLOW` on every replica with the `scheduler` role (they send
+5. Allow the workflow host in `FASTPROOF_EGRESS_ALLOW` (or `FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS` when it is set) on every replica with the `scheduler` role (they send
     the deliveries) and on the replicas that serve the API (they send test notifications). Workflow URLs are on
     `*.environment.api.powerplatform.com` (port 443); list the exact host of your URL, or the wildcard for
     several environments:
@@ -261,7 +263,7 @@ message), with links to each error and to the project's **Errors** page filtered
 | Field | Meaning |
 |---|---|
 | `provider` | `gitlab` or `github` |
-| `url` | GitLab base URL, or the GitHub API URL (`https://api.github.com`, `https://github.example.com/api/v3`) |
+| `url` | GitLab base URL, or the GitHub API URL (`https://api.github.com`, `https://github.example.com/api/v3`); no user info, query or fragment |
 | `repository` | The only repository FastProof posts to: the project path on GitLab (`group/subgroup/app`), `owner/repo` on GitHub. Pointing the token at another provider, URL or repository needs the secret written again first (within 60 minutes before saving), so a settings writer who never saw the token cannot move it |
 | `tokenSecretRef` | Project secret with purpose `vcs` and the origin of `url`, holding the token: a GitLab token with the `api` scope, or a GitHub token that may write pull request comments and commit statuses |
 | `sourceBranches` | Optional branch globs: only launches of these branches (the merge request source branch) post. Absent: every branch |

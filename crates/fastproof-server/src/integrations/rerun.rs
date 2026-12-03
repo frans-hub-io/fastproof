@@ -17,7 +17,7 @@ use fastproof_store::plan_dispatches::MAX_CI_ENVIRONMENTS;
 use fastproof_store::tm::PlanCi;
 use franshub_http::ApiError;
 
-use super::egress::MAX_RESPONSE_BYTES;
+use super::egress::{CallSite, MAX_RESPONSE_BYTES};
 use super::secrets::{SecretPurpose, origin_of};
 use super::settings::{
     MAX_RERUN_VARIABLES, MAX_VARIABLE_VALUE_BYTES, RerunSettings, valid_variable_value,
@@ -255,8 +255,8 @@ async fn dispatch_with(
                 )
             }
         };
-    let mut rb = st
-        .egress
+    let out = st.egress.at(CallSite::CiTrigger);
+    let mut rb = out
         .request(method, &url)
         .map_err(|e| e.to_string())?
         .header(reqwest::header::CONTENT_TYPE, content_type);
@@ -283,8 +283,7 @@ async fn dispatch_with(
         ("webhook", Some(t)) => rb = rb.bearer_auth(t),
         _ => {}
     }
-    let r = st
-        .egress
+    let r = out
         .send_no_redirect(rb.body(rb_body), MAX_RESPONSE_BYTES)
         .await
         .map_err(|e| e.to_string())?;

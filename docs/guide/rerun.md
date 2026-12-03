@@ -313,7 +313,8 @@ gets one more line.
 ## Security
 
 - The CI is called once per request, without retries and without following redirects, and only through the
-  [egress allowlist](../operations/configuration.md); the token goes only to the origin and target it is bound to.
+  [egress allowlist](../operations/configuration.md#egress-per-feature) (`FASTPROOF_EGRESS_ALLOW_CI` when it is
+  set); the token goes only to the origin and target it is bound to.
 - Every request names at most 1000 results.
 - Every outcome, also a refusal (limits, missing settings, no tests, a CI error), is written to the audit log
   (`launch.rerun`, and `testPlan.dispatch` for a plan start) with the plan, the number of tests, the status and error, and the target as dispatched

@@ -1171,6 +1171,81 @@ async fn testops_api_import_through_the_egress_client() {
     assert!(!j.to_string().contains("SECRET"));
 }
 
+/// The TestOps import uses `FASTPROOF_EGRESS_ALLOW_IMPORTS` when it is set and the global list
+/// otherwise; a host listed only for VCS is refused before any request.
+#[tokio::test]
+async fn testops_import_uses_the_imports_egress_list() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (base, seen) = stub::start(false, false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("secrets.key");
+    std::fs::write(&key, format!("{KEY_HEX}\n")).unwrap();
+    let port = base.rsplit(':').next().unwrap().to_string();
+    let listed = format!("127.0.0.1:{port}");
+    let body = json!({"source": "allure-testops", "baseUrl": base, "token": stub::TOKEN,
+        "remoteProjectId": 7, "mode": "upsert"});
+    for (project, vars, list) in [
+        (
+            "ev",
+            vec![
+                ("FASTPROOF_EGRESS_ALLOW", "*"),
+                ("FASTPROOF_EGRESS_ALLOW_VCS", listed.as_str()),
+            ],
+            "FASTPROOF_EGRESS_ALLOW",
+        ),
+        (
+            "en",
+            vec![
+                ("FASTPROOF_EGRESS_ALLOW", listed.as_str()),
+                ("FASTPROOF_EGRESS_ALLOW_IMPORTS", "none"),
+            ],
+            "FASTPROOF_EGRESS_ALLOW_IMPORTS",
+        ),
+    ] {
+        let mut vars = vars;
+        vars.push(("FASTPROOF_SECRETS_KEY_FILE", key.to_str().unwrap()));
+        vars.push(("FASTPROOF_TESTOPS_ALLOW_HTTP", "true"));
+        let s = Server::start_with(&db, &vars).await;
+        s.project(project).await;
+        let (st, j) = s
+            .post(
+                &format!("/api/v1/projects/{project}/imports"),
+                ADMIN_TOKEN,
+                body.clone(),
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{project}: {j}");
+        let msg = j["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.ends_with(&format!("not allowed by {list}")),
+            "{project}: {j}"
+        );
+        assert!(!msg.contains("127.0.0.1"), "{j}");
+    }
+    assert!(
+        seen.0.lock().unwrap().is_empty(),
+        "nothing reached the host"
+    );
+    let s = Server::start_with(
+        &db,
+        &[
+            ("FASTPROOF_EGRESS_ALLOW_IMPORTS", &listed),
+            ("FASTPROOF_SECRETS_KEY_FILE", key.to_str().unwrap()),
+            ("FASTPROOF_TESTOPS_ALLOW_HTTP", "true"),
+        ],
+    )
+    .await;
+    s.project("ei").await;
+    let (st, j) = s
+        .post("/api/v1/projects/ei/imports", ADMIN_TOKEN, body)
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{j}");
+    let r = wait_job(&s, "ei", j["id"].as_str().unwrap(), &["failed", "ready"]).await;
+    assert_eq!(r["status"], "ready", "{r}");
+}
+
 #[tokio::test]
 async fn testops_api_import_creates_numbered_cases() {
     let Some(db) = TestDb::new().await else {

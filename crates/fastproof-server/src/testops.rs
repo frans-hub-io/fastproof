@@ -12,7 +12,8 @@
 //! Paths start with `/api/rs`; when the first search answers 404, `/api` is used instead
 //! (newer versions, not confirmed).
 //!
-//! Every request goes through the egress client (`FASTPROOF_EGRESS_ALLOW`), only to the
+//! Every request goes through the egress client of imports (`FASTPROOF_EGRESS_ALLOW_IMPORTS`,
+//! or `FASTPROOF_EGRESS_ALLOW` when that is not set), only to the
 //! origin of the base URL (`https`, `http` only with the explicit flag), redirects to another
 //! origin are refused, each request has a 30 s timeout and a 16 MiB response cap, and at most
 //! 10 000 search pages are read. The token and the JWT never appear in errors or logs.
@@ -27,7 +28,7 @@ use fastproof_tm_import::{
 use reqwest::Method;
 use serde_json::Value;
 
-use crate::integrations::egress::{Egress, OutResponse, OutboundError};
+use crate::integrations::egress::{OutResponse, Outbound, OutboundError};
 
 /// Largest response.
 pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
@@ -90,7 +91,7 @@ pub fn check_base_url(u: &str, allow_http: bool) -> Result<url::Url, String> {
 
 /// A connected client (holds the JWT).
 pub struct TestOps<'a> {
-    egress: &'a Egress,
+    egress: Outbound<'a>,
     base: url::Url,
     jwt: String,
     prefix: &'static str,
@@ -169,7 +170,7 @@ impl<'a> TestOps<'a> {
 
     /// Exchanges the API token for a JWT.
     pub async fn connect(
-        egress: &'a Egress,
+        egress: Outbound<'a>,
         base: url::Url,
         token: &str,
     ) -> Result<Self, TestOpsError> {

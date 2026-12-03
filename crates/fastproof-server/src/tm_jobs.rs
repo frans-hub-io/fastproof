@@ -449,9 +449,14 @@ async fn testops_client<'a>(
         )
         .await
         .map_err(|e| ImportError::invalid(e.to_string()))?;
-    let mut c = TestOps::connect(&s.egress, base, token.expose())
-        .await
-        .map_err(|e| ImportError::invalid(e.0))?;
+    let mut c = TestOps::connect(
+        s.egress
+            .at(crate::integrations::egress::CallSite::TestOpsImport),
+        base,
+        token.expose(),
+    )
+    .await
+    .map_err(|e| ImportError::invalid(e.0))?;
     c.params = fastproof_tm_import::params::Caps {
         columns: s.cfg.tm.max_parameter_columns,
         rows: s.cfg.tm.max_parameter_rows,

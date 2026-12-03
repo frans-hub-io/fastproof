@@ -321,6 +321,13 @@ externalValkey:
 
 integrations:
   egressAllow: []
+  egressAllowByFeature:
+    vcs: null
+    trackers: null
+    ci: null
+    notifications: null
+    imports: null
+    fastmock: null
   secretsKey:
     existingSecret: ""
     key: secrets-key

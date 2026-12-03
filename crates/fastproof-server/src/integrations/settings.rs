@@ -169,8 +169,9 @@ pub struct Notification {
     pub kind: String,
     /// `launchFinished`, `gateFailed`, `newFailures`, `manualRunClosed`, `caseReviewRequested`.
     pub on: Vec<String>,
-    /// Webhook or Slack URL, Telegram chat id, or comma-separated email addresses. A URL that
-    /// is itself a credential (a Slack webhook URL) belongs in a secret (`targetSecretRef`).
+    /// Webhook or Slack URL (no user info or fragment), Telegram chat id, or comma-separated
+    /// email addresses. A URL that is itself a credential (a Slack webhook URL) belongs in a
+    /// secret (`targetSecretRef`).
     #[serde(default)]
     pub target: String,
     /// Webhook and Slack: a secret (purpose `webhook` or `slack`) holding the URL, instead of
@@ -193,7 +194,8 @@ pub struct VcsSettings {
     /// `gitlab` or `github`.
     pub provider: String,
     /// GitLab base URL (`https://gitlab.example.com`) or GitHub API URL
-    /// (`https://api.github.com`, `https://github.example.com/api/v3`).
+    /// (`https://api.github.com`, `https://github.example.com/api/v3`); no user info, query or
+    /// fragment.
     pub url: String,
     /// The only repository the token is used for: `group/sub/app` on GitLab, `owner/repo` on
     /// GitHub. A launch whose repository is another one gets no comment or status.
@@ -443,7 +445,8 @@ impl TrackerApi {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FastMockSettings {
-    /// Admin base URL, e.g. `https://fastmock.example.com:9090`.
+    /// Admin base URL, e.g. `https://fastmock.example.com:9090`; no user info, query or
+    /// fragment.
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_secret_ref: Option<String>,
@@ -611,6 +614,20 @@ fn http_url(what: &str, u: &str) -> Result<url::Url, String> {
     Ok(p)
 }
 
+/// An API base URL that credentials are sent to: as [`http_url`], without user info, query or
+/// fragment.
+fn api_url(what: &str, u: &str) -> Result<url::Url, String> {
+    let p = http_url(what, u)?;
+    if !p.username().is_empty()
+        || p.password().is_some()
+        || p.query().is_some()
+        || p.fragment().is_some()
+    {
+        return Err(format!("{what} takes no user info, query or fragment"));
+    }
+    Ok(p)
+}
+
 fn globs(what: &str, g: &Option<Vec<String>>) -> Result<(), String> {
     if let Some(g) = g {
         if g.len() > MAX_GLOBS {
@@ -752,7 +769,15 @@ impl IntegrationSettings {
                     match (&n.target_secret_ref, n.target.trim().is_empty()) {
                         (Some(_), true) => {}
                         (None, false) => {
-                            http_url("notifications.target", &n.target)?;
+                            let u = http_url("notifications.target", &n.target)?;
+                            if !u.username().is_empty()
+                                || u.password().is_some()
+                                || u.fragment().is_some()
+                            {
+                                return Err(
+                                    "notifications.target takes no user info or fragment".into()
+                                );
+                            }
                         }
                         (Some(_), false) => {
                             return Err(
@@ -819,7 +844,7 @@ impl IntegrationSettings {
             if !matches!(v.provider.as_str(), "gitlab" | "github") {
                 return Err("vcs.provider must be gitlab or github".into());
             }
-            http_url("vcs.url", &v.url)?;
+            api_url("vcs.url", &v.url)?;
             secret_ref("vcs.tokenSecretRef", &Some(v.token_secret_ref.clone()))?;
             if !valid_repository(&v.provider, &v.repository) {
                 return Err(
@@ -871,7 +896,7 @@ impl IntegrationSettings {
             }
         }
         if let Some(f) = &self.fastmock {
-            http_url("fastmock.url", &f.url)?;
+            api_url("fastmock.url", &f.url)?;
             secret_ref("fastmock.tokenSecretRef", &f.token_secret_ref)?;
         }
         if let Some(r) = &self.rerun {
@@ -1466,6 +1491,42 @@ mod tests {
         assert!(glob_match("main", "main"));
         assert!(matches_any(&None, None));
         assert!(!matches_any(&Some(vec!["main".into()]), None));
+    }
+
+    #[test]
+    fn urls_that_carry_credentials_have_no_user_query_or_fragment() {
+        let vcs = |url: &str| json!({"vcs": {"provider": "gitlab", "url": url, "tokenSecretRef": "t", "repository": "g/app"}});
+        let fastmock = |url: &str| json!({"fastmock": {"url": url}});
+        let hook = |url: &str| json!({"notifications": [{"id": "h", "kind": "webhook", "on": ["launchFinished"], "target": url}]});
+        for ok in [
+            vcs("https://gitlab.example.com"),
+            vcs("https://example.com/gitlab"),
+            fastmock("http://fastmock.example.com:8080"),
+            hook("https://hooks.example.com/x?key=1"),
+        ] {
+            assert!(IntegrationSettings::parse(&ok).is_ok(), "{ok}");
+        }
+        for (bad, what) in [
+            (vcs("https://u:p@gitlab.example.com"), "vcs.url"),
+            (vcs("https://gitlab.example.com/?x=1"), "vcs.url"),
+            (vcs("https://gitlab.example.com/#x"), "vcs.url"),
+            (
+                fastmock("http://fastmock.example.com/other?x="),
+                "fastmock.url",
+            ),
+            (fastmock("http://user@fastmock.example.com"), "fastmock.url"),
+            (
+                hook("https://u:p@hooks.example.com/x"),
+                "notifications.target",
+            ),
+            (
+                hook("https://hooks.example.com/x#y"),
+                "notifications.target",
+            ),
+        ] {
+            let e = IntegrationSettings::parse(&bad).unwrap_err();
+            assert!(e.starts_with(what), "{bad}: {e}");
+        }
     }
 
     #[test]

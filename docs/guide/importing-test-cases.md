@@ -341,8 +341,9 @@ curl -fsS -X POST "$api/imports" -H "$auth" -H 'Content-Type: application/json' 
 }'
 ```
 
-- The TestOps host must be on the server's egress allowlist (`FASTPROOF_EGRESS_ALLOW`, see
-  [Configuration](../operations/configuration.md#integrations)); only `https` URLs are accepted, and
+- The TestOps host must be on the server's egress allowlist for imports (`FASTPROOF_EGRESS_ALLOW_IMPORTS`, or
+  `FASTPROOF_EGRESS_ALLOW` when that is unset; see
+  [Configuration](../operations/configuration.md#egress-per-feature)); only `https` URLs are accepted, and
   redirects to other hosts are refused.
 - The token is stored encrypted as a project secret at once and never returned, logged or written to the
   audit log.

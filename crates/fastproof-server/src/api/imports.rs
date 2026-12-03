@@ -21,6 +21,7 @@ use uuid::Uuid;
 
 use super::uploads::{clean_file_name, identity_encoding, spool_error};
 use super::{ErrorBody, P, Q, tm_error};
+use crate::integrations::egress::CallSite;
 use crate::integrations::secrets::{MAX_SECRET_BYTES, SecretPurpose, origin_of};
 use crate::state::AppState;
 use crate::testops::check_base_url;
@@ -171,7 +172,7 @@ async fn check_folder(s: &AppState, project_id: Uuid, f: Option<Uuid>) -> ApiRes
         `POST /imports/{id}/apply`). Either multipart with `file` (CSV, JSON or NDJSON, at most `maxImportBytes`), \
         `options` (`ImportOptions` JSON) and optionally `attachments` (a zip whose files cases reference by name, at most \
         `maxImportZipBytes`), or JSON `TestOpsImport` (beta: the token is stored as a project secret at once and never \
-        returned, logged or audited; the host must be allowed by `FASTPROOF_EGRESS_ALLOW`). One import per project at a time.",
+        returned, logged or audited; the host must be allowed by `FASTPROOF_EGRESS_ALLOW_IMPORTS`, or by `FASTPROOF_EGRESS_ALLOW` when that is not set). One import per project at a time.",
     params(("key" = String, Path)),
     request_body(content = TestOpsImport, description = "or multipart/form-data: `file`, `options`, `attachments`"),
     responses((status = 202, body = TmJob), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
@@ -337,8 +338,12 @@ async fn testops_import(
         .map_err(|e| ApiError::bad_request(format!("invalid body: {}", redact(&e.to_string()))))?;
     let base =
         check_base_url(&t.base_url, s.cfg.testops_allow_http).map_err(ApiError::bad_request)?;
-    s.egress.policy().check_url(&base).map_err(|_| {
-        ApiError::bad_request("the host of baseUrl is not allowed by FASTPROOF_EGRESS_ALLOW")
+    let out = s.egress.at(CallSite::TestOpsImport);
+    out.check_url(&base).map_err(|_| {
+        ApiError::bad_request(format!(
+            "the host of baseUrl is not allowed by {}",
+            out.list()
+        ))
     })?;
     if t.remote_project_id <= 0 {
         return Err(ApiError::bad_request(

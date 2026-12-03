@@ -3,8 +3,12 @@
 //! match, by the attempt's time window (and FastMock space, from the result label or launch
 //! attribute `fastmock.space`).
 //!
-//! The journal API filters by `since` and `space` only, so FastProof reads at most
-//! [`MAX_PAGES`] pages of [`PAGE`] entries (newest first) and filters them itself.
+//! A FastMock that knows the journal filter `traceId` (the release after 0.1.0-dev15) is asked
+//! for the attempt's trace directly: one exact, indexed query. An older FastMock ignores the
+//! parameter and answers with unrelated entries; that is detected from the answer, and FastProof
+//! falls back to reading at most [`MAX_PAGES`] pages of [`PAGE`] entries (newest first) by the
+//! attempt's time window and filtering them itself. The same fallback finds the window entries
+//! when the trace itself has none.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use fastproof_store::Project;
@@ -41,7 +45,9 @@ pub struct MockInteraction {
     /// `true` when no stub matched (see FastMock's near misses for the closest ones).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub near_miss: Option<bool>,
-    /// A fault FastMock injected (not recorded in the journal of FastMock 0.1).
+    /// A fault or delay FastMock injected on purpose, as `kind` or `kind detail`
+    /// (`delay 1500 ms`, `error_status 502`, `connection_reset`), with ` (chaos rule <id>)` when a
+    /// chaos rule did it. Recorded by FastMock releases after 0.1.0-dev15.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fault: Option<String>,
     pub duration_ms: u64,
@@ -86,6 +92,41 @@ struct Entry {
     trace_id: Option<String>,
     #[serde(default)]
     space: Option<String>,
+    #[serde(default)]
+    fault: Option<Fault>,
+}
+
+/// The `fault` of a journal entry.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Fault {
+    kind: String,
+    #[serde(default)]
+    origin: Option<String>,
+    #[serde(default)]
+    rule: Option<String>,
+    #[serde(default)]
+    ms: Option<u64>,
+    #[serde(default)]
+    status: Option<u16>,
+}
+
+impl Fault {
+    fn text(&self) -> String {
+        let mut t = self.kind.clone();
+        match (self.kind.as_str(), self.status, self.ms) {
+            ("error_status", Some(st), _) => t.push_str(&format!(" {st}")),
+            (_, _, Some(ms)) => t.push_str(&format!(" {ms} ms")),
+            _ => {}
+        }
+        if self.origin.as_deref() == Some("chaos") {
+            match &self.rule {
+                Some(r) => t.push_str(&format!(" (chaos rule {r})")),
+                None => t.push_str(" (chaos rule)"),
+            }
+        }
+        t
+    }
 }
 
 #[derive(Deserialize)]
@@ -143,7 +184,7 @@ fn item(e: Entry) -> MockInteraction {
         status: e.status,
         matched_stub: field(e.stub_id),
         near_miss: (!e.matched).then_some(true),
-        fault: None,
+        fault: e.fault.map(|f| cut(f.text(), MAX_FIELD_BYTES)),
         duration_ms: e.duration_ms,
         trace_id: field(e.trace_id),
         space: field(e.space),
@@ -152,6 +193,39 @@ fn item(e: Entry) -> MockInteraction {
 
 fn unavailable(msg: impl Into<String>) -> ApiError {
     ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "upstream", msg)
+}
+
+fn is_trace(e: &Entry, trace: &str) -> bool {
+    e.trace_id.as_deref().and_then(trace_id_of).as_deref() == Some(trace)
+}
+
+async fn journal_page(
+    s: &AppState,
+    base: &str,
+    token: Option<&fastproof_blob::Secret>,
+    q: &[(String, String)],
+) -> Result<Page, ApiError> {
+    let mut rb = s
+        .egress
+        .request(Method::GET, &format!("{base}/__admin/requests"))
+        .map_err(|e| unavailable(e.to_string()))?
+        .query(q);
+    if let Some(t) = token {
+        rb = rb.bearer_auth(t.expose().trim());
+    }
+    let r = s
+        .egress
+        .send_no_redirect(rb, 32 * 1024 * 1024)
+        .await
+        .map_err(|e| unavailable(format!("FastMock: {e}")))?;
+    if r.status != 200 {
+        return Err(unavailable(format!(
+            "FastMock answered HTTP {} to the journal query",
+            r.status
+        )));
+    }
+    r.json()
+        .map_err(|_| unavailable("FastMock answered an unexpected journal format"))
 }
 
 /// Correlates FastMock requests with one attempt of a result.
@@ -200,60 +274,71 @@ pub async fn interactions(
     let mut by_trace = Vec::new();
     let mut by_window = Vec::new();
     let mut truncated = false;
-    for page in 0..MAX_PAGES {
-        let mut q: Vec<(String, String)> = vec![
-            ("limit".into(), PAGE.to_string()),
-            ("offset".into(), (page * PAGE).to_string()),
-        ];
-        if let Some(t) = start {
-            q.push(("since".into(), t.to_rfc3339()));
-        }
-        if let Some(sp) = &space {
-            q.push(("space".into(), sp.clone()));
-        }
-        let mut rb = s
-            .egress
-            .request(Method::GET, &format!("{base}/__admin/requests"))
-            .map_err(|e| unavailable(e.to_string()))?
-            .query(&q);
-        if let Some(t) = &token {
-            rb = rb.bearer_auth(t.expose().trim());
-        }
-        let r = s
-            .egress
-            .send_no_redirect(rb, 32 * 1024 * 1024)
-            .await
-            .map_err(|e| unavailable(format!("FastMock: {e}")))?;
-        if r.status != 200 {
-            return Err(unavailable(format!(
-                "FastMock answered HTTP {} to the journal query",
-                r.status
-            )));
-        }
-        let p: Page = r
-            .json()
-            .map_err(|_| unavailable("FastMock answered an unexpected journal format"))?;
-        let n = p.requests.len();
-        for e in p.requests {
-            let in_window = match (start, stop) {
-                (Some(a), Some(b)) => e.at >= a && e.at <= b,
-                _ => false,
-            };
-            let same_trace = match (&trace, e.trace_id.as_deref().and_then(trace_id_of)) {
-                (Some(t), Some(et)) => *t == et,
-                _ => false,
-            };
-            if same_trace && by_trace.len() < MAX_ITEMS {
-                by_trace.push(item(e));
-            } else if in_window && by_window.len() < MAX_ITEMS {
-                by_window.push(item(e));
+    if let Some(t) = &trace {
+        let mut precise = true;
+        for page in 0..MAX_PAGES {
+            let mut q: Vec<(String, String)> = vec![
+                ("traceId".into(), t.clone()),
+                ("limit".into(), PAGE.to_string()),
+                ("offset".into(), (page * PAGE).to_string()),
+            ];
+            if let Some(sp) = &space {
+                q.push(("space".into(), sp.clone()));
+            }
+            let p = journal_page(s, base, token.as_ref(), &q).await?;
+            let n = p.requests.len();
+            if p.requests.iter().any(|e| !is_trace(e, t)) {
+                precise = false;
+                by_trace.clear();
+                break;
+            }
+            for e in p.requests {
+                if by_trace.len() < MAX_ITEMS {
+                    by_trace.push(item(e));
+                }
+            }
+            if n < PAGE {
+                break;
+            }
+            if page + 1 == MAX_PAGES {
+                truncated = true;
             }
         }
-        if n < PAGE {
-            break;
+        if !precise {
+            truncated = false;
         }
-        if page + 1 == MAX_PAGES {
-            truncated = true;
+    }
+    if by_trace.is_empty() {
+        for page in 0..MAX_PAGES {
+            let mut q: Vec<(String, String)> = vec![
+                ("limit".into(), PAGE.to_string()),
+                ("offset".into(), (page * PAGE).to_string()),
+            ];
+            if let Some(t) = start {
+                q.push(("since".into(), t.to_rfc3339()));
+            }
+            if let Some(sp) = &space {
+                q.push(("space".into(), sp.clone()));
+            }
+            let p = journal_page(s, base, token.as_ref(), &q).await?;
+            let n = p.requests.len();
+            for e in p.requests {
+                let in_window = match (start, stop) {
+                    (Some(a), Some(b)) => e.at >= a && e.at <= b,
+                    _ => false,
+                };
+                if trace.as_deref().is_some_and(|t| is_trace(&e, t)) && by_trace.len() < MAX_ITEMS {
+                    by_trace.push(item(e));
+                } else if in_window && by_window.len() < MAX_ITEMS {
+                    by_window.push(item(e));
+                }
+            }
+            if n < PAGE {
+                break;
+            }
+            if page + 1 == MAX_PAGES {
+                truncated = true;
+            }
         }
     }
     let (source, mut confidence, mut items) = if !by_trace.is_empty() {

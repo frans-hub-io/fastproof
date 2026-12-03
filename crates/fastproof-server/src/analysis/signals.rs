@@ -11,7 +11,7 @@
 //! - `stub_error`: a stub answered 4xx or 5xx;
 //! - `slow`: a stub took more than 2 s, or more than the 95th percentile of that stub in the
 //!   launch (with at least [`P95_MIN_CALLS`] calls);
-//! - `injected_fault`: FastMock reports a fault it injected (once its journal records them).
+//! - `injected_fault`: FastMock reports a fault or delay it injected (its journal records them from the release after 0.1.0-dev15).
 //!
 //! `confidence` is `exact` when the requests were found by the attempt's trace id and `window`
 //! when only its time window matched.

@@ -40,6 +40,7 @@ struct FakeState {
     fail_hook: AtomicUsize,
     throttle_teams: AtomicUsize,
     journal: Mutex<Vec<Value>>,
+    trace_filter: AtomicUsize,
 }
 
 /// A fake GitLab, GitHub, webhook receiver, Slack, Teams Workflows, Telegram and FastMock
@@ -197,8 +198,21 @@ async fn handle(
                 .find_map(|kv| kv.strip_prefix("offset="))
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
+            let want = rec
+                .query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("traceId="))
+                .filter(|_| st.trace_filter.load(Ordering::SeqCst) == 1)
+                .map(str::to_string);
             let all = st.journal.lock().unwrap().clone();
-            let page: Vec<Value> = all.into_iter().skip(offset).collect();
+            let page: Vec<Value> = all
+                .into_iter()
+                .filter(|e| {
+                    want.as_ref()
+                        .is_none_or(|w| e["traceId"].as_str() == Some(w.as_str()))
+                })
+                .skip(offset)
+                .collect();
             json_body(
                 json!({"requests": page, "total": page.len(), "offset": offset, "limit": 500}),
             )
@@ -1767,10 +1781,31 @@ async fn mock_interactions_against_a_fake_journal() {
     let q = fake.requests("/__admin/requests");
     assert_eq!(q[0].headers["authorization"], "Bearer fm-token-1");
     assert!(
-        q[0].query.contains("space=payments") && q[0].query.contains("since="),
-        "{}",
+        q[0].query.contains("traceId=") && !q[0].query.contains("since="),
+        "an exact query first: {}",
         q[0].query
     );
+    assert!(
+        q[1].query.contains("space=payments") && q[1].query.contains("since="),
+        "an older FastMock ignores traceId, so the window is read: {}",
+        q[1].query
+    );
+
+    fake.st.trace_filter.store(1, Ordering::SeqCst);
+    let before = fake.requests("/__admin/requests").len();
+    fake.st.journal.lock().unwrap()[1]["fault"] =
+        json!({"kind": "error_status", "origin": "chaos", "rule": "boom", "status": 502});
+    let (st, b) = s.get(&path(&traced), ADMIN_TOKEN).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["source"], "traceId");
+    assert_eq!(b["items"].as_array().unwrap().len(), 1, "{b}");
+    assert_eq!(b["items"][0]["fault"], "error_status 502 (chaos rule boom)");
+    assert_eq!(
+        fake.requests("/__admin/requests").len() - before,
+        1,
+        "a FastMock with the filter needs one request"
+    );
+    fake.st.trace_filter.store(0, Ordering::SeqCst);
 
     let (st, b) = s.get(&path(&plain), ADMIN_TOKEN).await;
     assert_eq!(st, StatusCode::OK, "{b}");

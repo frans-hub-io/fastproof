@@ -115,6 +115,13 @@ When the test or its adapter records a W3C `traceparent` for an attempt (an Allu
 `traceId` field of the FastProof JSON format), the result page can show the interactions that FastMock
 recorded for that trace: the requests the system under test sent to its mocked dependencies.
 
+**Precise mode.** FastMock releases after 0.1.0-dev15 filter their journal by `traceId` and record the faults and
+delays they inject on purpose. FastProof detects this from the answer, with no setting: it asks for the trace
+with one exact query, copies each entry's `fault` (for example `delay 1500 ms` or
+`error_status 502 (chaos rule flaky)`) into the interaction and feeds the `injected_fault` signal, which points to
+`No defect` because the failure was staged. An older FastMock ignores the filter; FastProof sees entries of other
+traces in the answer and falls back to reading the journal by the attempt's time window, as before (without faults).
+
 ## Replicas
 
 FastProof keeps no state in process memory between requests. Any number of replicas share PostgreSQL and the

@@ -53,7 +53,8 @@ first, then the settings saved within an hour. Every change of these fields is a
 `project.settings.trackers` with the old and the new values. Use the narrowest token the tracker offers: a
 GitLab project access token, a GitHub fine-grained token for the one repository, a Jira account that can only
 work in the project, an Azure DevOps PAT scoped to Work Items.
-The host must be in `FASTPROOF_EGRESS_ALLOW`. Calls never follow redirects, and error messages never contain
+The host must be in `FASTPROOF_EGRESS_ALLOW_TRACKERS`, or in `FASTPROOF_EGRESS_ALLOW` when that is unset
+([Egress per feature](../operations/configuration.md#egress-per-feature)). Calls never follow redirects, and error messages never contain
 the URL or the token. **Test the connection** in the settings (or
 `POST /api/v1/projects/{key}/issue-trackers/{trackerId}/test`, `settings:write`) reads the configured project
 with the saved settings.

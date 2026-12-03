@@ -7,6 +7,25 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## Next release: egress lists per feature
+
+- **Nothing to change to keep today's behaviour.** Features without their own list
+  (`FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`, `_IMPORTS`, `_FASTMOCK`; Helm
+  `integrations.egressAllowByFeature`) keep using `FASTPROOF_EGRESS_ALLOW`. When you set a feature's list, it
+  replaces the global one for that feature: copy every host the feature needs into it (for notifications, also
+  the SMTP relay and the Telegram API host). See [Egress per feature](configuration.md#egress-per-feature).
+- **Redirects.** A redirect followed by a webhook or Slack notification to another host now reaches only public
+  addresses, even when that host is listed exactly. Point such a notification at its final URL.
+- **Error texts.** Denied calls no longer name the host in delivery errors, tracker errors and API answers
+  (`egress denied: the host is not in FASTPROOF_EGRESS_ALLOW_VCS`); the server log has it (`egress denied`).
+  Secret binding errors no longer print the bound origin. Update alerts or scripts that matched the old texts.
+- **Stricter URLs in project settings.** `vcs.url` and `fastmock.url` take no user info, query or fragment, and
+  webhook and Slack `target` URLs no user info or fragment. Settings that use them are refused when saved and
+  read; fix them before the upgrade (`GET /api/v1/projects/{key}/settings`), or the project's gates and
+  notifications are skipped until they are saved again.
+- **Delivery deadline.** One notification or merge request update may take at most 90 seconds in total (it was
+  bounded only by its lease of 120 seconds); a slower one is retried with backoff.
+
 ## Next release: import provenance and bench guards
 
 - **Migration `0920`.** Two small tables: `tm_import_records` (which line of which import job created a shared

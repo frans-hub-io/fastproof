@@ -135,11 +135,15 @@ Every parser has size, depth and count limits, and one byte budget per upload co
   through the API. A secret is used only for its purpose and sent only to its origin, so pointing a setting at
   another URL needs the secret written again ([Project secrets](../guide/notifications.md#project-secrets)).
   Rotate the key as described in [Secrets key rotation](configuration.md#secrets-key-rotation).
-- Integrations reach only the hosts in `FASTPROOF_EGRESS_ALLOW` (empty by default: no outbound calls). An
-  entry with a port allows only that port. Names matched only by a wildcard must resolve to public addresses,
-  every redirect is checked again and loses credential headers when it leaves the origin, calls that carry a
-  token (GitLab, GitHub, FastMock) or a credential URL (Microsoft Teams workflows) do not follow redirects, and
-  proxies from the environment are ignored.
+- Integrations reach only the hosts in `FASTPROOF_EGRESS_ALLOW` (empty by default: no outbound calls), or in the
+  list of their feature when one is set (`FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`,
+  `_IMPORTS`, `_FASTMOCK`; see [Egress per feature](configuration.md#egress-per-feature)). Give internal hosts
+  only to the features that need them. An entry with a port allows only that port. Names matched only by a
+  wildcard must resolve to public addresses, checked when the connection is made; every redirect is checked
+  again against the same list, loses credential headers when it leaves the origin and reaches only public
+  addresses when it leaves the host; calls that carry a token (GitLab, GitHub, trackers, CI, FastMock) or a
+  credential URL (Microsoft Teams workflows) do not follow redirects, and proxies from the environment are
+  ignored. Errors of denied calls do not name the host.
 - Merge request comments and commit statuses go only to the repository pinned in the project settings, and text
   from launches is escaped in them.
 - Webhooks are signed with HMAC-SHA256 over a timestamp and the body (`X-FastProof-Timestamp`,

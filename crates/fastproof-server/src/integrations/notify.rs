@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::config::{SmtpConfig, SmtpTls};
-use super::egress::OutboundError;
+use super::egress::{CallSite, OutboundError};
 use super::gates::GateReport;
 use super::secrets::{SecretPurpose, origin_of};
 use super::settings::Notification;
@@ -313,7 +313,8 @@ async fn target_url(
 }
 
 async fn post_json(st: &AppState, url: &str, body: Vec<u8>, extra: &[(&str, String)]) -> Outcome {
-    let rb = match st.egress.request(Method::POST, url) {
+    let out = st.egress.at(CallSite::NotificationPost);
+    let rb = match out.request(Method::POST, url) {
         Ok(rb) => rb,
         Err(e) => return Outcome::of_error(e),
     };
@@ -323,7 +324,7 @@ async fn post_json(st: &AppState, url: &str, body: Vec<u8>, extra: &[(&str, Stri
     for (k, v) in extra {
         rb = rb.header(*k, v.as_str());
     }
-    match st.egress.send(rb, 64 * 1024).await {
+    match out.send(rb, 64 * 1024).await {
         Ok(r) => Outcome::of_response(r.status, &r.headers),
         Err(e) => Outcome::of_error(e),
     }
@@ -331,13 +332,14 @@ async fn post_json(st: &AppState, url: &str, body: Vec<u8>, extra: &[(&str, Stri
 
 /// Posts a card to a Teams workflow. The URL is the credential, so redirects are not followed.
 async fn post_teams(st: &AppState, url: &str, body: Vec<u8>) -> Outcome {
-    let rb = match st.egress.request(Method::POST, url) {
+    let out = st.egress.at(CallSite::TeamsWorkflow);
+    let rb = match out.request(Method::POST, url) {
         Ok(rb) => rb
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body),
         Err(e) => return Outcome::of_error(e),
     };
-    match st.egress.send_no_redirect(rb, 64 * 1024).await {
+    match out.send_no_redirect(rb, 64 * 1024).await {
         Ok(r) => match Outcome::of_response(r.status, &r.headers) {
             Outcome::Fail(_, c) if matches!(r.status, 401 | 403) => Outcome::Fail(
                 format!(
@@ -850,7 +852,12 @@ async fn send_email_text(
         Ok(m) => m,
         Err(e) => return Outcome::Fail(format!("building the message failed: {e}"), None),
     };
-    let addrs = match st.egress.policy().resolve(&smtp.host, smtp.port).await {
+    let addrs = match st
+        .egress
+        .at(CallSite::SmtpRelay)
+        .resolve(&smtp.host, smtp.port)
+        .await
+    {
         Ok(a) => a,
         Err(e) => return Outcome::Fail(e.to_string(), None),
     };

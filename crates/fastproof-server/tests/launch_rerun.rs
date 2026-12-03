@@ -797,9 +797,14 @@ async fn permission_readers_and_audit_of_refusals() {
         .post(&path(&b2), ADMIN_TOKEN, json!({"mode": "failed"}))
         .await;
     assert_eq!(st, StatusCode::BAD_GATEWAY, "{b}");
+    let why = b.to_string();
     assert!(
-        b.to_string().contains("ci.example.com"),
+        why.contains("egress denied") && why.contains("FASTPROOF_EGRESS_ALLOW"),
         "admins see why: {b}"
+    );
+    assert!(
+        !why.contains("ci.example.com"),
+        "the host is only logged: {b}"
     );
 
     let list = |id: String| format!("/api/v1/projects/shop/launches/{id}/reruns");
@@ -811,7 +816,11 @@ async fn permission_readers_and_audit_of_refusals() {
     );
     assert_eq!(as_viewer["items"][0]["status"], "failed");
     let (_, as_admin) = s.get(&list(b2.clone()), ADMIN_TOKEN).await;
-    assert!(as_admin.to_string().contains("ci.example.com"));
+    let t = as_admin.to_string();
+    assert!(
+        t.contains("egress denied") && !t.contains("ci.example.com"),
+        "{t}"
+    );
 
     let l = s.launch("bare", None).await;
     let bid = l["id"].as_str().unwrap();

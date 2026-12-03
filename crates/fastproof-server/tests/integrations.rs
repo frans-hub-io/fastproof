@@ -1309,13 +1309,17 @@ async fn egress_is_denied_outside_the_allowlist() {
     for (n, text) in [
         ("other-host", "not in FASTPROOF_EGRESS_ALLOW"),
         ("other-port", "not in FASTPROOF_EGRESS_ALLOW"),
-        ("redirect", "203.0.113.7 is not in FASTPROOF_EGRESS_ALLOW"),
+        ("redirect", "not in FASTPROOF_EGRESS_ALLOW"),
         ("private", "not in FASTPROOF_EGRESS_ALLOW"),
     ] {
         let x = by(n);
         assert_eq!(x["status"], "failed", "{n}: {x}");
         assert_eq!(x["attempts"], 1, "{n}: denials are not retried");
-        assert!(x["lastError"].as_str().unwrap().contains(text), "{n}: {x}");
+        let err = x["lastError"].as_str().unwrap();
+        assert!(err.contains(text), "{n}: {x}");
+        for host in ["hooks.example.com", "203.0.113.7", "10.0.0.1", "127.0.0.1"] {
+            assert!(!err.contains(host), "{n}: the error names no host: {x}");
+        }
     }
     let w = by("wildcard-to-internal");
     assert_eq!(w["status"], "failed", "{w}");
@@ -1334,6 +1338,83 @@ async fn egress_is_denied_outside_the_allowlist() {
     );
     assert_eq!(fake.requests("/redirect").len(), 1);
     assert!(fake.requests("/stolen").is_empty());
+}
+
+/// A host listed only in `FASTPROOF_EGRESS_ALLOW_VCS` gets merge request comments and
+/// statuses, but a webhook of the same project to the same host is refused under the global
+/// list, without naming the host.
+#[tokio::test]
+async fn a_host_listed_for_vcs_is_refused_for_webhooks() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let fake = Fake::start().await;
+    let vcs = format!("127.0.0.1:{}", fake.addr.port());
+    let e = env(
+        &fake,
+        &[
+            ("FASTPROOF_EGRESS_ALLOW", "*"),
+            ("FASTPROOF_EGRESS_ALLOW_VCS", &vcs),
+        ],
+    );
+    let s = start(&db, &e).await;
+    s.project("gl").await;
+    put_secret(
+        &s,
+        "gl",
+        "vcs-token",
+        "gitlab-token-123",
+        "vcs",
+        Some(&fake.url()),
+    )
+    .await;
+    settings(
+        &db,
+        "gl",
+        json!({"vcs": {"provider": "gitlab", "url": fake.url(), "repository": "group/app", "tokenSecretRef": "vcs-token"},
+               "notifications": [{"id": "hook", "kind": "webhook", "on": ["launchFinished"], "target": format!("{}/hook", fake.url())}]}),
+    )
+    .await;
+    let id = launch(
+        &s,
+        "gl",
+        json!({"name": "app pipeline", "ci": {"provider": "gitlab", "mergeRequest": "5"},
+               "vcs": {"repository": format!("{}/group/app", fake.url()), "branch": "feature",
+                       "commit": "0123456789abcdef0123456789abcdef01234567"}}),
+    )
+    .await;
+    results(&s, "gl", &id, &[("x", "passed")]).await;
+    finish(&s, "gl", &id).await;
+    wait_for("deliveries settle", || async {
+        let d = deliveries(&s, "gl").await;
+        d.len() == 2
+            && d.iter()
+                .all(|x| x["status"] == "delivered" || x["status"] == "failed")
+    })
+    .await;
+    let d = deliveries(&s, "gl").await;
+    let by = |id: &str| {
+        d.iter()
+            .find(|x| x["notificationId"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(by("vcs")["status"], "delivered", "{d:?}");
+    let hook = by("hook");
+    assert_eq!(hook["status"], "failed", "{hook}");
+    assert_eq!(hook["attempts"], 1, "{hook}");
+    let err = hook["lastError"].as_str().unwrap();
+    assert!(
+        err.contains("internal address") && err.ends_with("FASTPROOF_EGRESS_ALLOW to allow it)"),
+        "{err}"
+    );
+    assert!(!err.contains("127.0.0.1"), "{err}");
+    assert!(fake.requests("/hook").is_empty());
+    assert!(
+        !fake
+            .requests("/api/v4/projects/group%2Fapp/statuses/")
+            .is_empty()
+    );
 }
 
 #[tokio::test]

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::egress::CallSite;
 use super::secrets::SecretPurpose;
 use super::settings::IntegrationSettings;
 use crate::state::AppState;
@@ -205,16 +206,15 @@ async fn journal_page(
     token: Option<&fastproof_blob::Secret>,
     q: &[(String, String)],
 ) -> Result<Page, ApiError> {
-    let mut rb = s
-        .egress
+    let out = s.egress.at(CallSite::FastMockJournal);
+    let mut rb = out
         .request(Method::GET, &format!("{base}/__admin/requests"))
         .map_err(|e| unavailable(e.to_string()))?
         .query(q);
     if let Some(t) = token {
         rb = rb.bearer_auth(t.expose().trim());
     }
-    let r = s
-        .egress
+    let r = out
         .send_no_redirect(rb, 32 * 1024 * 1024)
         .await
         .map_err(|e| unavailable(format!("FastMock: {e}")))?;

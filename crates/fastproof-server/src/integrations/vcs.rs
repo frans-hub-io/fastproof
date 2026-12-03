@@ -9,7 +9,7 @@
 use reqwest::Method;
 use serde::Deserialize;
 
-use super::egress::{MAX_RESPONSE_BYTES, OutboundError};
+use super::egress::{CallSite, MAX_RESPONSE_BYTES, OutboundError};
 use super::notify::{Outcome, Summary};
 use super::secrets::SecretPurpose;
 use super::settings::VcsSettings;
@@ -216,11 +216,8 @@ impl Api<'_> {
         body: Option<serde_json::Value>,
     ) -> Result<super::egress::OutResponse, Outcome> {
         let url = format!("{}{path}", self.base());
-        let mut rb = self
-            .st
-            .egress
-            .request(method, &url)
-            .map_err(Outcome::of_error)?;
+        let out = self.st.egress.at(CallSite::VcsApi);
+        let mut rb = out.request(method, &url).map_err(Outcome::of_error)?;
         rb = rb.bearer_auth(&self.token);
         if self.settings.provider == "github" {
             rb = rb
@@ -230,9 +227,7 @@ impl Api<'_> {
         if let Some(b) = body {
             rb = rb.json(&b);
         }
-        let r = self
-            .st
-            .egress
+        let r = out
             .send_no_redirect(rb, MAX_RESPONSE_BYTES)
             .await
             .map_err(|e: OutboundError| Outcome::of_error(e))?;

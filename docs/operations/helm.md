@@ -204,6 +204,7 @@ digest:
 | `oidc.*` | off | OIDC sign-in; `clientSecret.existingSecret` (key `client-secret`); `insecureCookie` only for local development |
 | `tls.existingSecret`, `tls.clientCa` | none | TLS on the main listener |
 | `integrations.egressAllow` | `[]` | Hosts integrations may call (`FASTPROOF_EGRESS_ALLOW`); empty denies every outbound call |
+| `integrations.egressAllowByFeature.vcs`, `trackers`, `ci`, `notifications`, `imports`, `fastmock` | `null` | The list of one feature (`FASTPROOF_EGRESS_ALLOW_<FEATURE>`); `null` uses `integrations.egressAllow`, `[]` denies every call of the feature. See [Egress per feature](configuration.md#egress-per-feature) |
 | `integrations.secretsKey.existingSecret`, `key` | none | Key file of project secrets (`FASTPROOF_SECRETS_KEY_FILE`); `value` makes the chart create the Secret |
 | `integrations.smtp.url`, `from`, `username`, `password.existingSecret` | none | Mail relay of email notifications (`FASTPROOF_SMTP_*`; the password is mounted as a file) |
 | `integrations.telegramApiUrl` | none (`https://api.telegram.org`) | `FASTPROOF_TELEGRAM_API_URL` |
@@ -296,8 +297,9 @@ With `networkPolicy.enabled: true` the chart allows:
   `egress.database.to`, `egress.s3.to`, `egress.oidc.to`, `egress.valkey.to`, `egress.otlp.to`,
   `egress.kafka.to` (port 9092 by default), `egress.clickhouse.to` (8443) and `egress.opensearch.to` (9200),
   each with `ports`, plus `egress.extraRules`. The chart refuses to render when an external service is configured without peers.
-  Integrations (webhooks, Slack, Microsoft Teams, Telegram, GitLab, GitHub, FastMock, the SMTP relay) need their own
-  `egress.extraRules`, matching `integrations.egressAllow`.
+  Integrations (webhooks, Slack, Microsoft Teams, Telegram, GitLab, GitHub, trackers, CI, TestOps, FastMock, the SMTP
+  relay) need their own `egress.extraRules`, matching `integrations.egressAllow` and
+  `integrations.egressAllowByFeature`.
 
 `networkPolicy.storage` (on by default) restricts ingress to the bundled PostgreSQL, Valkey and Garage pods to
 FastProof's own pods. Pods managed by CloudNativePG are excluded from it (`cnpg.io/cluster DoesNotExist`),

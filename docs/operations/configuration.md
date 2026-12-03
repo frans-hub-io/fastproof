@@ -305,7 +305,7 @@ hours).
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FASTPROOF_TESTOPS_ALLOW_HTTP` | `false` | Allow `http` base URLs for imports from the Allure TestOps API; otherwise only `https`. The host must still be in `FASTPROOF_EGRESS_ALLOW`, and the import needs `FASTPROOF_SECRETS_KEY_FILE` |
+| `FASTPROOF_TESTOPS_ALLOW_HTTP` | `false` | Allow `http` base URLs for imports from the Allure TestOps API; otherwise only `https`. The host must still be allowed by `FASTPROOF_EGRESS_ALLOW_IMPORTS` (or `FASTPROOF_EGRESS_ALLOW` when that is unset), and the import needs `FASTPROOF_SECRETS_KEY_FILE` |
 
 ## Access
 
@@ -349,7 +349,8 @@ settings below decide what they may reach.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FASTPROOF_EGRESS_ALLOW` | empty (nothing) | Hosts that integrations may call: a comma list of `host`, `*.domain`, `*`, IP addresses, each optionally with `:port`. Empty denies every outbound call |
+| `FASTPROOF_EGRESS_ALLOW` | empty (nothing) | Hosts that integrations may call: a comma list of `host`, `*.domain`, `*`, IP addresses, each optionally with `:port`. Empty denies every outbound call. Applies to every feature without a list of its own (below) |
+| `FASTPROOF_EGRESS_ALLOW_<FEATURE>` | unset | The list of one feature, same syntax; when set, it replaces `FASTPROOF_EGRESS_ALLOW` for that feature. `none` denies every call of the feature. See [Egress per feature](#egress-per-feature) |
 | `FASTPROOF_SECRETS_KEY_FILE` | none | File with the keys that encrypt project secrets (AES-256-GCM), one per line: 64 hex characters or base64 of 32 bytes. The first line encrypts, every line decrypts. Without it the secrets API answers `503` |
 | `FASTPROOF_SMTP_URL` | none | Mail relay of email notifications: `smtps://host:465` (TLS), `smtp://host:587` (STARTTLS, required) or `smtp+insecure://host:25` (no TLS, for a relay on a trusted network). No credentials in the URL |
 | `FASTPROOF_SMTP_FROM` | required with SMTP | Sender, for example `FastProof <fastproof@example.com>` |
@@ -361,16 +362,58 @@ settings below decide what they may reach.
 | `FASTPROOF_TRACKER_POLL_SECONDS` | `600` | How often open issues of trackers with `sync: poll` are read back (60 to 86400); closed issues and webhook-synced ones are read daily |
 | `FASTPROOF_METRICS_TOP_BRANCHES` | `10` | Branches per project with their own `branch` label in the quality metrics; the rest are `other` (1 to 100) |
 
-Every outbound call of an integration (webhooks, Slack, Microsoft Teams, Telegram, GitLab, GitHub, FastMock, and
-the SMTP relay)
-goes through the egress allowlist. A name that only matches a wildcard must resolve to public addresses; list
-an internal host exactly to allow it. An entry with a port (`gitlab.example.com:443`) allows that port only:
-other ports of the host are allowed only by another entry, and a wildcard entry never reaches an internal
-address. Redirects are checked hop by hop (credential headers are dropped when a redirect leaves the origin;
-GitLab, GitHub and FastMock calls do not follow redirects) and proxies from the environment are ignored. Allow only the hosts your projects need, for example
+Every outbound call of an integration (webhooks, Slack, Microsoft Teams, Telegram, GitLab, GitHub, issue
+trackers, CI starts, the Allure TestOps import, FastMock, and the SMTP relay) goes through the egress allowlist
+of its feature. A name that only matches a wildcard must resolve to public addresses; list an internal host
+exactly to allow it. An entry with a port (`gitlab.example.com:443`) allows that port only: other ports of the
+host are allowed only by another entry, and a wildcard entry never reaches an internal address. The addresses
+a name resolves to are checked when the connection is made, against the same list. Redirects are checked hop
+by hop against the same list (credential headers are dropped when a redirect leaves the origin; GitLab, GitHub,
+tracker, CI and FastMock calls do not follow redirects, and the TestOps import follows them only on its origin), a redirect to another host reaches only public
+addresses even when that host is listed exactly, and proxies from the environment are ignored. Allow only the
+hosts your projects need, for example
 `FASTPROOF_EGRESS_ALLOW=hooks.slack.com,api.telegram.org,gitlab.example.com,smtp.example.com:465`. Microsoft
 Teams workflow URLs are on `*.environment.api.powerplatform.com:443` (and `*.logic.azure.com:443` for
 workflows built in Azure Logic Apps); see [Microsoft Teams](../guide/notifications.md#microsoft-teams-workflows).
+
+Error messages of denied calls name the list that refused the call but not the host; the server logs the host
+(`egress denied`, with the call site and the list) for the operator.
+
+### Egress per feature
+
+With one list, every feature may call every host on it. Give a feature its own list to keep its hosts to
+itself, for example an internal GitLab that only merge request comments and CI starts should reach:
+
+| Variable | Feature | Calls |
+|---|---|---|
+| `FASTPROOF_EGRESS_ALLOW_VCS` | `vcs` | GitLab and GitHub merge request comments and commit statuses |
+| `FASTPROOF_EGRESS_ALLOW_TRACKERS` | `trackers` | Issue tracker APIs: defects, comments, issue sync, requirement import |
+| `FASTPROOF_EGRESS_ALLOW_CI` | `ci` | Reruns and test plan dispatches (GitHub, GitLab, webhook) |
+| `FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS` | `notifications` | Webhook, Slack, Microsoft Teams and Telegram notifications, and the SMTP relay of email |
+| `FASTPROOF_EGRESS_ALLOW_IMPORTS` | `imports` | Server-side imports from other systems (the Allure TestOps API) |
+| `FASTPROOF_EGRESS_ALLOW_FASTMOCK` | `fastmock` | The FastMock request journal (correlation, mock interactions, signals) |
+
+- A feature whose variable is unset (or blank) uses `FASTPROOF_EGRESS_ALLOW`, so existing configurations keep
+  working unchanged.
+- A feature whose variable is set uses only its own list; `FASTPROOF_EGRESS_ALLOW` does not add to it. `none`
+  turns off every outbound call of the feature.
+- The other rules (wildcards reach only public addresses, ports, redirects, resolution-time checks) apply to
+  every list.
+- Remember the SMTP relay in `FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS`, and the Telegram API host when you use
+  Telegram.
+
+For example, a GitLab and a FastMock on the internal network, public chat services, and no imports:
+
+```bash
+FASTPROOF_EGRESS_ALLOW_VCS=gitlab.example.com:443
+FASTPROOF_EGRESS_ALLOW_TRACKERS=jira.example.com:443
+FASTPROOF_EGRESS_ALLOW_CI=gitlab.example.com:443
+FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS=hooks.slack.com,api.telegram.org,smtp.example.com:465
+FASTPROOF_EGRESS_ALLOW_FASTMOCK=fastmock.example.com:9090
+FASTPROOF_EGRESS_ALLOW_IMPORTS=none
+```
+
+Every replica that runs integrations needs the same lists (the Helm chart passes them to every role).
 
 Generate a secrets key with `openssl rand -hex 32` and keep it in your secret store. Only replicas with the
 `scheduler` role re-encrypt secrets; every replica that serves the API needs the same key file.

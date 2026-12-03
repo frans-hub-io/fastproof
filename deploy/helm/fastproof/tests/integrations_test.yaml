@@ -37,6 +37,12 @@ tests:
       - notExists:
           path: data.FASTPROOF_EGRESS_ALLOW
       - notExists:
+          path: data.FASTPROOF_EGRESS_ALLOW_VCS
+      - notExists:
+          path: data.FASTPROOF_EGRESS_ALLOW_IMPORTS
+      - notExists:
+          path: data.FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS
+      - notExists:
           path: data.FASTPROOF_SECRETS_KEY_FILE
       - notExists:
           path: data.FASTPROOF_SMTP_URL
@@ -46,6 +52,50 @@ tests:
           path: data.FASTPROOF_SINK_BATCH_SIZE
       - notExists:
           path: data.FASTPROOF_OIDC_INSECURE_COOKIE
+
+  - it: passes the egress lists of features that set one
+    template: templates/configmap.yaml
+    documentIndex: 0
+    set:
+      integrations:
+        egressAllow:
+          - hooks.example.com
+        egressAllowByFeature:
+          vcs:
+            - gitlab.example.com:443
+            - 198.51.100.7
+          imports: []
+          fastmock:
+            - fastmock.example.com:9090
+    asserts:
+      - equal:
+          path: data.FASTPROOF_EGRESS_ALLOW
+          value: hooks.example.com
+      - equal:
+          path: data.FASTPROOF_EGRESS_ALLOW_VCS
+          value: gitlab.example.com:443,198.51.100.7
+      - equal:
+          path: data.FASTPROOF_EGRESS_ALLOW_IMPORTS
+          value: none
+      - equal:
+          path: data.FASTPROOF_EGRESS_ALLOW_FASTMOCK
+          value: fastmock.example.com:9090
+      - notExists:
+          path: data.FASTPROOF_EGRESS_ALLOW_TRACKERS
+      - notExists:
+          path: data.FASTPROOF_EGRESS_ALLOW_CI
+      - notExists:
+          path: data.FASTPROOF_EGRESS_ALLOW_NOTIFICATIONS
+
+  - it: refuses an unknown egress feature
+    template: templates/configmap.yaml
+    set:
+      integrations:
+        egressAllowByFeature:
+          webhooks:
+            - hooks.example.com
+    asserts:
+      - failedTemplate: {}
 
   - it: passes integration settings and secrets as files
     template: templates/configmap.yaml

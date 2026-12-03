@@ -121,7 +121,7 @@ the FastMock journal of its failed attempts (newest first, at most
 `FASTPROOF_ANALYSIS_FASTMOCK_ATTEMPTS`, 100 by default, `0` turns it off) through the same
 correlation as the result page's **Mocks** tab: by the attempt's trace id when FastMock
 recorded it (one exact query on a FastMock newer than 0.1.0-dev15, otherwise by reading its journal pages), otherwise by its time window (and FastMock space). It uses the same egress
-allowlist (`FASTPROOF_EGRESS_ALLOW`), reads at most 4 attempts at once and stops after 30
+allowlist (`FASTPROOF_EGRESS_ALLOW_FASTMOCK`, or `FASTPROOF_EGRESS_ALLOW` when that is unset), reads at most 4 attempts at once and stops after 30
 seconds per launch, or once it holds 20 000 journal entries for the launch (parallel attempts
 share time windows and so the same entries); the step is then `partial`.
 

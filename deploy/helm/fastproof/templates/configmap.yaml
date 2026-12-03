@@ -218,6 +218,11 @@ data:
   {{- with $i.egressAllow }}
   FASTPROOF_EGRESS_ALLOW: {{ join "," . | quote }}
   {{- end }}
+  {{- range $feature, $hosts := $i.egressAllowByFeature }}
+  {{- if not (kindIs "invalid" $hosts) }}
+  FASTPROOF_EGRESS_ALLOW_{{ upper $feature }}: {{ if $hosts }}{{ join "," $hosts | quote }}{{ else }}"none"{{ end }}
+  {{- end }}
+  {{- end }}
   {{- if include "fastproof.secretsKey" . }}
   FASTPROOF_SECRETS_KEY_FILE: /etc/fastproof/secrets/secrets-key
   {{- end }}

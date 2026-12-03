@@ -18,7 +18,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, ETAG, HeaderMap, Head
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::egress::{MAX_RESPONSE_BYTES, OutResponse, OutboundError};
+use super::egress::{CallSite, MAX_RESPONSE_BYTES, OutResponse, OutboundError};
 use super::issue_template::{self as tpl, Block};
 use super::secrets::SecretPurpose;
 use super::settings::{IssueTracker, TrackerApi};
@@ -452,9 +452,8 @@ impl<'a> Client<'a> {
         if let Some(d) = paused(self.project_id, self.id()) {
             return Err(TrackerError::Throttled(d));
         }
-        let mut rb = self
-            .st
-            .egress
+        let out = self.st.egress.at(CallSite::TrackerApi);
+        let mut rb = out
             .request(method, url)
             .map_err(|e| match e {
                 OutboundError::Denied(d) => TrackerError::Config(d.to_string()),
@@ -481,12 +480,7 @@ impl<'a> Client<'a> {
         if self.tracker.tracker == "jira" {
             rb = rb.header("X-Atlassian-Token", "no-check");
         }
-        let r = match self
-            .st
-            .egress
-            .send_no_redirect(rb, MAX_RESPONSE_BYTES)
-            .await
-        {
+        let r = match out.send_no_redirect(rb, MAX_RESPONSE_BYTES).await {
             Ok(r) => r,
             Err(OutboundError::Denied(d)) => return Err(TrackerError::Config(d.to_string())),
             Err(other) => {

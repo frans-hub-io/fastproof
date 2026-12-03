@@ -68,7 +68,7 @@ pub fn check_binding(
             "the secret {name:?} is not bound to an origin; write it again with one"
         ))),
         (Some(o), Some(d)) if origin_of(d).as_deref() != Some(o) => Err(SecretError(format!(
-            "the secret {name:?} may only be sent to {o}; write it again to use it with another URL"
+            "the secret {name:?} may only be sent to the origin it is bound to; write it again to use it with another URL"
         ))),
         _ => Ok(()),
     }
@@ -147,7 +147,7 @@ impl AppState {
             && origin_of(v.expose()).as_deref() != Some(o)
         {
             return Err(SecretError(format!(
-                "the URL in the secret {name:?} is not on its origin {o}"
+                "the URL in the secret {name:?} is not on the origin it is bound to"
             )));
         }
         Ok(v)

@@ -1,4 +1,4 @@
-//! `FASTPROOF_EGRESS_ALLOW`, `FASTPROOF_SECRETS_KEY_FILE`, `FASTPROOF_SMTP_*`,
+//! `FASTPROOF_EGRESS_ALLOW(_<FEATURE>)`, `FASTPROOF_SECRETS_KEY_FILE`, `FASTPROOF_SMTP_*`,
 //! `FASTPROOF_TELEGRAM_API_URL`, `FASTPROOF_DELIVERY_*` and `FASTPROOF_METRICS_TOP_BRANCHES`.
 
 use std::fmt;
@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, anyhow, bail};
 use fastproof_blob::Secret;
 
-use super::egress::EgressPolicy;
+use super::egress::EgressConfig;
 use super::secrets::SecretKeys;
 use crate::config::Env;
 
@@ -50,7 +50,7 @@ impl fmt::Debug for SmtpConfig {
 /// Settings of integrations.
 #[derive(Clone, Debug)]
 pub struct IntegrationsConfig {
-    pub egress: Arc<EgressPolicy>,
+    pub egress: EgressConfig,
     pub secrets: Option<Arc<SecretKeys>>,
     pub smtp: Option<SmtpConfig>,
     pub telegram_api: url::Url,
@@ -74,7 +74,7 @@ pub struct IntegrationsConfig {
 impl Default for IntegrationsConfig {
     fn default() -> Self {
         Self {
-            egress: Arc::new(EgressPolicy::default()),
+            egress: EgressConfig::default(),
             secrets: None,
             smtp: None,
             telegram_api: url::Url::parse("https://api.telegram.org").expect("static URL"),
@@ -152,8 +152,7 @@ fn smtp(env: &Env) -> anyhow::Result<Option<SmtpConfig>> {
 impl IntegrationsConfig {
     pub fn from_env(env: &Env) -> anyhow::Result<Self> {
         let d = Self::default();
-        let egress = EgressPolicy::parse(&env.var("FASTPROOF_EGRESS_ALLOW").unwrap_or_default())
-            .map_err(|e| anyhow!("FASTPROOF_EGRESS_ALLOW: {e}"))?;
+        let egress = EgressConfig::from_vars(|k| env.var(k)).map_err(|e| anyhow!(e))?;
         let secrets = match env.var("FASTPROOF_SECRETS_KEY_FILE") {
             None => None,
             Some(p) => Some(Arc::new(
@@ -190,7 +189,7 @@ impl IntegrationsConfig {
         }
         Ok(Self {
             tracker_poll: Duration::from_secs(tracker_poll),
-            egress: Arc::new(egress),
+            egress,
             secrets,
             smtp: smtp(env)?,
             telegram_api,
@@ -237,6 +236,8 @@ mod tests {
         assert!(!format!("{c:?}").contains("smtp-pass-123"));
         for (k, v) in [
             ("FASTPROOF_EGRESS_ALLOW", "a*b.example.com"),
+            ("FASTPROOF_EGRESS_ALLOW_VCS", "a*b.example.com"),
+            ("FASTPROOF_EGRESS_ALLOW_FASTMOCK", "host:x"),
             ("FASTPROOF_SECRETS_KEY_FILE", "/nonexistent/fastproof-key"),
             ("FASTPROOF_SMTP_URL", "imap://x.example.com"),
             ("FASTPROOF_TELEGRAM_API_URL", "ftp://x"),

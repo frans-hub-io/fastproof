@@ -1162,7 +1162,7 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** @description Changes an error: `state: ignored` (left out of `newErrors` and of notifications, never changes by itself) or `active` (computed again from its occurrences); `aliasOf` makes it an alias of another error of the project (its occurrences count there; an alias of an alias points at the canonical error), `null` splits it again. A cycle or an error of another project answers 409 `alias_cycle`; an alias has no state of its own (400). Needs `results:triage`. */
+        /** @description Changes an error: `state: ignored` (left out of `newErrors` and of notifications, never changes by itself) or `active` (computed again from its occurrences); `aliasOf` makes it an alias of another error of the project (its occurrences count there; an alias of an alias points at the canonical error), `null` splits it again. A cycle or an error of another project answers 409 `alias_cycle`; an alias has no state of its own (400). Needs `results:triage`; `state: ignored` and an `aliasOf` also need `results:mute`. */
         patch: operations["analysis_patch_error"];
         trace?: never;
     };
@@ -1310,7 +1310,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Starts an import job, always as a dry run (`ready` with an `ImportReport`; apply it with `POST /imports/{id}/apply`). Either multipart with `file` (CSV, JSON or NDJSON, at most `maxImportBytes`), `options` (`ImportOptions` JSON) and optionally `attachments` (a zip whose files cases reference by name, at most `maxImportZipBytes`), or JSON `TestOpsImport` (beta: the token is stored as a project secret at once and never returned, logged or audited; the host must be allowed by `FASTPROOF_EGRESS_ALLOW`). One import per project at a time. */
+        /** @description Starts an import job, always as a dry run (`ready` with an `ImportReport`; apply it with `POST /imports/{id}/apply`). Either multipart with `file` (CSV, JSON or NDJSON, at most `maxImportBytes`), `options` (`ImportOptions` JSON) and optionally `attachments` (a zip whose files cases reference by name, at most `maxImportZipBytes`), or JSON `TestOpsImport` (beta: the token is stored as a project secret at once and never returned, logged or audited; the host must be allowed by `FASTPROOF_EGRESS_ALLOW_IMPORTS`, or by `FASTPROOF_EGRESS_ALLOW` when that is not set). One import per project at a time. */
         post: operations["create_import"];
         delete?: never;
         options?: never;
@@ -3212,7 +3212,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Clears the un-mute suggestion of a closed issue and keeps the mutes. Needs `results:triage`. */
+        /** @description Clears the un-mute suggestion of a closed issue and keeps the mutes. Needs `results:triage` and `results:mute`. */
         post: operations["tracker_issues_dismiss"];
         delete?: never;
         options?: never;
@@ -5200,7 +5200,10 @@ export interface components {
         /** @description The FastMock instance whose journal is correlated with results. */
         FastMockSettings: {
             tokenSecretRef?: string | null;
-            /** @description Admin base URL, e.g. `https://fastmock.example.com:9090`. */
+            /**
+             * @description Admin base URL, e.g. `https://fastmock.example.com:9090`; no user info, query or
+             *     fragment.
+             */
             url: string;
         };
         /** @description An option of a select or multiselect field. */
@@ -6606,8 +6609,9 @@ export interface components {
              */
             secretRef?: string | null;
             /**
-             * @description Webhook or Slack URL, Telegram chat id, or comma-separated email addresses. A URL that
-             *     is itself a credential (a Slack webhook URL) belongs in a secret (`targetSecretRef`).
+             * @description Webhook or Slack URL (no user info or fragment), Telegram chat id, or comma-separated
+             *     email addresses. A URL that is itself a credential (a Slack webhook URL) belongs in a
+             *     secret (`targetSecretRef`).
              */
             target?: string;
             /**
@@ -9592,7 +9596,8 @@ export interface components {
             tokenSecretRef: string;
             /**
              * @description GitLab base URL (`https://gitlab.example.com`) or GitHub API URL
-             *     (`https://api.github.com`, `https://github.example.com/api/v3`).
+             *     (`https://api.github.com`, `https://github.example.com/api/v3`); no user info, query or
+             *     fragment.
              */
             url: string;
         };
@@ -19079,6 +19084,14 @@ export interface operations {
             };
             /** @description FastMock is not configured */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

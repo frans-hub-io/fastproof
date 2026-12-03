@@ -559,7 +559,7 @@ async fn start_inner(cfg: Config, pool: PgPool, boot: Boot) -> anyhow::Result<Ru
         wake: Arc::new(Notify::new()),
         sse: Arc::new(Semaphore::new(MAX_SSE)),
         instance,
-        egress: crate::integrations::egress::Egress::new(cfg.integrations.egress.clone())?,
+        egress: crate::integrations::egress::Egress::new(&cfg.integrations.egress)?,
         analysis: Arc::new(crate::integrations::analysis::Full),
         logs: crate::stream::live::LogHub::new(),
         kafka,

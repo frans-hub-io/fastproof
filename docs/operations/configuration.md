@@ -313,6 +313,7 @@ hours).
 |---|---|---|
 | `FASTPROOF_ADMIN_TOKENS_FILE` | none | Static tokens for bootstrap, one per line: `name:role:sha256:<hex>` |
 | `FASTPROOF_ACCESS_FILE` | none | YAML file with custom roles and bindings of users, OIDC groups and tokens |
+| `FASTPROOF_TOKEN_MAX_DAYS` | `365` | Longest lifetime of a managed token in days (1 to 3650); creating a token with a longer `expiresInDays` answers `400` |
 
 At least static tokens or OIDC must be configured. See [Security](security.md) for roles, permissions and the
 access file.

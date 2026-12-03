@@ -262,7 +262,7 @@ message), with links to each error and to the project's **Errors** page filtered
 |---|---|
 | `provider` | `gitlab` or `github` |
 | `url` | GitLab base URL, or the GitHub API URL (`https://api.github.com`, `https://github.example.com/api/v3`) |
-| `repository` | The only repository FastProof posts to: the project path on GitLab (`group/subgroup/app`), `owner/repo` on GitHub |
+| `repository` | The only repository FastProof posts to: the project path on GitLab (`group/subgroup/app`), `owner/repo` on GitHub. Pointing the token at another provider, URL or repository needs the secret written again first (within 60 minutes before saving), so a settings writer who never saw the token cannot move it |
 | `tokenSecretRef` | Project secret with purpose `vcs` and the origin of `url`, holding the token: a GitLab token with the `api` scope, or a GitHub token that may write pull request comments and commit statuses |
 | `sourceBranches` | Optional branch globs: only launches of these branches (the merge request source branch) post. Absent: every branch |
 | `comment` | Post one comment per launch name on the merge request and update it in place on the next run (default `true`) |

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import stat
 import shutil
 import socket
@@ -30,11 +31,26 @@ def dir_size(path: str) -> int:
     return total
 
 
+def _new_temp(path: str) -> "tuple[str, int]":
+    """A new temp file next to ``path``: an unpredictable name, created exclusively and never
+    through a link, so a link planted in a session cannot redirect the write to another file."""
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(8)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    return tmp, os.open(tmp, flags, 0o600)
+
+
 def _write_atomic(path: str, data: str) -> None:
-    tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(data)
-    os.replace(tmp, path)
+    tmp, fd = _new_temp(path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 class SpoolSession:
@@ -73,15 +89,22 @@ class SpoolSession:
         if self.used + size > limit:
             self.dropped["blobs"] += 1
             return False
-        tmp = f"{target}.{os.getpid()}.tmp"
+        tmp = None
         try:
-            if path is not None:
-                shutil.copyfile(path, tmp)
-            else:
-                with open(tmp, "wb") as f:
+            tmp, fd = _new_temp(target)
+            with os.fdopen(fd, "wb") as f:
+                if path is not None:
+                    with open(path, "rb") as src:
+                        shutil.copyfileobj(src, f)
+                else:
                     f.write(body or b"")
             os.replace(tmp, target)
         except OSError:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
             self.dropped["blobs"] += 1
             return False
         self.used += size

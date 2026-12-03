@@ -1142,6 +1142,7 @@ async fn mcp_writes_are_rate_limited() {
         )
         .await;
         assert!(!err, "{r}");
+        assert_eq!(r["untrustedContent"], true, "{r}");
     }
     let (err, e) = mcp_tool(
         &s,

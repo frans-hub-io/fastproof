@@ -1058,3 +1058,18 @@ fn csv_expansion_of_shared_steps_is_charged_to_a_budget() {
     );
     assert!(second.contains("SS-7 (not expanded"));
 }
+
+/// Fuzz find (security regression 2026-12): a CSV cell with `&` just before invalid UTF-8
+/// (decoded to U+FFFD) panicked in the HTML detection. Every format must parse it without
+/// panicking.
+#[test]
+fn an_entity_next_to_a_multibyte_character_does_not_panic() {
+    let input = include_bytes!("fixtures/fuzz-tm-import-entity-boundary.bin");
+    for format in fastproof_tm_import::Format::ALL {
+        let _ = fastproof_tm_import::parse_full(
+            *format,
+            &input[..],
+            &fastproof_tm_import::ParseOptions::default(),
+        );
+    }
+}

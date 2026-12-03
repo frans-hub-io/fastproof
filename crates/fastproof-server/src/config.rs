@@ -275,6 +275,8 @@ pub struct Config {
     pub ingest_workers: usize,
     pub access_file: Option<PathBuf>,
     pub admin_tokens_file: Option<PathBuf>,
+    /// Longest lifetime of a managed token in days (`FASTPROOF_TOKEN_MAX_DAYS`, 1 to 3650).
+    pub token_max_days: u32,
     pub oidc: Option<OidcConfig>,
     pub tls: Option<TlsFiles>,
     pub log_format: LogFormat,
@@ -526,6 +528,7 @@ impl fmt::Debug for Config {
             .field("ingest_workers", &self.ingest_workers)
             .field("access_file", &self.access_file)
             .field("admin_tokens_file", &self.admin_tokens_file)
+            .field("token_max_days", &self.token_max_days)
             .field("oidc", &self.oidc)
             .field("tls", &self.tls.as_ref().map(|t| &t.cert_file))
             .field("log_format", &self.log_format)
@@ -979,6 +982,7 @@ impl Config {
             ingest_workers,
             access_file: env.path("FASTPROOF_ACCESS_FILE"),
             admin_tokens_file: env.path("FASTPROOF_ADMIN_TOKENS_FILE"),
+            token_max_days: bounded_env(&env, "FASTPROOF_TOKEN_MAX_DAYS", 365, 1, 3650)? as u32,
             oidc,
             tls,
             log_format,

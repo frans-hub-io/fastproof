@@ -170,5 +170,5 @@ the tracker and on the defects.
 When a read finds an issue closed and tests linked to it (its results, or the tests of its failure cluster)
 are still muted, the issue gets `unmuteSuggested`. The **Issues** page shows it with **Unmute linked tests**
 (`POST /tracker-issues/{id}/unmute`, needs `results:triage` and `results:mute`; audited as
-`tracker.issue.unmute`) and **Keep muted** (`POST /tracker-issues/{id}/dismiss`). Nothing is unmuted without a
+`tracker.issue.unmute`) and **Keep muted** (`POST /tracker-issues/{id}/dismiss`, needs the same). Nothing is unmuted without a
 person deciding.

@@ -155,3 +155,16 @@ def test_flush_sends_only_blobs_inside_the_session_that_match_their_name(tmp_pat
         assert out["results"] == 1
         assert any("invalid project key" in e for e in out["errors"])
     assert (spool / "s2").exists()
+
+
+def test_spool_writes_never_follow_a_link_planted_at_a_temp_name(tmp_path):
+    from pytest_fastproof.spool import _write_atomic
+
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    target = tmp_path / "progress.json"
+    os.symlink(victim, f"{target}.{os.getpid()}.tmp")
+    os.symlink(victim, f"{target}.tmp")
+    _write_atomic(str(target), '{"lines":1}')
+    assert victim.read_text() == "keep"
+    assert target.read_text() == '{"lines":1}'

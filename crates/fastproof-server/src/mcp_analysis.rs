@@ -252,11 +252,8 @@ pub(crate) async fn run(s: &AppState, name: &str, a: &Value, auth: &Auth) -> Opt
     Some(run_tool(s, name, a, auth).await.map(fit))
 }
 
-fn untrusted(mut v: Value) -> Value {
-    if let Value::Object(m) = &mut v {
-        m.insert("untrustedContent".into(), Value::Bool(true));
-    }
-    v
+fn untrusted(v: Value) -> Value {
+    crate::mcp_tm::untrusted(v)
 }
 
 fn to_json<T: serde::Serialize>(v: &T) -> Value {

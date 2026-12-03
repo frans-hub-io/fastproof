@@ -483,12 +483,19 @@ pub async fn serve(
                 }
                 return Ok((StatusCode::PARTIAL_CONTENT, h).into_response());
             }
+            // `bytes=0-` is the whole object: a range takes a stream slot and the stall timeout
+            // like a full download.
+            let permit = stream_permit(s)?;
             let Some(body) = s.blobs.get_range(&key, start..end).await? else {
                 return Err(missing());
             };
             metrics::counter!("attachment_bytes_served_total").increment(end - start);
-            let stream = body.stream.map(|r| r.map_err(std::io::Error::other));
-            Ok((StatusCode::PARTIAL_CONTENT, h, Body::from_stream(stream)).into_response())
+            Ok((
+                StatusCode::PARTIAL_CONTENT,
+                h,
+                paced(body.stream, permit, s.media.stream_timeout()),
+            )
+                .into_response())
         }
         RangeOutcome::Full => {
             if head {

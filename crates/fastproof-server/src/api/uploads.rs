@@ -63,10 +63,16 @@ pub fn spool_error(e: SpoolError, limit: &str) -> ApiError {
     }
 }
 
-/// A file name reduced to its last path component, bounded and printable.
+/// A file name reduced to its last path component, bounded and printable: no control
+/// characters and no bidi or invisible format characters (`invoice\u{202e}fdp.exe` would show as
+/// `invoiceexe.pdf` and be saved under that spoofed name).
 pub fn clean_file_name(n: &str) -> Option<String> {
     let base = n.rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let clean: String = base.chars().filter(|c| !c.is_control()).take(255).collect();
+    let clean: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !crate::launch_export::html::is_format_control(*c))
+        .take(255)
+        .collect();
     (!clean.is_empty() && clean != "." && clean != "..").then_some(clean)
 }
 
@@ -292,6 +298,10 @@ mod tests {
             Some("report.xml")
         );
         assert_eq!(clean_file_name(".."), None);
+        assert_eq!(
+            clean_file_name("invoice\u{202e}fdp.exe\u{200b}").as_deref(),
+            Some("invoicefdp.exe")
+        );
         assert_eq!(clean_file_name(""), None);
     }
 }

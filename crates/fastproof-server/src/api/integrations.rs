@@ -358,7 +358,7 @@ pub struct MockQuery {
     params(("key" = String, Path), ("id" = Uuid, Path), MockQuery),
     responses((status = 200, body = MockInteractions), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody), (status = 409, description = "FastMock is not configured", body = ErrorBody),
-        (status = 502, description = "FastMock is unreachable or refused", body = ErrorBody)))]
+        (status = 429, body = ErrorBody), (status = 502, description = "FastMock is unreachable or refused", body = ErrorBody)))]
 pub async fn mock_interactions(
     State(s): State<AppState>,
     auth: Auth,
@@ -371,6 +371,8 @@ pub async fn mock_interactions(
     {
         return Err(ApiError::bad_request("attempt must be 1 to 1000"));
     }
+    // Up to eight journal pages of 32 MiB each are read and parsed per call.
+    let _permit = s.guards.heavy(&auth).await?;
     Ok(Json(
         fastmock::interactions(&s, &project, id, q.attempt).await?,
     ))

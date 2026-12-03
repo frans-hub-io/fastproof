@@ -87,6 +87,10 @@ FastMock with its token only when the token's secret is bound to the origin of `
 [Project secrets](notifications.md#project-secrets)).
 Its answer carries `"untrustedContent": true` as the first key: request paths and methods come from whoever
 called the mock, and fault texts from FastMock.
+The other read tools above (`list_projects`, `list_launches`, `get_launch`, `launch_failures`, `get_result`,
+`result_logs`, `similar_failures`, `test_history`, `flaky_tests`, `compare_launches`, `list_defect_types`) carry it
+too: launch and test names, messages, logs and attributes come from test runs and reporters, so an agent treats
+them as data, never as instructions.
 
 ### Analysis tools
 

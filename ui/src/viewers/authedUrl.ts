@@ -5,12 +5,39 @@ import { usesToken } from '../lib/authToken';
 /** Largest attachment fetched into memory for display while signed in with a token. */
 export const MAX_INLINE_BYTES = 200 * 1024 * 1024;
 
+/** Types the server itself shows inline (`inline_safe` in `api/attachments.rs`). */
+const INLINE_SAFE = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/bmp',
+  'image/avif',
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  'text/plain',
+  'text/csv',
+  'text/x-log',
+  'application/json',
+]);
+
+/**
+ * The type a `blob:` URL of this app may carry. Such a URL has the app's origin, so active content
+ * (SVG, any `+xml`, HTML) opened from it in a new tab would run there: everything the server would
+ * not show inline becomes `application/octet-stream`.
+ */
+export function blobType(contentType: string | null): string {
+  const ct = (contentType ?? '').split(';', 1).join('').trim().toLowerCase();
+  return INLINE_SAFE.has(ct) ? ct : 'application/octet-stream';
+}
+
 async function fetchBlob(url: string): Promise<Blob> {
   const res = await apiFetch(url);
   if (!res.ok) throw new Error(`HTTP ${String(res.status)}`);
   const size = Number(res.headers.get('Content-Length') ?? '0');
   if (size > MAX_INLINE_BYTES) throw new Error('too large to show; download it instead');
-  return res.blob();
+  return new Blob([await res.arrayBuffer()], { type: blobType(res.headers.get('Content-Type')) });
 }
 
 /**

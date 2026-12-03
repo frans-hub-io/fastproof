@@ -90,6 +90,8 @@ export class Http {
         headers: h,
         body: payload,
         signal: AbortSignal.timeout(timeoutMs),
+        // The token never follows a redirect (PROTOCOL): a 3xx is an answer, not a hop.
+        redirect: 'manual',
       };
       if (duplex) init.duplex = 'half';
       const res = await fetch(this.base + path, init);

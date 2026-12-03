@@ -1,11 +1,13 @@
 package io.franshub.fastproof.allure;
 
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -79,9 +81,31 @@ final class Spool {
     }
 
     private void writeMeta() throws IOException {
-        final Path tmp = dir.resolve("meta.json.tmp");
-        Files.writeString(tmp, Json.write(meta), StandardCharsets.UTF_8);
-        Files.move(tmp, dir.resolve("meta.json"), StandardCopyOption.REPLACE_EXISTING);
+        replace(dir.resolve("meta.json"), Json.write(meta).getBytes(StandardCharsets.UTF_8), null);
+    }
+
+    /**
+     * Writes {@code target} (from {@code body}, else a copy of {@code from}) through a new temp file:
+     * an unpredictable name, created exclusively, so a file or link planted in a session cannot
+     * redirect the write to another file.
+     */
+    static void replace(final Path target, final byte[] body, final Path from) throws IOException {
+        final byte[] rnd = new byte[8];
+        new SecureRandom().nextBytes(rnd);
+        final Path tmp = target.resolveSibling(target.getFileName() + "." + HexFormat.of().formatHex(rnd) + ".tmp");
+        try {
+            try (OutputStream out = Files.newOutputStream(tmp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                if (body != null) {
+                    out.write(body);
+                } else {
+                    Files.copy(from, out);
+                }
+            }
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            Files.deleteIfExists(tmp);
+            throw e;
+        }
     }
 
     private static long size(final Path root) {
@@ -115,13 +139,7 @@ final class Spool {
             return false;
         }
         try {
-            final Path tmp = dir.resolve("blobs").resolve(sha + ".tmp");
-            if (body != null) {
-                Files.write(tmp, body);
-            } else {
-                Files.copy(path, tmp, StandardCopyOption.REPLACE_EXISTING);
-            }
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            replace(target, body, path);
             used += size;
             return true;
         } catch (IOException e) {

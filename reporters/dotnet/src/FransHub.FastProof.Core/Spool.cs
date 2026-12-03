@@ -64,11 +64,38 @@ internal sealed class SpoolSession
         return total;
     }
 
+    /// <summary>
+    /// A new temp file next to <paramref name="path"/>: an unpredictable name, created exclusively
+    /// (an existing file or link fails), so a link planted in a session cannot redirect the write.
+    /// </summary>
+    internal static FileStream NewTemp(string path, out string tmp)
+    {
+        tmp = $"{path}.{Environment.ProcessId}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant()}.tmp";
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+        return new FileStream(tmp, options);
+    }
+
     public static void WriteAtomic(string path, string data)
     {
-        var tmp = $"{path}.{Environment.ProcessId}.tmp";
-        File.WriteAllText(tmp, data, new UTF8Encoding(false));
-        File.Move(tmp, path, true);
+        string tmp;
+        using (var f = NewTemp(path, out tmp))
+        {
+            var bytes = new UTF8Encoding(false).GetBytes(data);
+            f.Write(bytes, 0, bytes.Length);
+        }
+        try
+        {
+            File.Move(tmp, path, true);
+        }
+        catch
+        {
+            File.Delete(tmp);
+            throw;
+        }
     }
 
     private bool Open()
@@ -109,21 +136,36 @@ internal sealed class SpoolSession
                 DroppedBlobs++;
                 return false;
             }
-            var tmp = $"{target}.{Environment.ProcessId}.tmp";
+            string? tmp = null;
             try
             {
-                if (path != null)
+                using (var f = NewTemp(target, out var t))
                 {
-                    File.Copy(path, tmp, true);
-                }
-                else
-                {
-                    File.WriteAllBytes(tmp, body ?? Array.Empty<byte>());
+                    tmp = t;
+                    if (path != null)
+                    {
+                        using var src = File.OpenRead(path);
+                        src.CopyTo(f);
+                    }
+                    else
+                    {
+                        f.Write(body ?? Array.Empty<byte>());
+                    }
                 }
                 File.Move(tmp, target, true);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
+                if (tmp != null)
+                {
+                    try
+                    {
+                        File.Delete(tmp);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
                 DroppedBlobs++;
                 return false;
             }

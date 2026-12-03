@@ -34,10 +34,25 @@ export function usesToken(): boolean {
   return getToken() !== null;
 }
 
-/** A return path that stays on this site: relative, no `//`, no backslash. */
+/**
+ * A return path that stays on this site: relative, no `//`, no backslash, no control characters
+ * (the URL parser drops tabs and line breaks, so `/\t/evil.example` would become `//evil.example`),
+ * and the same origin once resolved.
+ */
 export function safeReturn(raw: string | null | undefined): string {
   if (!raw || raw.length > 2048 || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || raw.startsWith(SIGN_IN_PATH)) return '/';
-  return raw;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return '/';
+  const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost';
+  let u: URL;
+  try {
+    u = new URL(raw, base);
+  } catch {
+    return '/';
+  }
+  if (u.origin !== base) return '/';
+  const path = u.pathname + u.search + u.hash;
+  return path.startsWith(SIGN_IN_PATH) ? '/' : path;
 }
 
 /** The sign-in page for a login URL (`/auth/login?return=...`) or a return path. */

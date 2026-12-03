@@ -11,7 +11,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -290,11 +289,9 @@ final class SpoolFlush {
         }
     }
 
-    private static void write(final Path p, final String text) {
+    static void write(final Path p, final String text) {
         try {
-            final Path tmp = p.resolveSibling(p.getFileName() + ".tmp");
-            Files.writeString(tmp, text, StandardCharsets.UTF_8);
-            Files.move(tmp, p, StandardCopyOption.REPLACE_EXISTING);
+            Spool.replace(p, text.getBytes(StandardCharsets.UTF_8), null);
         } catch (IOException e) {
             // progress is only an optimisation: results are idempotent by client id
         }

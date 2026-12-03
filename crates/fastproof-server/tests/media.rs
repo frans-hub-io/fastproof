@@ -713,6 +713,32 @@ async fn big_object(s3: bool) {
     st.blobs.delete(&bk).await.unwrap();
 }
 
+/// A range (`bytes=0-` is the whole object) takes a stream slot like a full download, so slow
+/// range readers cannot hold store connections past `FASTPROOF_MEDIA_MAX_STREAMS`.
+#[tokio::test]
+async fn ranges_take_a_stream_slot() {
+    const MIB: usize = 1024 * 1024;
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let Some(f) = start(&db, false, &[("FASTPROOF_MEDIA_MAX_STREAMS", "1")]).await else {
+        return;
+    };
+    let (_, sha) = attach(&f.s, &f.key, &f.launch, vec![7u8; 64 * MIB], "video/mp4").await;
+    let url = f.media_url_for(&f.key, &sha, ADMIN_TOKEN).await;
+    let held = f.media(Method::GET, &url, &[("range", "bytes=0-")]).await;
+    assert_eq!(held.status(), StatusCode::PARTIAL_CONTENT);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let r = f.media(Method::GET, &url, &[("range", "bytes=0-")]).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let r = f.media(Method::GET, &url, &[]).await;
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(held.bytes().await.unwrap().len(), 64 * MIB);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let r = f.media(Method::GET, &url, &[("range", "bytes=0-9")]).await;
+    assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+}
+
 #[tokio::test]
 async fn big_object_range_fs() {
     big_object(false).await;

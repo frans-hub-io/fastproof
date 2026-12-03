@@ -45,6 +45,8 @@ jobs:
     needs: version
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
+    environment:
+      name: release
     strategy:
       fail-fast: true
       matrix:
@@ -105,8 +107,8 @@ jobs:
             REVISION=${{ github.sha }}
           labels: |
             io.franshub.platform.revision=${{ steps.platform.outputs.revision }}
-          provenance: false
-          sbom: false
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha,scope=release-${{ matrix.arch }}
           cache-to: type=gha,scope=release-${{ matrix.arch }},mode=max
       - name: record the digest
@@ -126,6 +128,9 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
     environment:
       name: release
       url: https://hub.docker.com/r/franshub/fastproof
@@ -174,3 +179,14 @@ jobs:
             echo "::error::$IMAGE:$VERSION reports '$out'"
             exit 1
           fi
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - name: sign the image index (keyless, GitHub OIDC)
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          cosign sign --yes "$IMAGE@$digest"
+          cosign verify "$IMAGE@$digest" \
+            --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null

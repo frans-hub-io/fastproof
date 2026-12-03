@@ -1318,7 +1318,7 @@ pub const REBIND_WINDOW_MINUTES: i64 = 60;
 /// tracker type, deployment, authentication, project or API URL (or using it for a tracker
 /// that had another target before) needs the token written again first, within
 /// [`REBIND_WINDOW_MINUTES`], so a settings writer who never sees the token cannot move it to
-/// another project on the same host.
+/// another project on the same host. The VCS token stays with its provider, URL and repository the same way.
 pub async fn check_tracker_rebinds(
     st: &crate::state::AppState,
     project_id: uuid::Uuid,
@@ -1365,6 +1365,37 @@ pub async fn check_tracker_rebinds(
             return Err(format!(
                 "the tracker token {secret:?} is configured for another tracker, project or URL: write the secret again, then save these settings within {REBIND_WINDOW_MINUTES} minutes"
             ));
+        }
+    }
+    // The VCS token posts comments and statuses on `vcs.repository`; its secret is bound only to
+    // the origin of `vcs.url`, so another repository on the same host needs the secret written again.
+    if let Some(v) = new.get("vcs").filter(|v| v.is_object())
+        && let Some(secret) = v.get("tokenSecretRef").and_then(|x| x.as_str())
+    {
+        let target = |v: &serde_json::Value| {
+            ["provider", "url", "repository"].map(|k| v.get(k).cloned().unwrap_or_default())
+        };
+        let kept = old.get("vcs").is_some_and(|o| {
+            o.get("tokenSecretRef").and_then(|x| x.as_str()) == Some(secret)
+                && target(o) == target(v)
+        });
+        if !kept {
+            let metas = match metas {
+                Some(m) => m,
+                None => st
+                    .store
+                    .secret_names(project_id)
+                    .await
+                    .map_err(|_| "reading the project secrets failed".to_string())?,
+            };
+            let fresh = metas.iter().find(|m| m.name == secret).is_some_and(|m| {
+                chrono::Utc::now() - m.updated_at < chrono::Duration::minutes(REBIND_WINDOW_MINUTES)
+            });
+            if !fresh {
+                return Err(format!(
+                    "the VCS token {secret:?} is configured for another provider, URL or repository: write the secret again, then save these settings within {REBIND_WINDOW_MINUTES} minutes"
+                ));
+            }
         }
     }
     Ok(())

@@ -97,7 +97,7 @@ All under `/api/v1/projects/{key}`:
 | `GET /errors?state=&branch=&q=&sort=&before=&limit=` | `launches:read` | The errors, newest last occurrence first; `sort` is `lastSeen`, `firstSeen`, `occurrences` or `launches`; `q` is a substring of the message (3 characters or more); pages of up to 500 with `next` |
 | `GET /errors/{fingerprint}` | `launches:read` | One error: aliases, branches with the launches since its last occurrence, commits, time to resolve, the triage decisions people made for it, its tests and the timeline of the last 30 days |
 | `GET /errors/{fingerprint}/timeline?from=&to=` | `launches:read` | Daily occurrences and launches; PostgreSQL keeps 30 days here (`window.partial` beyond), ClickHouse up to 365 |
-| `PATCH /errors/{fingerprint}` | `results:triage` | `{"state": "ignored" \| "active"}` or `{"aliasOf": "<fingerprint>" \| null}` |
+| `PATCH /errors/{fingerprint}` | `results:triage`; `ignored` and an `aliasOf` also `results:mute` | `{"state": "ignored" \| "active"}` or `{"aliasOf": "<fingerprint>" \| null}` |
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" \

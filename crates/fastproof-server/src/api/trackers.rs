@@ -1078,7 +1078,8 @@ pub async fn unmute(
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/tracker-issues/{id}/dismiss", tag = "integrations", operation_id = "tracker_issues_dismiss",
-    description = "Clears the un-mute suggestion of a closed issue and keeps the mutes. Needs `results:triage`.",
+    description = "Clears the un-mute suggestion of a closed issue and keeps the mutes. Needs `results:triage` and \
+        `results:mute`.",
     params(("key" = String, Path), ("id" = Uuid, Path)),
     responses((status = 204), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
 pub async fn dismiss(
@@ -1087,6 +1088,8 @@ pub async fn dismiss(
     P((key, id)): P<(String, Uuid)>,
 ) -> ApiResult<StatusCode> {
     let p = s.project_for(&auth, &key, &s.perms.results_triage).await?;
+    // Keeping the mutes of a closed issue is a mute decision.
+    require_mute(&s, &auth, &p.key)?;
     if !s.store.dismiss_unmute_suggestion(p.id, id).await? {
         return Err(ApiError::not_found("tracker issue"));
     }

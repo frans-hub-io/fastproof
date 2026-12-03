@@ -239,6 +239,9 @@ flushing tool supports it.
     hash equals the name; otherwise the attachment is skipped and the result is still sent;
   - the `project` in `meta.json` must match `^[a-z0-9][a-z0-9-]{1,62}$` before it is used in a request path; a
     session with another value is skipped and stays on disk.
+  - every file the sender or a reporter writes (`progress.json`, `meta.json`, blobs) goes through a new temp file
+    with an unpredictable name (pid plus random hex), created exclusively (fail when the name exists, never
+    through a link), then renamed over the target, so a link planted in a session cannot redirect the write.
 - Who sends: the next run of either reporter (in the background, same project), the end of the same run when
   the server is back, `npx fastproof-playwright flush [--spool DIR]`, `python -m pytest_fastproof flush
   [--spool DIR]` or `java -jar fastproof-core.jar flush [--spool DIR]`. All read the same format, so any tool can send any session. The `flush` commands need

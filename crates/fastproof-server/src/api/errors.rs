@@ -140,7 +140,7 @@ pub async fn detail(
         by itself) or `active` (computed again from its occurrences); `aliasOf` makes it an alias of another error \
         of the project (its occurrences count there; an alias of an alias points at the canonical error), `null` \
         splits it again. A cycle or an error of another project answers 409 `alias_cycle`; an alias has no state \
-        of its own (400). Needs `results:triage`.",
+        of its own (400). Needs `results:triage`; `state: ignored` and an `aliasOf` also need `results:mute`.",
     params(("key" = String, Path), ("fingerprint" = String, Path)),
     responses((status = 200, body = ErrorDetail), (status = 400, body = ErrorBody),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody), (status = 409, body = ErrorBody),
@@ -152,6 +152,20 @@ pub async fn patch(
     ApiJson(body): ApiJson<ErrorPatch>,
 ) -> ApiResult<Json<ErrorDetail>> {
     let p = s.project_for(&auth, &key, &s.perms.results_triage).await?;
+    // Ignoring an error or folding it into another one takes it out of `newErrors` and of the
+    // notifications, which is what a mute does.
+    let hides = matches!(
+        body.state,
+        Some(fastproof_store::analysis::types::ErrorPatchState::Ignored)
+    ) || matches!(body.alias_of, Some(Some(_)));
+    if hides && !auth.allowed(&s.perms.results_mute, Some(&p.key)) {
+        return Err(ApiError::forbidden(
+            "ignoring an error or making it an alias needs results:mute",
+        )
+        .with_details(
+            serde_json::json!({"required": s.perms.results_mute.as_str(), "scope": p.key}),
+        ));
+    }
     crate::tm_rate::admit(&s, &auth)?;
     if body.state.is_none() && body.alias_of.is_none() {
         return Err(ApiError::bad_request("give state or aliasOf"));

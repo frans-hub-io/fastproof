@@ -804,3 +804,63 @@ async fn attachment_metadata_is_per_upload() {
     assert_eq!(st, StatusCode::ACCEPTED, "{out}");
     assert_eq!(out["accepted"], 1, "{out}");
 }
+
+/// `FASTPROOF_TOKEN_MAX_DAYS` caps the lifetime of managed tokens.
+#[tokio::test]
+async fn managed_token_lifetime_is_capped_by_configuration() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start_with(&db, &[("FASTPROOF_TOKEN_MAX_DAYS", "30")]).await;
+    s.project("tk").await;
+    let (st, b) = s
+        .post(
+            "/api/v1/tokens",
+            ADMIN_TOKEN,
+            json!({"name": "ci-long", "role": "uploader", "scopes": ["tk"], "expiresInDays": 90}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b["message"].as_str().unwrap().contains("30"), "{b}");
+    let (st, b) = s
+        .post(
+            "/api/v1/tokens",
+            ADMIN_TOKEN,
+            json!({"name": "ci-short", "role": "uploader", "scopes": ["tk"], "expiresInDays": 30}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+}
+
+/// An https public URL (TLS here or at a proxy) turns on HSTS; plain http leaves it off.
+#[tokio::test]
+async fn hsts_follows_an_https_public_url() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start_with(
+        &db,
+        &[("FASTPROOF_PUBLIC_URL", "https://fastproof.example.com")],
+    )
+    .await;
+    let r = s
+        .http
+        .get(format!("{}/api/v1/version", s.base))
+        .bearer_auth(ADMIN_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        r.headers()["strict-transport-security"].to_str().unwrap(),
+        "max-age=31536000"
+    );
+    let plain = Server::start_with(&db, &[]).await;
+    let r = plain
+        .http
+        .get(format!("{}/api/v1/version", plain.base))
+        .bearer_auth(ADMIN_TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.headers().get("strict-transport-security").is_none());
+}

@@ -17,7 +17,7 @@ import {
   writeFileSync,
   writeSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 
@@ -82,10 +82,25 @@ function dirSize(p: string): number {
   return total;
 }
 
-function writeAtomic(path: string, data: string): void {
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, data);
-  renameSync(tmp, path);
+/**
+ * Writes `path` through a new temp file: an unpredictable name, created exclusively and never
+ * through a link, so a link planted in a session (a restored cache, a shared spool) cannot make the
+ * flush overwrite another file.
+ */
+export function writeAtomic(path: string, data: string): void {
+  const tmp = `${path}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+  try {
+    writeSync(fd, data);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** One reporter process's spool session; all writes respect a byte budget shared by the spool root. */
@@ -136,9 +151,9 @@ export class SpoolSession {
       return false;
     }
     try {
-      const tmp = `${target}.${process.pid}.tmp`;
-      if (src.path) copyFileSync(src.path, tmp);
-      else writeFileSync(tmp, src.body ?? Buffer.alloc(0));
+      const tmp = `${target}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
+      if (src.path) copyFileSync(src.path, tmp, constants.COPYFILE_EXCL);
+      else writeFileSync(tmp, src.body ?? Buffer.alloc(0), { flag: 'wx', mode: 0o600 });
       renameSync(tmp, target);
       this.used += size;
       this.written.blobs++;

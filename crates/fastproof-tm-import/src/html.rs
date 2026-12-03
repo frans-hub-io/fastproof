@@ -63,10 +63,11 @@ pub fn looks_like_html(s: &str) -> bool {
                 }
             }
         } else if b[i] == b'&' {
-            let rest = &s[i..s.len().min(i + 10)];
+            // Bytes, not `&s[i..i + 10]`: ten bytes on may be inside a multi-byte character.
+            let rest = &b[i..];
             if ["&amp;", "&lt;", "&gt;", "&nbsp;", "&quot;", "&#"]
                 .iter()
-                .any(|e| rest.starts_with(e))
+                .any(|e| rest.starts_with(e.as_bytes()))
             {
                 return true;
             }
@@ -703,6 +704,9 @@ mod tests {
         assert!(looks_like_html("a &amp; b"));
         assert!(!looks_like_html("a < b and x > y"));
         assert!(!looks_like_html("plain"));
+        // Fuzz find: an `&` less than ten bytes before a multi-byte character panicked.
+        assert!(!looks_like_html("&\u{fffd} \u{fffd}\u{fffd}"));
+        assert!(looks_like_html("é&amp;ü"));
     }
 
     #[test]

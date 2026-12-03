@@ -132,4 +132,22 @@ public class UnitTests
         Assert.That(Api.EncodeHeader("shot.png"), Is.EqualTo("shot.png"));
         Assert.That(Api.EncodeHeader("снимок.png"), Does.StartWith("%D1%81"));
     }
+
+    [Test]
+    public void SpoolWritesNeverFollowALinkPlantedAtATempName()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Ignore("symbolic links need privileges on Windows");
+        }
+        var dir = Directory.CreateTempSubdirectory("fp-spool-").FullName;
+        var victim = Path.Combine(dir, "victim");
+        File.WriteAllText(victim, "keep");
+        var target = Path.Combine(dir, "progress.json");
+        File.CreateSymbolicLink($"{target}.{Environment.ProcessId}.tmp", victim);
+        File.CreateSymbolicLink($"{target}.tmp", victim);
+        SpoolSession.WriteAtomic(target, "{\"lines\":1}");
+        Assert.That(File.ReadAllText(victim), Is.EqualTo("keep"));
+        Assert.That(File.ReadAllText(target), Is.EqualTo("{\"lines\":1}"));
+    }
 }

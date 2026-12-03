@@ -1,0 +1,15 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures, UI mock data and the vendored trace viewer"
+paths = [
+  '''^ui/src/mocks/''',
+  '''^reporters/integration/test_[a-z_]+\.py$''',
+  '''^crates/fastproof-server/assets/trace-viewer/''',
+]
+
+[[allowlists]]
+description = "A fixed test key in a unit test"
+regexTarget = "match"
+regexes = ['''key = "0123456789abcdef0123456789abcdef"''']

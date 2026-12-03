@@ -394,6 +394,24 @@ async fn errors_live_regress_notify_and_answer_over_http() {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
+    // An agent triages but never mutes: ignoring an error or folding it into another one hides it
+    // from `newErrors` like a mute.
+    let agent = s.token("ag", "agent", &["er"]).await;
+    for body in [
+        json!({"state": "ignored"}),
+        json!({"aliasOf": "0".repeat(16)}),
+    ] {
+        let (st, b) = s
+            .call(
+                Method::PATCH,
+                &format!("/api/v1/projects/er/errors/{fp}"),
+                Some(&agent),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{body}: {b}");
+        assert_eq!(b["details"]["required"], "results:mute", "{b}");
+    }
     let (st, _) = s
         .call(
             Method::PATCH,

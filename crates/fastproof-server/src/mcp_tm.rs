@@ -1522,7 +1522,8 @@ async fn run_tool(s: &AppState, name: &str, a: &Value, auth: &Auth) -> ToolResul
                 "source": "ai", "agent": agent}),
             )
             .await;
-            Ok(json!({"plan": plan}))
+            // The plan carries names and text people wrote.
+            Ok(untrusted(json!({"plan": plan})))
         }
         other => Err(ToolError(format!("unknown tool {other:?}"))),
     }

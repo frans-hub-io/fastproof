@@ -277,7 +277,17 @@ pub fn router(state: AppState) -> Router {
             crate::limits::body_idle_timeout,
         ))
         .layer(middleware::from_fn_with_state(
-            Arc::new(SecurityHeaders::default()),
+            Arc::new(SecurityHeaders {
+                // Served over https (here or behind a proxy): browsers keep to https for a year.
+                hsts: (state.cfg.tls.is_some()
+                    || state
+                        .cfg
+                        .public_url
+                        .as_ref()
+                        .is_some_and(|u| u.scheme() == "https"))
+                .then(|| std::time::Duration::from_secs(365 * 24 * 3600)),
+                ..SecurityHeaders::default()
+            }),
             security_headers,
         ))
         .layer(middleware::from_fn(franshub_observe::http_metrics))
@@ -343,6 +353,7 @@ pub async fn platform(
                 .as_ref()
                 .map(|u| vec![u.origin().ascii_serialization()])
                 .unwrap_or_default(),
+            token_max_days: cfg.token_max_days,
             ..PlatformSettings::default()
         });
     if let Some(f) = &cfg.admin_tokens_file {

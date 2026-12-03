@@ -102,3 +102,14 @@ describe('attachment viewers', () => {
     await waitFor(() => expect(screen.getByTestId('image-compare')).toBeInTheDocument());
   });
 });
+
+describe('blob URLs in token mode', () => {
+  it('keep only the types the server shows inline', async () => {
+    const { blobType } = await import('./authedUrl');
+    expect(blobType('image/png')).toBe('image/png');
+    expect(blobType('Video/MP4; codecs=avc1')).toBe('video/mp4');
+    for (const active of ['image/svg+xml', 'image/x+xml', 'text/html', 'application/xhtml+xml', 'text/xml', null, '']) {
+      expect(blobType(active)).toBe('application/octet-stream');
+    }
+  });
+});

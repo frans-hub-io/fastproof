@@ -545,6 +545,25 @@ impl Egress {
 mod tests {
     use super::*;
 
+    /// A target answers a redirect to a deeply nested `blob:` URL. Comparing origins recursed
+    /// once per level in url < 2.5.9 (RUSTSEC-2026-0592) and aborted the whole process on a
+    /// runtime thread's 2 MiB stack.
+    #[test]
+    fn a_nested_blob_redirect_does_not_overflow_the_stack() {
+        let to = format!("{}http://example.com/", "blob:".repeat(20_000));
+        let h = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                let from: url::Url = "https://hooks.example.com/x".parse().unwrap();
+                let to = from.join(&to).unwrap();
+                let req = reqwest::Request::new(Method::POST, from);
+                let next = redirected(req, StatusCode::FOUND, to);
+                next.url().scheme().to_string()
+            })
+            .unwrap();
+        assert_eq!(h.join().unwrap(), "blob");
+    }
+
     #[test]
     fn classifies_internal_addresses() {
         for a in [

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,6 +9,8 @@ import { detectCi } from '../src/ci';
 import { resolveConfig } from '../src/config';
 import { MASK, Masker } from '../src/mask';
 import { statusOf, stripAnsi } from '../src/reporter';
+import { Http } from '../src/http';
+import { writeAtomic } from '../src/spool';
 import { inTestPlan, loadTestPlan, testPlanGrep } from '../src/testplan';
 import { formatBaggage, parseTraceparent, traceFor } from '../src/trace';
 
@@ -131,5 +134,44 @@ describe('status mapping', () => {
     assert.equal(statusOf({ expectedStatus: 'passed' }, { status: 'interrupted' }), 'broken');
     assert.equal(statusOf({ expectedStatus: 'skipped' }, { status: 'skipped' }), 'skipped');
     assert.equal(stripAnsi('\u001b[31mred\u001b[39m'), 'red');
+  });
+});
+
+describe('spool writes', () => {
+  it('never write through a link planted at a temp name', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fp-spool-'));
+    const victim = join(dir, 'victim');
+    writeFileSync(victim, 'keep');
+    const target = join(dir, 'progress.json');
+    symlinkSync(victim, `${target}.${process.pid}.tmp`);
+    symlinkSync(victim, `${target}.tmp`);
+    writeAtomic(target, '{"lines":1}');
+    assert.equal(readFileSync(victim, 'utf8'), 'keep');
+    assert.equal(readFileSync(target, 'utf8'), '{"lines":1}');
+    assert.deepEqual(readdirSync(dir).filter((f) => f.endsWith('.tmp') && !f.startsWith('progress.json.' + process.pid + '.tmp') && f !== 'progress.json.tmp'), []);
+  });
+});
+
+describe('http client', () => {
+  it('never follows a redirect with the token', async () => {
+    const seen: (string | undefined)[] = [];
+    const other = createServer((req, res) => {
+      seen.push(req.headers.authorization);
+      res.end('{}');
+    });
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    const otherPort = (other.address() as { port: number }).port;
+    const first = createServer((_req, res) => {
+      res.writeHead(307, { location: `http://127.0.0.1:${otherPort}/steal` });
+      res.end();
+    });
+    await new Promise<void>((r) => first.listen(0, '127.0.0.1', r));
+    const port = (first.address() as { port: number }).port;
+    const h = new Http({ url: `http://127.0.0.1:${port}`, token: 'secret-token', timeoutMs: 5000, userAgent: 't' });
+    const r = await h.request('POST', '/api/v1/x', { json: { a: 1 } });
+    assert.equal(r.status, 307);
+    assert.deepEqual(seen, []);
+    first.close();
+    other.close();
   });
 });

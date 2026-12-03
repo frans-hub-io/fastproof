@@ -23,6 +23,8 @@ describe('API token sign-in', () => {
   it('keeps return paths on this site', () => {
     expect(safeReturn('/p/shop?branch=main')).toBe('/p/shop?branch=main');
     for (const bad of ['//evil.example.com', 'https://evil.example.com/', '/\\evil', '/sign-in?return=/x', null, '']) expect(safeReturn(bad)).toBe('/');
+    for (const bad of ['/\t/evil.example', '/\n/evil.example/x', '/\r\n/evil.example', '/%09/x\u0000']) expect(safeReturn(bad)).toBe('/');
+    expect(safeReturn('/p/shop/launches/1#r=2')).toBe('/p/shop/launches/1#r=2');
     expect(signInUrl('/auth/login?return=%2Fp%2Fshop')).toBe('/sign-in?return=%2Fp%2Fshop');
     expect(signInUrl('/auth/login?return=%2F%2Fevil.example.com', 'expired')).toBe('/sign-in?return=%2F&reason=expired');
   });

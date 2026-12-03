@@ -559,7 +559,20 @@ pub fn scenario_steps(s: &Value, attachments: &mut Vec<ImportedAttachment>) -> V
         let mut loose = Vec::new();
         return normalised(root, all, names, 1, &mut budget, attachments, &mut loose);
     }
-    tree(s.get("steps").unwrap_or(&Value::Null), 1, attachments)
+    // The older nested format gets the same node budget: a 16 MiB answer holds millions of `{}`.
+    let mut budget = Budget {
+        nodes: 10_000,
+        text: MAX_SCENARIO_TEXT_BYTES,
+    };
+    let mut seen: std::collections::HashSet<String> =
+        attachments.iter().map(|a| a.source.clone()).collect();
+    tree(
+        s.get("steps").unwrap_or(&Value::Null),
+        1,
+        &mut budget,
+        &mut seen,
+        attachments,
+    )
 }
 
 /// The id of the shared step a scenario node stands for.
@@ -713,26 +726,43 @@ fn normalised(
     out
 }
 
-fn tree(v: &Value, depth: usize, attachments: &mut Vec<ImportedAttachment>) -> Vec<ImportedStep> {
+fn tree(
+    v: &Value,
+    depth: usize,
+    budget: &mut Budget,
+    seen: &mut std::collections::HashSet<String>,
+    attachments: &mut Vec<ImportedAttachment>,
+) -> Vec<ImportedStep> {
     let Some(arr) = v.as_array() else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for s in arr.iter().take(10_000) {
+    for s in arr.iter() {
+        if budget.nodes == 0 || budget.text == 0 {
+            break;
+        }
+        budget.nodes -= 1;
         let mut step = ImportedStep {
             action: rich([text(s, "keyword"), text(s, "name")].join(" ").trim()),
             expected: rich(&text(s, "expectedResult")),
             ..Default::default()
         };
+        budget.text = budget
+            .text
+            .saturating_sub(step.action.len() + step.expected.len());
         if let Some(a) = s.get("attachments").and_then(Value::as_array) {
             for x in a.iter().take(100) {
+                if budget.nodes == 0 {
+                    break;
+                }
                 let aid = text(x, "id");
                 if aid.is_empty() {
                     continue;
                 }
+                budget.nodes -= 1;
                 let source = format!("testops:{aid}");
                 step.attachments.push(source.clone());
-                if !attachments.iter().any(|y| y.source == source) {
+                if seen.insert(source.clone()) {
                     attachments.push(ImportedAttachment {
                         name: text(x, "name"),
                         source,
@@ -745,6 +775,8 @@ fn tree(v: &Value, depth: usize, attachments: &mut Vec<ImportedAttachment>) -> V
             step.steps = tree(
                 s.get("steps").unwrap_or(&Value::Null),
                 depth + 1,
+                budget,
+                seen,
                 attachments,
             );
         }
@@ -756,6 +788,36 @@ fn tree(v: &Value, depth: usize, attachments: &mut Vec<ImportedAttachment>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nested scenario format: 10 000 steps per level were allowed at every level, so a
+    /// 16 MiB answer became millions of `ImportedStep`s (with a quadratic attachment dedupe).
+    #[test]
+    fn nested_scenarios_stop_at_the_node_budget() {
+        use serde_json::json;
+        let mut level = json!([]);
+        for i in 0..16 {
+            let mut arr: Vec<Value> = (0..10_000).map(|_| json!({})).collect();
+            arr[0] = json!({"name": format!("n{i}"), "steps": level,
+                "attachments": (0..100).map(|k| json!({"id": format!("{i}-{k}")})).collect::<Vec<_>>()});
+            level = Value::Array(arr);
+        }
+        let s = json!({"steps": level});
+        let mut atts = Vec::new();
+        let t = std::time::Instant::now();
+        let steps = scenario_steps(&s, &mut atts);
+        fn count(v: &[ImportedStep]) -> usize {
+            v.iter()
+                .map(|s| 1 + s.attachments.len() + count(&s.steps))
+                .sum()
+        }
+        assert!(count(&steps) <= 10_000, "{}", count(&steps));
+        assert!(atts.len() <= 10_000);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
+    }
 
     #[test]
     fn base_urls() {

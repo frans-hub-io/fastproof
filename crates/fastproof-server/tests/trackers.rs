@@ -1682,3 +1682,23 @@ async fn webhooks_link_limits_permissions_and_secrets() {
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 }
+
+/// Keeping the mutes of a closed issue is a mute decision: an agent (triage, no mute) may not.
+#[tokio::test]
+async fn dismissing_an_unmute_suggestion_needs_results_mute() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (s, _dir) = start(&db).await;
+    s.project("ti").await;
+    let agent = s.token("agent", "agent", &["ti"]).await;
+    let editor = s.token("editor", "editor", &["ti"]).await;
+    let path = format!(
+        "/api/v1/projects/ti/tracker-issues/{}/dismiss",
+        uuid::Uuid::nil()
+    );
+    let (st, b) = s.post(&path, &agent, json!({})).await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{b}");
+    let (st, b) = s.post(&path, &editor, json!({})).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{b}");
+}

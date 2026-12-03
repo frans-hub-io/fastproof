@@ -94,10 +94,11 @@ pub fn guard_formula(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-/// One CSV cell: guarded, quoted when needed.
+/// One CSV cell: guarded, quoted when needed. `;` and tab quote too: spreadsheets in locales whose
+/// list separator is `;` split an unquoted `x;=HYPERLINK(…)` and run the second part.
 pub fn csv_cell(s: &str, out: &mut String) {
     let g = guard_formula(s);
-    if g.contains([',', '"', '\n', '\r']) || g.starts_with(' ') || g.ends_with(' ') {
+    if g.contains([',', '"', '\n', '\r', ';', '\t']) || g.starts_with(' ') || g.ends_with(' ') {
         out.push('"');
         out.push_str(&g.replace('"', "\"\""));
         out.push('"');
@@ -392,6 +393,11 @@ mod tests {
         assert_eq!(
             csv_line(["=HYPERLINK(\"x\")", "a,b", "plain"]),
             "\"'=HYPERLINK(\"\"x\"\")\",\"a,b\",plain\r\n"
+        );
+        // A `;` list separator must not split a cell into a formula.
+        assert_eq!(
+            csv_line(["x;=HYPERLINK(\"http://203.0.113.5/\");y", "a\t=1"]),
+            "\"x;=HYPERLINK(\"\"http://203.0.113.5/\"\");y\",\"a\t=1\"\r\n"
         );
     }
 

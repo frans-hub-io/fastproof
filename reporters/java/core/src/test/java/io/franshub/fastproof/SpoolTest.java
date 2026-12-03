@@ -193,4 +193,16 @@ class SpoolTest {
             assertEquals(1, srv.results.size());
         }
     }
+
+    @Test
+    void spoolWritesNeverFollowALinkPlantedAtATempName(@TempDir final Path dir) throws Exception {
+        final Path victim = dir.resolve("victim");
+        Files.writeString(victim, "keep");
+        final Path target = dir.resolve("progress.json");
+        Files.createSymbolicLink(dir.resolve("progress.json.tmp"), victim);
+        Files.createSymbolicLink(dir.resolve("progress.json." + ProcessHandle.current().pid() + ".tmp"), victim);
+        SpoolFlush.write(target, "{\"lines\":1}");
+        assertEquals("keep", Files.readString(victim));
+        assertEquals("{\"lines\":1}", Files.readString(target));
+    }
 }

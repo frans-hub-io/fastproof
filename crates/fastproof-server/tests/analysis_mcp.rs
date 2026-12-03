@@ -728,7 +728,7 @@ async fn errors_logs_and_the_gate_simulation_through_mcp() {
         )
         .await;
         assert!(!e, "{v}");
-        if v["items"].as_array().is_some_and(|i| i.len() >= 100) || v["truncated"] == true {
+        if v["truncated"] == true {
             break (v, len);
         }
         assert!(std::time::Instant::now() < deadline, "logs not stored: {v}");

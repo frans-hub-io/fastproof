@@ -166,7 +166,7 @@ over their size `400 invalid_markdown` with the field's `path`, and names `400`.
 | `FASTPROOF_TM_MAX_REQUIREMENT_CASES` | `500` | 1 000 000 | Links of one requirement to cases, proposed ones included (`maxRequirementCases`) |
 | `FASTPROOF_TM_MAX_SAVED_QUERIES` | `100` | 100 000 | [Saved queries](../guide/query-language.md#saved-queries) per owner and entity; shared ones are limited to twice this per project |
 | `FASTPROOF_TM_MAX_BULK_REVIEW` | `500` | 100 000 | Versions in one bulk review (`POST .../reviews/bulk`) |
-| `FASTPROOF_TM_GATE` | `auto` | | `auto`, `open` or `closed`: when new data formats may be written while replicas of an older version run (see [Upgrading](upgrading.md#next-release-test-management-gate-and-review)) |
+| `FASTPROOF_TM_GATE` | `auto` | | `auto`, `open` or `closed`: when new data formats may be written while replicas of an older version run (see [Upgrading](upgrading.md#test-management-gate-and-review)) |
 | `FASTPROOF_TM_GATE_SETTLE_SECONDS` | `600` | 2 592 000 | How long after the upgrade migration the `auto` gate waits for replicas that wrote no level |
 
 Fixed caps that are not settings:

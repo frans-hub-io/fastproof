@@ -7,32 +7,45 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
-## Next release: egress lists per feature
+## 0.2.0-rc.1: ReportPortal, test management and FastProof Analysis
 
-- **Nothing to change to keep today's behaviour.** Features without their own list
-  (`FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`, `_IMPORTS`, `_FASTMOCK`; Helm
-  `integrations.egressAllowByFeature`) keep using `FASTPROOF_EGRESS_ALLOW`. When you set a feature's list, it
-  replaces the global one for that feature: copy every host the feature needs into it (for notifications, also
-  the SMTP relay and the Telegram API host). See [Egress per feature](configuration.md#egress-per-feature).
-- **Redirects.** A redirect followed by a webhook or Slack notification to another host now reaches only public
-  addresses, even when that host is listed exactly. Point such a notification at its final URL.
-- **Error texts.** Denied calls no longer name the host in delivery errors, tracker errors and API answers
-  (`egress denied: the host is not in FASTPROOF_EGRESS_ALLOW_VCS`); the server log has it (`egress denied`).
-  Secret binding errors no longer print the bound origin. Update alerts or scripts that matched the old texts.
-- **Stricter URLs in project settings.** `vcs.url` and `fastmock.url` take no user info, query or fragment, and
-  webhook and Slack `target` URLs no user info or fragment. Settings that use them are refused when saved and
-  read; fix them before the upgrade (`GET /api/v1/projects/{key}/settings`), or the project's gates and
-  notifications are skipped until they are saved again.
-- **Delivery deadline.** One notification or merge request update may take at most 90 seconds in total (it was
-  bounded only by its lease of 120 seconds); a slower one is retried with backoff.
-- **Redirects from https to http** are no longer followed by notifications; point such a notification at its
-  final https URL.
-- **ReportPortal launches settled with a test still open.** On the first `rp.maintain` run after the upgrade,
-  ReportPortal launches settled in the last day that still have an open test (from earlier versions) are opened
-  again and closed as interrupted: the open test is written as `broken`, so the counts of those launches change
-  once. Their stored gate verdict stays as it was.
+This is a release candidate of 0.2.0. It adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`. All are
+additive and run while the previous version keeps serving; the indexes on existing tables are built concurrently in
+their own migrations or in the background by the `analysis.indexes` job. Upgrade from 0.2.0-dev2, one version at a
+time (0.2.0-dev3 was not released). The changes that need attention each have a section below: the ReportPortal
+endpoint, the test management gate and review, shared steps, parameters and requirements, import provenance and
+bench guards, FastProof Analysis, egress lists per feature, and the hardening of tokens, settings and the CLI.
+Two replica gates (test management and analysis) hold new data formats back with `409 upgrade_in_progress` until
+every replica runs this version.
 
-## Next release: import provenance and bench guards
+### ReportPortal endpoint
+
+- **Migration `0830`.** Adds the tables the `/rp` endpoint uses to map ReportPortal ids to results. The endpoint is
+  on by default; set `FASTPROOF_RP_ENABLED=false` (Helm `server.rp.enabled: false`) if you do not want it
+  reachable. See [Migrating from ReportPortal](../guide/migrating-from-reportportal.md).
+- **Finishing launches.** Finishing a launch through the native API or the CLI now also finishes the
+  ReportPortal launches that joined it; finish launches started with `fastproof launch start` this way.
+- **Results of joined agents settle after the finish.** The finish is immediate, but the results of agents that
+  reported into the launch (held ones, failed ones waiting for their error text, open tests) are written after
+  it, and the launch shows them in the new `rpSettling` field. Until they are written the quality gate stays
+  `pending`, the stored verdict, notifications, merge request comments and commit statuses wait, and merges
+  answer `409 launch_busy`. The wait is bounded by `FASTPROOF_RP_FINISH_GRACE_SECONDS` (default `120`),
+  `FASTPROOF_RP_ERROR_WAIT_MS` (default `30000`) and `FASTPROOF_RP_SETTLE_MS` (default `2000`): at most the grace
+  plus the error wait plus the settle time plus 60 seconds after the agent's last call, and 30 minutes after the
+  finish however active the agent stays. Lower them only if your agents are quiet sooner.
+- **`fastproof gate` without `--wait` may exit `2`.** Right after the finish of a launch with joined agents the gate
+  is `pending`. Always pass `--wait` (the CI recipes do); a script that read the first answer as final must wait.
+  `fastproof launch finish` and `upload --finish` wait for the agents within their `--timeout`.
+- **Kafka mode.** A joined agent's launch is settled only after the writer stored its results; consumers of the
+  `events` topic still get `launch.finished` at the finish, so use the gate, a webhook or `rpSettling` to know
+  when the results are complete.
+- **Open tests are closed once.** On the first `rp.maintain` run after the upgrade, ReportPortal launches settled
+  in the last day that still have an open test are opened again and closed as interrupted: the open test is
+  written as `broken`, so the counts of those launches change once. Their stored gate verdict stays as it was.
+- **Only writers can join a finished launch.** Through `/rp`, a finished launch accepts agents of its creator or of
+  a token with `cases:sync`; others get `409`.
+
+### Import provenance and bench guards
 
 - **Migration `0920`.** Two small tables: `tm_import_records` (which line of which import job created a shared
   step or requirement) and `tm_exports` (the case exports of a project). Additive; old replicas ignore them.
@@ -43,7 +56,7 @@ This page lists what needs attention per release.
   to use `FASTPROOF_URL`) and refuse servers with more than one running replica unless
   `--allow-multi-replica`. Update scripts and Jobs that run them.
 
-## Next release: FastProof Analysis foundation
+### FastProof Analysis foundation
 
 - **Migrations `1000` to `1012`.** New tables for the triage journal, memory, suggestions, unique errors,
   signals, flaky hints, log patterns and the analysis queue; new columns of `failure_fingerprints`
@@ -78,7 +91,7 @@ This page lists what needs attention per release.
   analysed once after the upgrade. In the Helm chart, `analysis.enabled: true` turns it on; with
   `roles.split: true` the role runs as its own Deployment.
 
-## Next release: shared steps, parameters, requirements and review
+### Shared steps, parameters, requirements and review
 
 Everything in the section below ("test management gate and review") applies too. What else changes:
 
@@ -130,7 +143,7 @@ Everything in the section below ("test management gate and review") applies too.
 - **Case import and export.** Exports of cases in NDJSON now carry shared steps, parameters and requirements
   (format v2); v1 files still import. The CSV export expands shared steps and parameters into text.
 
-## Next release: test management gate and review
+### Test management gate and review
 
 - **New permission `cases:review`.** The `editor` role gains it. It allows approving test cases and shared steps
   and starting runs with unapproved versions.
@@ -148,6 +161,48 @@ Everything in the section below ("test management gate and review") applies too.
 - **Last results are filled in the background.** After the gate first opens, a `last_status` job per project
   fills the new last-result columns of cases. Until it has finished, case lists show no last result for cases
   that did not run since the upgrade.
+
+### Egress lists per feature
+
+- **Nothing to change to keep today's behaviour.** Features without their own list
+  (`FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`, `_IMPORTS`, `_FASTMOCK`; Helm
+  `integrations.egressAllowByFeature`) keep using `FASTPROOF_EGRESS_ALLOW`. When you set a feature's list, it
+  replaces the global one for that feature: copy every host the feature needs into it (for notifications, also
+  the SMTP relay and the Telegram API host). `none` turns the feature's outbound calls off. See
+  [Egress per feature](configuration.md#egress-per-feature).
+- **Redirects.** A redirect followed by a webhook or Slack notification to another host reaches only public
+  addresses, even when that host is listed exactly, and a redirect from https to http is not followed. Point such
+  a notification at its final https URL.
+- **Error texts.** Denied calls no longer name the host in delivery errors, tracker errors and API answers
+  (`egress denied: the host is not in FASTPROOF_EGRESS_ALLOW_VCS`); the server log has it (`egress denied`).
+  Secret binding errors no longer print the bound origin. Update alerts or scripts that matched the old texts.
+- **Stricter URLs in project settings.** `vcs.url` and `fastmock.url` take no user info, query or fragment, and
+  webhook and Slack `target` URLs no user info or fragment. Settings that use them are refused when saved and
+  read; fix them before the upgrade (`GET /api/v1/projects/{key}/settings`), or the project's gates and
+  notifications are skipped until they are saved again.
+- **Delivery deadline.** One notification or merge request update may take at most 90 seconds in total; a slower
+  one is retried with backoff.
+
+### Tokens, settings and permissions
+
+- **`FASTPROOF_TOKEN_MAX_DAYS`** (default `365`, 1 to 3650) caps the lifetime of a managed token. Creating a token
+  with a longer `expiresInDays` answers `400`; tokens that already exist are not changed. Raise the value if your
+  automation creates longer-lived tokens, or shorten those requests.
+- **The VCS token stays with its repository.** Saving project settings that change `vcs.provider`, `vcs.url` or
+  `vcs.repository` of a configured `tokenSecretRef` needs that secret written again within the 60 minutes before the
+  save; otherwise the save is refused with `400` (`write the secret again`). Existing settings keep working as
+  they are, and settings saved with the same provider, URL and repository need nothing. Scripts that move a
+  project to another repository must write the secret first.
+- **Muting errors needs `results:mute`.** `PATCH /errors/{fingerprint}` with `state: ignored` or an `aliasOf`, and
+  keeping the mutes of a closed tracker issue (`POST /tracker-issues/{id}/dismiss`), need `results:mute` as well
+  as `results:triage`. The `agent` role has no `results:mute`, so such calls from agents and their tokens answer
+  `403`.
+- **`Strict-Transport-Security`** is sent when the server is reached over https (`FASTPROOF_TLS_CERT_FILE`, or a
+  `FASTPROOF_PUBLIC_URL` with `https`); browsers then keep to https for a year.
+- **Range reads of attachments** take a stream slot and the stall timeout like full downloads. MCP read tools mark
+  their answers as untrusted content, and reading the FastMock journal takes a heavy-query slot.
+- **Reporters.** Update the reporters (Playwright, Vitest, Jest, Cypress, pytest, JUnit 5, TestNG, NUnit, xUnit):
+  their `flush` checks the offline spool before sending it. No server change is needed.
 
 ## 0.2.0-dev2: faster first view of large launches, merge isolation
 

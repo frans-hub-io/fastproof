@@ -296,7 +296,7 @@ with `FASTPROOF_TM_<NAME>` variables, for example `FASTPROOF_TM_MAX_FOLDERS=5000
 and its maximum are listed in [Limits](limits.md#test-management). Two more decide when new data formats may be
 written while replicas of an older version run: `FASTPROOF_TM_GATE` (`auto`, `open` or `closed`; `open` for an
 installation with one replica) and `FASTPROOF_TM_GATE_SETTLE_SECONDS` (default `600`); see
-[Upgrading](upgrading.md#next-release-test-management-gate-and-review). `GET /api/v1/admin/replicas` shows the
+[Upgrading](upgrading.md#test-management-gate-and-review). `GET /api/v1/admin/replicas` shows the
 levels of the running replicas and the state of the gate. Code sync and the backfill of cases run on the replicas with the
 `scheduler` role (jobs `cases.sync` and `cases.backfill`). Import and export jobs start on the replica that
 received the request and are picked up by the job `cases.jobs` (also on `scheduler` replicas) when that replica

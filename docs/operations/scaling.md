@@ -414,7 +414,7 @@ generated from `--seed` while it is sent, so the client stays small (about 30 Mi
 Requirements are linked with thousands of calls that take the per-caller write rate, so run the server under
 test with `FASTPROOF_TM_MULTIPLYING_WRITES_PER_MINUTE=100000`, and with `FASTPROOF_TM_GATE=open` on an
 installation of one replica (parameters and shared steps are gated formats, see
-[Upgrading](upgrading.md#next-release-test-management-gate-and-review)).
+[Upgrading](upgrading.md#test-management-gate-and-review)).
 
 !!! warning "Only on a server of its own"
     Run `bench tm` against a server and database set up for the bench, never against an installation people

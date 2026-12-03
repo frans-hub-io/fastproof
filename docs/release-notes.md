@@ -1,77 +1,14 @@
 # Release notes
 
-## Unreleased
+## 0.2.0-rc.1
 
-- **Egress allowlists per feature.** `FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`,
-  `_IMPORTS` and `_FASTMOCK` (Helm `integrations.egressAllowByFeature`) give merge request comments, issue
-  trackers, CI starts, notifications, the TestOps import and FastMock their own lists, so a host allowed for one
-  feature is not reachable through another. A feature without its own list keeps using
-  `FASTPROOF_EGRESS_ALLOW`; `none` turns a feature's outbound calls off. Every outbound call names its feature in
-  the code, and the addresses a name resolves to are checked against that feature's list when the connection is
-  made. A redirect to another host reaches only public addresses. See
-  [Egress per feature](operations/configuration.md#egress-per-feature) and [Upgrading](operations/upgrading.md).
-  - Errors of denied calls and of secret bindings no longer name the host or origin; the server log does.
-  - `vcs.url` and `fastmock.url` take no user info, query or fragment, webhook and Slack targets no user info or
-    fragment.
-  - Redirects from https to http are not followed.
-  - A notification or merge request update ends within 90 seconds, below its lease, so another replica never
-    sends it a second time while it runs.
-- **ReportPortal agents joined to a launch no longer give a false gate result after `fastproof launch finish`.**
-  The results of agents that reported into a native launch (held ones, failed ones still waiting for their error
-  text, open tests) are written after the native finish. The finish itself is unchanged (immediate, `finished`,
-  `launch.finished` emitted at once), but the launch now counts such agents in the new `Launch.rpSettling` field,
-  and its quality gate stays `pending`, the stored verdict, notifications, merge request comments and commit
-  statuses wait, analysis waits and merges answer `409 launch_busy`, until their results are written (at most
-  the finish grace plus the error wait after their last call; a stuck one stops counting then, with a warning and
-  `fastproof_rp_settle_overdue_total`). Before, `gate --wait` could pass a launch whose failed test was written
-  a few seconds later.
-  - `fastproof gate` **without** `--wait` may now exit `2` (pending) right after the finish of such a launch.
-    Keep `--wait`, as the CI recipes do.
-  - `fastproof launch finish` waits for the agents within its `--timeout` and prints the final counts (or says
-    how many are still settling); `upload --finish` does the same, `watch --finish` prints the note.
-  - A native finish with `--status interrupted` writes the agents' results at once instead of after the finish
-    grace.
-  - A shard whose first call comes after the native finish is closed after the finish grace without calls (at
-    least 15 s), not after the 1 h idle timeout.
-  - Through `/rp`, such a launch reads `IN_PROGRESS` until its agents are done.
-  - A test that an agent starts after its launch was settled is no longer lost (it stayed `running` for
-    good): the launch counts as settling again and the test is written when the agent goes quiet.
-  - In Kafka mode an agent's launch is settled only once the writer stored its results, so the gate is never
-    evaluated in between. Consumers of the `events` topic still get `launch.finished` at the finish.
-  - However active its agents stay, a finished launch waits for them at most 30 minutes after its finish (or
-    the bound above, when that is longer), like the dispatcher's wait for uploads.
-  - Only a caller that may add to a finished launch (its creator or one with `cases:sync`) can join it through
-    `/rp`; others get `409` and the launch does not start waiting.
-  - ReportPortal launches waiting for open tests no longer keep other launches from finishing.
-- **Hardening before the stable release.**
-  - Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
-    identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a
-    result gets an identity of its own instead of sharing the result row of a manual item or iteration. See
-    [Concepts](guide/concepts.md#test-identity).
-  - Imports never create a shared step or requirement of the file twice after a crash, a deploy or a lost
-    lease: each record is created in the transaction that records which line of which job made it.
-  - A `code` requirement link in an NDJSON file stays `code` only when the file is a recorded export of the same
-    project (new header fields `projectId` and `exportId`); otherwise it is imported as an `import` link, which
-    the code sync leaves alone. Exports written by earlier versions import their `code` links as `import`.
-  - Exports of projects with more than 64 MiB of shared steps work: NDJSON writes the shared steps in pages, and
-    the CSV reads only those each page of cases references (no more `409 limit_reached`).
-  - A long coverage export renews its job's lease after every 500 requirements, so another replica never runs
-    it again. The requirements guide says to sign off with a plan, launches or window scope, not the default.
-  - `fastproof bench`, `bench tm` and `bench analysis` need `--url` on the command line (`FASTPROOF_URL` only
-    with `--yes`) and refuse a server with more than one running replica, or whose replicas the token may not
-    read, unless `--allow-multi-replica`. Scripts that ran a bench with only `FASTPROOF_URL` set must add
-    `--url` or `--yes`.
-  - The release adds migration `0920` (two small tables: `tm_import_records`, `tm_exports`).
-- **Fixes from the lab smoke.** The exported HTML report stacks each result as a card on a phone (it was a
-  table with one character per line in the Suite column; the print layout is unchanged). `fastproof upload --wait`
-  prints the launch counts only after the results are stored (it waits up to `--timeout` and says so when the
-  counts are not final). `fastproof export --format pdf` names the browser it ran, its exit status and the last
-  lines of its error output, and says how to pass a working one. Dashboard widgets no longer leave an empty gap
-  below short cards on a phone.
-- **Security: reporters verify the offline spool before sending it.** The `flush` of the Playwright, Vitest, Jest,
-  Cypress and pytest reporters (and of the new JUnit 5, TestNG, NUnit and xUnit reporters) sends only attachments
-  whose content matches their recorded hash, never follows links in the spool directory and skips sessions with
-  an invalid project key. Update the reporters; no server change is needed.
+Published as `docker.io/franshub/fastproof:0.2.0-rc.1` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.0. This is a release candidate. Read [Upgrading](operations/upgrading.md#020-rc1-reportportal-test-management-and-fastproof-analysis)
+before you upgrade: the release adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`, and two replica
+gates that hold new data formats back until every replica runs this version.
+
+### ReportPortal compatibility
+
 - **ReportPortal agents report to FastProof.** The official ReportPortal agents (Java JUnit 5 and TestNG, pytest,
   Robot Framework, Playwright and the others built on the ReportPortal clients) report into a FastProof project
   without changes to the tests: point their endpoint at `https://<your FastProof>/rp`, set the project and use a
@@ -86,6 +23,173 @@
   reporting is covered: dashboards, the analyzer, Quality Gates and the rest of the ReportPortal UI API answer
   `501`. See [Migrating from ReportPortal](guide/migrating-from-reportportal.md). The release adds migration
   `0830`.
+- **Import from ReportPortal.** `fastproof rp import` reads launches from a ReportPortal server through its API
+  (read-only; the API key comes from `RP_API_KEY` or a file) and replays them into a FastProof project with their
+  original ids and times, so the imported history and new reports from the same agents form one series per test.
+  By default it takes the last 90 days, log lines at WARN and above and attachments of failed tests up to 64 MiB;
+  `--dry-run` counts what would be imported, and an interrupted import continues from its state file. See
+  [Migrating from ReportPortal](guide/migrating-from-reportportal.md).
+
+- **Finishing launches and late results.** Finishing a launch through the native API or the CLI
+  (`fastproof launch finish`) also finishes the ReportPortal launches that joined it, and Python agents' launches
+  are held from their first test, so late ERROR lines are kept. The finish itself is immediate (`finished`,
+  `launch.finished` emitted at once), but the results of agents that joined (held ones, failed ones still waiting
+  for their error text, open tests) are written after it. The launch counts them in the new `Launch.rpSettling`
+  field, and until they are written its quality gate stays `pending`, the stored verdict, notifications, merge
+  request comments and commit statuses wait, analysis waits and merges answer `409 launch_busy`. The wait ends at
+  the latest the finish grace plus the error wait plus the settle time plus 60 seconds after the agent's last call,
+  and 30 minutes after the finish whatever the agent does; a stuck one stops counting then, with a warning and
+  `fastproof_rp_settle_overdue_total`. Before, `gate --wait` could pass a launch whose failed test was written a
+  few seconds later.
+  - `fastproof gate` **without** `--wait` may exit `2` (pending) right after the finish of such a launch. Keep
+    `--wait`, as the CI recipes do.
+  - `fastproof launch finish` waits for the agents within its `--timeout` and prints the final counts (or says how
+    many are still settling); `upload --finish` does the same, `watch --finish` prints the note.
+  - A finish with `--status interrupted` writes the agents' results at once. A shard whose first call comes after
+    the native finish is closed after the finish grace without calls (at least 15 s), not after the 1 h idle
+    timeout.
+  - Through `/rp`, such a launch reads `IN_PROGRESS` until its agents are done. Only a caller that may add to a
+    finished launch (its creator, or a token with `cases:sync`) can join it; others get `409`.
+  - A test that an agent starts after its launch was settled is no longer lost: the launch counts as settling again
+    and the test is written when the agent goes quiet. ReportPortal launches waiting for open tests no longer keep
+    other launches from finishing.
+  - In Kafka mode an agent's launch is settled only once the writer stored its results. Consumers of the `events`
+    topic still get `launch.finished` at the finish.
+  - See [Migrating from ReportPortal](guide/migrating-from-reportportal.md#timing).
+
+### Reporters
+
+- **JVM and .NET.** New reporters for JUnit 5 and TestNG (Java, without dependencies in the core) and for NUnit
+  and xUnit v3 (.NET), with live results and logs, retries as attempts, an offline spool with `flush`, secret
+  masking and, for .NET, test plans. See [Reporters](guide/reporters.md).
+- **Security: reporters verify the offline spool before sending it.** The `flush` of the Playwright, Vitest, Jest,
+  Cypress and pytest reporters (and of the new JUnit 5, TestNG, NUnit and xUnit reporters) sends only attachments
+  whose content matches their recorded hash, never follows links in the spool directory and skips sessions with
+  an invalid project key. Update the reporters; no server change is needed.
+- **Fixes from smoke testing.** The exported HTML report stacks each result as a card on a phone (it was a
+  table with one character per line in the Suite column; the print layout is unchanged). `fastproof upload --wait`
+  prints the launch counts only after the results are stored (it waits up to `--timeout` and says so when the
+  counts are not final). `fastproof export --format pdf` names the browser it ran, its exit status and the last
+  lines of its error output, and says how to pass a working one. Dashboard widgets no longer leave an empty gap
+  below short cards on a phone.
+
+### Test management
+
+- **Shared steps.** A library of reusable steps with versions, references in cases, pins in runs, and extract,
+  inline and refresh. See [Shared steps](guide/shared-steps.md).
+- **FPQL.** A query language for test cases with saved queries, usable in lists, bulk actions, exports and plans.
+  See [Query language](guide/query-language.md).
+- **Workflows and review.** Case workflows with guarded transitions, and reviews of case and shared step
+  versions with a review queue and batch review. The new permission `cases:review` (the `editor` role has it)
+  allows approving. See [Workflows and review](guide/workflows-and-review.md).
+- **CI from a plan.** `fastproof plan run` and the plan page start the autotests of a test plan in CI, one launch
+  per environment, dispatched to GitHub, GitLab or a webhook. See [Manual runs](guide/manual-runs.md).
+- **Data-driven cases.** Cases carry parameters with rows entered by hand or generated (all combinations or
+  pairwise). A run executes one iteration per row; iterations show in run reports and earlier runs, defects can
+  be opened per iteration, and each iteration lands on the same series as an automated test with those
+  parameters, so history and flaky detection treat both alike. See [Parameters](guide/parameters.md).
+- **Requirements and coverage.** A requirement tree with manual, code and AI-proposed links, coverage by scope
+  (plan, window or last result), exports, FPQL over requirements, import from and state sync with issue
+  trackers, and a coverage dashboard widget. See [Requirements](guide/requirements.md).
+- **More import and export.** Shared steps, parameters and requirements travel in NDJSON v2 and are imported from
+  TestRail, Qase and TestOps with bounded memory and resumable runs. See
+  [Importing test cases](guide/importing-test-cases.md).
+- **MCP tools.** Tools for queries, shared steps, the review queue and plan dispatches, and for requirements,
+  coverage and parameters. AI drafts and proposals never vote, approve, confirm links or start CI, and are
+  capped per creator. See [MCP and GitHub Copilot](guide/mcp-copilot.md).
+
+### FastProof Analysis
+
+Turned on with `FASTPROOF_ANALYSIS=on` (Helm `analysis.enabled`); see [Analysis](guide/analysis.md).
+
+- **Triage hints.** Suggestions from decisions people made on similar failures, with reasons and confidence
+  bands. Auto-apply is off by default; every change is journaled and a batch can be undone.
+- **Unique errors.** Errors tracked per branch through new, active, resolved and regressed, with aliases, issue
+  resolution, regression notifications and error pages. See [Unique errors](guide/unique-errors.md).
+- **Gates analytics.** Gate metrics for new errors, items to investigate and totals, gate history with flips and
+  time to green, and simulation of a draft gate on stored launches. See [Quality gates](guide/quality-gates.md).
+- **Log patterns.** Rules match launch logs after the launch, with pattern marks and excerpts, retroactive
+  apply and a dashboard widget. See [Rules and triage](guide/rules-and-triage.md).
+- **Analytics on ClickHouse.** An optional analysis level mirrors triage data to ClickHouse for analytics,
+  portfolio views and daily rollups; PostgreSQL answers when it is off. See [Analytics](guide/analytics.md).
+- **Flaky detection.** Flaky tests come with likely causes (timing, environment, order, retries,
+  infrastructure, time of day), evidence and suggested actions. See [Flaky causes](guide/flaky-causes.md).
+- **Signals.** Grids, CI, Kubernetes and FastMock can push signals that are matched to results by trace id and
+  used in rules. With FastMock newer than 0.1.0-dev15, FastProof looks a trace up with one exact `traceId`
+  query and turns the faults and delays FastMock injected on purpose into the `injected_fault` signal (older
+  FastMock versions are read by journal pages or time window, without faults). See [Signals](guide/signals.md)
+  and [Concepts](guide/concepts.md).
+- **MCP tools.** Suggestions, unique errors, log search, triage history, undo, gate simulation, flaky causes
+  and failure analytics. Content from tests, and FastMock interactions, are marked as untrusted in the output.
+
+### Security and hardening
+
+- Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
+  identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a
+  result gets an identity of its own instead of sharing the result row of a manual item or iteration. See
+  [Concepts](guide/concepts.md#test-identity).
+- Imports never create a shared step or requirement of the file twice after a crash, a deploy or a lost
+  lease: each record is created in the transaction that records which line of which job made it.
+- A `code` requirement link in an NDJSON file stays `code` only when the file is a recorded export of the same
+  project (new header fields `projectId` and `exportId`); otherwise it is imported as an `import` link, which
+  the code sync leaves alone. Exports written by earlier versions import their `code` links as `import`.
+- Exports of projects with more than 64 MiB of shared steps work: NDJSON writes the shared steps in pages, and
+  the CSV reads only those each page of cases references (no more `409 limit_reached`).
+- A long coverage export renews its job's lease after every 500 requirements, so another replica never runs
+  it again. The requirements guide says to sign off with a plan, launches or window scope, not the default.
+- The `maxCases` limit holds under parallel creates: near the limit, case numbers are taken inside the create
+  transaction.
+- `fastproof bench`, `bench tm` and `bench analysis` need `--url` on the command line (`FASTPROOF_URL` only
+  with `--yes`) and refuse a server with more than one running replica, or whose replicas the token may not
+  read, unless `--allow-multi-replica`. Scripts that ran a bench with only `FASTPROOF_URL` set must add
+  `--url` or `--yes`.
+- **Egress allow-lists per feature.** `FASTPROOF_EGRESS_ALLOW_VCS`, `_TRACKERS`, `_CI`, `_NOTIFICATIONS`,
+  `_IMPORTS` and `_FASTMOCK` (Helm `integrations.egressAllowByFeature`) give merge request comments, issue
+  trackers, CI starts, notifications, the TestOps import and FastMock their own lists, so a host allowed for one
+  feature is not reachable through another. A feature without its own list keeps using
+  `FASTPROOF_EGRESS_ALLOW`; `none` turns a feature's outbound calls off. The addresses a name resolves to are
+  checked against the feature's list when the connection is made, and a redirect to another host reaches only
+  public addresses. See [Egress per feature](operations/configuration.md#egress-per-feature).
+  - Errors of denied calls and of secret bindings no longer name the host or origin; the server log does.
+  - `vcs.url` and `fastmock.url` take no user info, query or fragment, webhook and Slack targets no user info or
+    fragment.
+  - Notifications do not follow redirects from https to http.
+  - A notification or merge request update ends within 90 seconds, below its lease, so another replica never sends
+    it a second time while it runs.
+- **Tokens.** `FASTPROOF_TOKEN_MAX_DAYS` (default `365`, 1 to 3650) caps the lifetime of a managed token.
+- **VCS token binding.** The VCS token stays with its provider, URL and repository: pointing it at another one
+  needs the secret written again within the 60 minutes before the settings are saved, as for tracker tokens.
+- **Muting needs `results:mute`.** Ignoring an error, folding it into another one and keeping the mutes of a closed
+  tracker issue need `results:mute` as well as `results:triage`; the `agent` role has no `results:mute`.
+- **MCP.** The read tools for launches, results, logs, history and defect types mark their answers as untrusted
+  content, like the analysis, test management and FastMock tools; reading the FastMock journal takes a
+  heavy-query slot.
+- **Reporters and files.** Range reads of attachments take a stream slot and the stall timeout like full downloads,
+  stored file names keep no invisible or direction-changing characters, and scenario imports from TestOps
+  are bounded. The sign-in return path must stay on the same site, and the server sends
+  `Strict-Transport-Security` when it is reached over https.
+- **Releases and CI.** Release images carry a build provenance attestation and an SBOM and are signed with
+  cosign (keyless, GitHub OIDC); the release build runs in a protected environment.
+  CI scans the built image with trivy, checks dependencies (`cargo deny`, `cargo audit`), scans the full history for secrets and smoke-runs fuzz
+  targets for the importers, the ReportPortal multipart endpoint, FPQL and Markdown.
+
+### Fixes and speed
+
+- Ingest, merges, gates and Analysis no longer block each other: gates and Analysis read only finished
+  launches from the outbox, and code sync no longer waits for ingest.
+- The `/rp` endpoint and the reporters send a result batch already on the wire before a short run ends.
+- A passing rerun wins whatever the order of its result lines, and the CLI prints per-result statuses when the
+  counts of a reporter and the server differ.
+
+### Upgrading
+
+Back up the database first and follow [Upgrading](operations/upgrading.md#020-rc1-reportportal-test-management-and-fastproof-analysis).
+The migrations run while the previous version keeps serving. New data formats (shared steps, parameters,
+requirements, log rules and the new gate metrics) are accepted only once every replica runs this release;
+until then those writes answer `409 upgrade_in_progress`. Do not roll back after the gates have opened. Upgrade
+to this release from 0.2.0-dev2, not from an older one. Migration `0800` (it drops `launches.log_bytes`) was
+already part of 0.2.0-dev2. Check scripts for `fastproof gate` without `--wait`, benches without `--url`, and
+managed tokens created for longer than `FASTPROOF_TOKEN_MAX_DAYS`.
 
 ## 0.2.0-dev2
 

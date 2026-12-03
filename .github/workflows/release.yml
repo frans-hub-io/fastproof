@@ -15,7 +15,7 @@ concurrency:
 env:
   IMAGE: docker.io/franshub/fastproof
   PLATFORM_REPOSITORY: frans-hub-io/franshub-platform
-  PLATFORM_REF: main
+  PLATFORM_REF: 8c903402ba66e630e44556894a2f12dfd0c35033
 
 jobs:
   version:

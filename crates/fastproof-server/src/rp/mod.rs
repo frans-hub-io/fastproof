@@ -11,7 +11,7 @@ pub mod settle;
 
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -325,6 +325,8 @@ pub struct LaunchInfo {
     pub touched: Arc<Mutex<Instant>>,
     /// Callers this replica checked as contributors of the launch, and when.
     pub contributors: Arc<Mutex<HashMap<String, Instant>>>,
+    /// Whether this replica marked the launch held (a log-batching client wrote into it).
+    pub held: Arc<AtomicBool>,
 }
 
 impl LaunchInfo {
@@ -700,6 +702,7 @@ impl AppState {
             )),
             touched: Arc::new(Mutex::new(Instant::now() - Duration::from_secs(3600))),
             contributors: Arc::new(Mutex::new(HashMap::new())),
+            held: Arc::new(AtomicBool::new(false)),
         };
         if rl.is_some() {
             self.rp.launches.put(key, info.clone());

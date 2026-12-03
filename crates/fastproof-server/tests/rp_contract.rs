@@ -134,7 +134,10 @@ async fn send(
             }
         }
     }
-    let rb = s.req(method, &format!("{path}{query}"), Some(token));
+    let mut rb = s.req(method, &format!("{path}{query}"), Some(token));
+    if let Some(ua) = e["headers"]["user-agent"].as_str() {
+        rb = rb.header("user-agent", ua);
+    }
     let resp = if let Some(parts) = e["multipart"].as_array() {
         let boundary = "replay-boundary-0042";
         let mut b = Vec::new();

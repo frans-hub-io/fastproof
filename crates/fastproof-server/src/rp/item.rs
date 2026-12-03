@@ -1,11 +1,12 @@
 //! Test items of the ReportPortal endpoint: start (one insert), finish, read and update.
 
 use std::collections::VecDeque;
+use std::sync::atomic::Ordering;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use fastproof_rp::classify::{self, Parent, Role};
 use fastproof_rp::ids::{self, IssueType};
@@ -70,9 +71,10 @@ pub async fn start_root(
     State(s): State<AppState>,
     auth: Result<Auth, ApiError>,
     Path((v, project)): Path<(String, String)>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> RpResult<Response> {
-    start(s, auth, v, project, None, body).await
+    start(s, auth, v, project, None, &headers, body).await
 }
 
 /// `POST item/{parentUuid}`: a child item.
@@ -80,9 +82,10 @@ pub async fn start_child(
     State(s): State<AppState>,
     auth: Result<Auth, ApiError>,
     Path((v, project, parent)): Path<(String, String, String)>,
+    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> RpResult<Response> {
-    start(s, auth, v, project, Some(parent), body).await
+    start(s, auth, v, project, Some(parent), &headers, body).await
 }
 
 async fn start(
@@ -91,6 +94,7 @@ async fn start(
     v: String,
     project: String,
     parent: Option<String>,
+    headers: &HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> RpResult<Response> {
     let ver = version(&v)?;
@@ -106,6 +110,10 @@ async fn start(
         .ok_or_else(|| RpError::bad_request("launchUuid is required"))?;
     let info = s.rp_launch_info(&p, lu).await?;
     s.rp_contributor(&auth, &p, &info).await?;
+    if super::launch::batching_client(headers) && !info.held.load(Ordering::Relaxed) {
+        s.store.rp_set_hold(p.id, &info.uuid).await?;
+        info.held.store(true, Ordering::Relaxed);
+    }
     let client_uuid = rq
         .uuid
         .as_deref()

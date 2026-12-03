@@ -292,6 +292,35 @@ impl Store {
         Ok(r.rows_affected() > 0)
     }
 
+    /// The FastProof launch finished through the native API: the finish of its ReportPortal
+    /// launches that are not done (agents that joined it, or one whose finish never came) is
+    /// requested too, and their finished results settle within `settle_ms` (`error_wait_ms`
+    /// for failed ones without an error), held ones included. Returns their uuids.
+    pub async fn rp_native_finish(
+        &self,
+        project_id: Uuid,
+        launch_id: Uuid,
+        status: &str,
+        settle_ms: i64,
+        error_wait_ms: i64,
+    ) -> anyhow::Result<Vec<String>> {
+        let uuids: Vec<String> = sqlx::query_scalar(
+            "update rp_launches set finish_requested_at = coalesce(finish_requested_at, now()), \
+               finish_status = coalesce(finish_status, $3), last_call_at = now() \
+             where project_id = $1 and launch_id = $2 and done_at is null returning uuid",
+        )
+        .bind(project_id)
+        .bind(launch_id)
+        .bind(no_nul(status))
+        .fetch_all(&self.pool)
+        .await?;
+        if !uuids.is_empty() {
+            self.rp_settle_by(launch_id, settle_ms, error_wait_ms)
+                .await?;
+        }
+        Ok(uuids)
+    }
+
     /// Opens a finished launch again for a ReportPortal rerun.
     pub async fn rp_reopen(&self, project_id: Uuid, launch_id: Uuid) -> anyhow::Result<()> {
         let mut tx = self.pool.begin().await?;
@@ -701,11 +730,13 @@ impl Store {
 
     /// Results of a launch wait for it to finish (agents known to send log lines late).
     pub async fn rp_set_hold(&self, project_id: Uuid, uuid: &str) -> anyhow::Result<()> {
-        sqlx::query("update rp_launches set hold = true where project_id = $1 and uuid = $2")
-            .bind(project_id)
-            .bind(no_nul(uuid))
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "update rp_launches set hold = true where project_id = $1 and uuid = $2 and not hold",
+        )
+        .bind(project_id)
+        .bind(no_nul(uuid))
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

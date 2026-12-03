@@ -263,6 +263,7 @@ pub async fn finish(
         .finish_launch(project.id, &project.key, id, &status)
         .await?
         .ok_or_else(|| ApiError::not_found("launch"))?;
+    crate::rp::launch::native_finished(&s, project.id, id, &status).await?;
     s.audit(
         &auth,
         "launch.finish",

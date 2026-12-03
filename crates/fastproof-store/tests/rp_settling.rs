@@ -430,3 +430,147 @@ async fn late_items_open_a_done_launch_again() {
     assert_eq!(store.rp_unpersisted(p.id, l.id, "a", 10).await.unwrap(), 0);
     assert!(store.rp_mark_done(p.id, "a").await.unwrap());
 }
+
+/// Review regression: an agent that keeps calling (a late shard that never finishes, or tests
+/// that keep opening a settled launch again) holds analysis no longer than the cap counted from
+/// the launch's finish.
+#[tokio::test]
+async fn an_agent_that_keeps_calling_holds_analysis_only_up_to_the_cap() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = Store::new(db.pool.clone()).with_rp_settle_bound(Duration::from_secs(100));
+    assert_eq!(
+        fastproof_store::rp::settle_cap(Duration::from_secs(100)),
+        fastproof_store::rp::MAX_SETTLE_AFTER_FINISH
+    );
+    let p = project(&store).await;
+    let l = finished_launch(&store, &p).await;
+    store
+        .enqueue_analysis_launch(p.id, l.id, QueueReason::Recompute, Duration::ZERO)
+        .await
+        .unwrap();
+    store
+        .rp_launch_insert(p.id, "a", l.id, "tester")
+        .await
+        .unwrap();
+    let lease = Duration::from_secs(60);
+    let due = || async {
+        sqlx::query("update analysis_launches set due_at = now() where launch_id = $1")
+            .bind(l.id)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    };
+    let finished_ago = |secs: i64| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query(
+                "update launches set finished_at = now() - make_interval(secs => $2) where id = $1",
+            )
+            .bind(l.id)
+            .bind(secs as f64)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    // Finished 29 minutes ago, the agent called just now: still waited for.
+    finished_ago(29 * 60).await;
+    assert!(
+        store
+            .claim_analysis_launch("w", lease)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // Past the cap the agent's calls no longer hold the launch.
+    finished_ago(1801).await;
+    sqlx::query("update rp_launches set last_call_at = now()")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    due().await;
+    let c = store.claim_analysis_launch("w", lease).await.unwrap();
+    assert_eq!(c.map(|c| c.launch_id), Some(l.id), "the cap ends the wait");
+    let got = store.launch(p.id, l.id).await.unwrap().unwrap();
+    assert_eq!(got.rp_settling, 1, "the raw counter still shows the row");
+}
+
+/// Review regression: launches that are not ready to finish (open tests within the grace, or
+/// results the Kafka writer has not stored) go to the back of the queue, so they never keep a
+/// newer launch from finishing.
+#[tokio::test]
+async fn launches_waiting_to_finish_take_turns() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = Store::new(db.pool.clone());
+    let p = project(&store).await;
+    let l = finished_launch(&store, &p).await;
+    for i in 0..25 {
+        let u = format!("old-{i:02}");
+        store
+            .rp_launch_insert(p.id, &u, l.id, "tester")
+            .await
+            .unwrap();
+        sqlx::query("update rp_launches set finish_requested_at = now() - make_interval(secs => $2) where uuid = $1")
+            .bind(&u)
+            .bind(100.0 - i as f64)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+    }
+    store
+        .rp_launch_insert(p.id, "new", l.id, "tester")
+        .await
+        .unwrap();
+    store
+        .rp_request_finish(p.id, "new", None, false)
+        .await
+        .unwrap();
+
+    let first = store.rp_claim_finishing(20, 30_000).await.unwrap();
+    let names: Vec<&str> = first.iter().map(|f| f.uuid.as_str()).collect();
+    assert_eq!(names.len(), 20);
+    assert!(names.iter().all(|u| u.starts_with("old-")), "{names:?}");
+    for f in &first {
+        store
+            .rp_release_finishing(p.id, &f.uuid, 1_000)
+            .await
+            .unwrap();
+    }
+    let second = store.rp_claim_finishing(20, 30_000).await.unwrap();
+    let names: Vec<&str> = second.iter().map(|f| f.uuid.as_str()).collect();
+    assert_eq!(names.len(), 6, "{names:?}");
+    assert!(
+        names.contains(&"new"),
+        "the newer launch gets its turn: {names:?}"
+    );
+    for f in &second {
+        store
+            .rp_release_finishing(p.id, &f.uuid, 1_000)
+            .await
+            .unwrap();
+    }
+    assert!(
+        store
+            .rp_claim_finishing(20, 30_000)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Once due again, the launches checked longest ago come first.
+    sqlx::query("update rp_launches set claimed_until = claimed_until - interval '2 seconds'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let third = store.rp_claim_finishing(20, 30_000).await.unwrap();
+    let names: Vec<&str> = third.iter().map(|f| f.uuid.as_str()).collect();
+    assert_eq!(names.len(), 20);
+    assert!(
+        first.iter().all(|f| names.contains(&f.uuid.as_str())),
+        "{names:?}"
+    );
+}

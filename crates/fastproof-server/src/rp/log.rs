@@ -293,7 +293,7 @@ async fn prepare(
                 .ok_or_else(|| RpError::not_found("test item"))?;
             let info = match checked.get(&route.rp_launch) {
                 Some(i) => i.clone(),
-                None => s.rp_launch_info(p, &route.rp_launch).await?,
+                None => s.rp_launch_info(auth, p, &route.rp_launch).await?,
             };
             let r = &route.parent;
             let seq_on = match &r.seq_uuid {
@@ -329,7 +329,7 @@ async fn prepare(
                 .ok_or_else(|| RpError::bad_request("launchUuid or itemUuid is required"))?;
             let info = match checked.get(lu) {
                 Some(i) => i.clone(),
-                None => s.rp_launch_info(p, lu).await?,
+                None => s.rp_launch_info(auth, p, lu).await?,
             };
             let uuid = info.uuid.clone();
             (

@@ -33,6 +33,12 @@ const LEASE_MS: i64 = 30_000;
 /// Kafka mode: how long a finishing launch waits at most for the writer to store the results
 /// it produced (the writer may refuse one; such a result never appears).
 const PERSIST_WAIT: Duration = Duration::from_secs(30);
+/// Finishing launches claimed at once.
+const FINISH_CLAIM: i64 = 20;
+/// Batches of finishing launches one round works through at most.
+const FINISH_BATCHES: usize = 25;
+/// How long a finishing launch that is not ready waits before it is looked at again.
+const FINISH_RETRY_MS: i64 = 1_000;
 /// A triage whose result does not appear within this long is given up.
 const TRIAGE_GIVE_UP_SECS: f64 = 600.0;
 
@@ -280,10 +286,25 @@ async fn settle_round(s: &AppState) -> anyhow::Result<usize> {
     Ok(n)
 }
 
-/// Finishes the launches whose finish was requested once nothing is open in them.
+/// Finishes the launches whose finish was requested once nothing is open in them. Claims
+/// batches until none is due (at most [`FINISH_BATCHES`]): a launch that is not ready is put
+/// back for [`FINISH_RETRY_MS`] behind the others, so launches waiting for open tests (or, in
+/// Kafka mode, for the writer) never keep the rest from finishing within the settle bound.
 async fn finish_round(s: &AppState) -> anyhow::Result<()> {
+    for _ in 0..FINISH_BATCHES {
+        if finish_batch(s).await? == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// One batch of [`finish_round`]; returns how many launches it claimed.
+async fn finish_batch(s: &AppState) -> anyhow::Result<usize> {
     let grace = chrono::Duration::from_std(s.cfg.rp.finish_grace).unwrap_or_default();
-    for f in s.store.rp_claim_finishing(20, LEASE_MS).await? {
+    let claimed = s.store.rp_claim_finishing(FINISH_CLAIM, LEASE_MS).await?;
+    let n = claimed.len();
+    for f in claimed {
         let interrupted = f.force || fastproof_rp::status::launch_interrupted(f.status.as_deref());
         if f.force || f.requested_at + grace <= Utc::now() {
             for _ in 0..1000 {
@@ -306,7 +327,9 @@ async fn finish_round(s: &AppState) -> anyhow::Result<()> {
                     .await?
                     > 0)
         {
-            s.store.rp_release_finishing(f.project_id, &f.uuid).await?;
+            s.store
+                .rp_release_finishing(f.project_id, &f.uuid, FINISH_RETRY_MS)
+                .await?;
             continue;
         }
         if let Some(l) = s.store.launch(f.project_id, f.launch_id).await?
@@ -323,12 +346,14 @@ async fn finish_round(s: &AppState) -> anyhow::Result<()> {
             tracing::info!(project = %f.project_key, launch = %f.launch_id, status, "ReportPortal launch finished");
         }
         if !s.store.rp_mark_done(f.project_id, &f.uuid).await? {
-            s.store.rp_release_finishing(f.project_id, &f.uuid).await?;
+            s.store
+                .rp_release_finishing(f.project_id, &f.uuid, FINISH_RETRY_MS)
+                .await?;
             continue;
         }
         s.rp.launches.remove(&(f.project_id, f.uuid.clone()));
     }
-    Ok(())
+    Ok(n)
 }
 
 /// Pending items whose parent did not come within [`PENDING_TTL`] become roots.

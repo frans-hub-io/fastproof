@@ -13,6 +13,7 @@
   - Errors of denied calls and of secret bindings no longer name the host or origin; the server log does.
   - `vcs.url` and `fastmock.url` take no user info, query or fragment, webhook and Slack targets no user info or
     fragment.
+  - Redirects from https to http are not followed.
   - A notification or merge request update ends within 90 seconds, below its lease, so another replica never
     sends it a second time while it runs.
 - **ReportPortal agents joined to a launch no longer give a false gate result after `fastproof launch finish`.**
@@ -37,6 +38,11 @@
     good): the launch counts as settling again and the test is written when the agent goes quiet.
   - In Kafka mode an agent's launch is settled only once the writer stored its results, so the gate is never
     evaluated in between. Consumers of the `events` topic still get `launch.finished` at the finish.
+  - However active its agents stay, a finished launch waits for them at most 30 minutes after its finish (or
+    the bound above, when that is longer), like the dispatcher's wait for uploads.
+  - Only a caller that may add to a finished launch (its creator or one with `cases:sync`) can join it through
+    `/rp`; others get `409` and the launch does not start waiting.
+  - ReportPortal launches waiting for open tests no longer keep other launches from finishing.
 - **Hardening before the stable release.**
   - Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
     identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a

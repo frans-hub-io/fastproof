@@ -108,7 +108,7 @@ async fn start(
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .ok_or_else(|| RpError::bad_request("launchUuid is required"))?;
-    let info = s.rp_launch_info(&p, lu).await?;
+    let info = s.rp_launch_info(&auth, &p, lu).await?;
     s.rp_contributor(&auth, &p, &info).await?;
     if super::launch::batching_client(headers) && !info.held.load(Ordering::Relaxed) {
         s.store.rp_set_hold(p.id, &info.uuid).await?;
@@ -360,7 +360,7 @@ pub async fn finish(
         .rp_item(p.id, &iid)
         .await?
         .ok_or_else(|| RpError::not_found("test item"))?;
-    let info = s.rp_launch_info(&p, &row.rp_launch).await?;
+    let info = s.rp_launch_info(&auth, &p, &row.rp_launch).await?;
     s.rp_contributor(&auth, &p, &info).await?;
     if !(row.state == "started" || (row.state == "pending" && row.stop_ms.is_none())) {
         return Ok(json(StatusCode::OK, message));
@@ -489,7 +489,7 @@ pub async fn update(
         _ => None,
     }
     .ok_or_else(|| RpError::not_found("test item"))?;
-    let info = s.rp_launch_info(&p, &row.rp_launch).await?;
+    let info = s.rp_launch_info(&auth, &p, &row.rp_launch).await?;
     s.rp_contributor(&auth, &p, &info).await?;
     let attrs = rq.attributes.as_ref().map(|a| json!(clean_attributes(a)));
     s.store

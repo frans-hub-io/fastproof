@@ -25,6 +25,12 @@ This page lists what needs attention per release.
   notifications are skipped until they are saved again.
 - **Delivery deadline.** One notification or merge request update may take at most 90 seconds in total (it was
   bounded only by its lease of 120 seconds); a slower one is retried with backoff.
+- **Redirects from https to http** are no longer followed by notifications; point such a notification at its
+  final https URL.
+- **ReportPortal launches settled with a test still open.** On the first `rp.maintain` run after the upgrade,
+  ReportPortal launches settled in the last day that still have an open test (from earlier versions) are opened
+  again and closed as interrupted: the open test is written as `broken`, so the counts of those launches change
+  once. Their stored gate verdict stays as it was.
 
 ## Next release: import provenance and bench guards
 

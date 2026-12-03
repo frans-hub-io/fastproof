@@ -203,17 +203,23 @@ pub fn is_pending(l: &Launch, rp_bound: Duration) -> bool {
 }
 
 /// Whether a finished launch still waits for results of ReportPortal agents: a joined
-/// ReportPortal launch is not done and its last finish request or call is less than `bound`
-/// ([`crate::rp::RpConfig::settle_bound`]) ago.
+/// ReportPortal launch is not done, its last finish request or call is less than `bound`
+/// ([`crate::rp::RpConfig::settle_bound`]) ago, and the launch finished less than
+/// [`fastproof_store::rp::settle_cap`] ago (an agent that keeps calling cannot hold it longer).
 pub fn rp_settling(l: &Launch, bound: Duration) -> bool {
     l.status != "running"
         && l.rp_settling > 0
-        && l.rp_activity_at.is_some_and(|at| {
-            chrono::Duration::from_std(bound)
-                .ok()
-                .and_then(|b| at.checked_add_signed(b))
-                .is_none_or(|end| end > Utc::now())
-        })
+        && l.rp_activity_at.is_some_and(|at| within(at, bound))
+        && l.finished_at
+            .is_none_or(|f| within(f, fastproof_store::rp::settle_cap(bound)))
+}
+
+/// Whether `at` + `d` is still ahead.
+fn within(at: DateTime<Utc>, d: Duration) -> bool {
+    chrono::Duration::from_std(d)
+        .ok()
+        .and_then(|d| at.checked_add_signed(d))
+        .is_some_and(|end| end > Utc::now())
 }
 
 /// Whether a finished launch has joined ReportPortal launches that did not close within the
@@ -295,7 +301,13 @@ pub async fn evaluate_launch(
     let apply = applicable(gates, branch_of(launch));
     let counts = s.store.gate_counts(launch).await?;
     let bound = s.cfg.rp.settle_bound();
-    if rp_overdue(launch, bound) {
+    // Logged and counted only in the hours after the finish: a row that never closes does
+    // not make every later read of the gate log again.
+    if rp_overdue(launch, bound)
+        && launch
+            .finished_at
+            .is_some_and(|f| within(f, 2 * fastproof_store::rp::settle_cap(bound)))
+    {
         tracing::warn!(project = %project.key, launch = %launch.id, launches = launch.rp_settling,
             "ReportPortal launches of a finished launch are not done past the settle bound; the gate is evaluated without them");
         metrics::counter!("fastproof_rp_settle_overdue_total").increment(1);

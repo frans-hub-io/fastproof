@@ -648,23 +648,31 @@ impl AppState {
     /// The ReportPortal launch `uuid` of a project, for a call that writes into it: a launch
     /// started through this endpoint, a FastProof launch id (the CI recipe: `fastproof launch
     /// start` prints it and agents join it), or a launch started with that client uuid. The
-    /// launch is recorded in `rp_launches` (item count, idle timeout, finish).
-    pub async fn rp_launch_info(&self, project: &Project, uuid: &str) -> RpResult<LaunchInfo> {
-        self.rp_launch_resolve(project, uuid, true).await
+    /// launch is recorded in `rp_launches` (item count, idle timeout, finish); a finished
+    /// launch only for a caller that may add to it (else 409 `launch_finished`), since a
+    /// recorded launch keeps its gate `pending` until it settles.
+    pub async fn rp_launch_info(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        uuid: &str,
+    ) -> RpResult<LaunchInfo> {
+        self.rp_launch_resolve(project, uuid, Some(auth)).await
     }
 
     /// [`AppState::rp_launch_info`] for a call that only reads: a launch not recorded yet
     /// stays unrecorded, so reading a native launch never puts it under the endpoint's idle
     /// timeout.
     pub async fn rp_launch_lookup(&self, project: &Project, uuid: &str) -> RpResult<LaunchInfo> {
-        self.rp_launch_resolve(project, uuid, false).await
+        self.rp_launch_resolve(project, uuid, None).await
     }
 
+    /// `record`: the caller of a write, for which the launch is recorded.
     async fn rp_launch_resolve(
         &self,
         project: &Project,
         uuid: &str,
-        record: bool,
+        record: Option<&Auth>,
     ) -> RpResult<LaunchInfo> {
         if !fastproof_rp::ids::valid_uuid(uuid) {
             return Err(RpError::not_found("launch"));
@@ -695,9 +703,10 @@ impl AppState {
             return Err(RpError::not_found("launch"));
         };
         let launch = self.launch_of(project, launch_id).await?;
-        let rl = match row {
-            Some(rl) => Some(rl),
-            None if record => {
+        let rl = match (row, record) {
+            (Some(rl), _) => Some(rl),
+            (None, Some(auth)) => {
+                self.rp_may_record(auth, project, &launch).await?;
                 let creator = self
                     .store
                     .launch_creator(launch.id)
@@ -709,7 +718,7 @@ impl AppState {
                         .await?,
                 )
             }
-            None => None,
+            (None, None) => None,
         };
         let max = self.cfg.rp.max_items_per_launch;
         let info = LaunchInfo {
@@ -729,6 +738,27 @@ impl AppState {
             self.rp.launches.put(key, info.clone());
         }
         Ok(info)
+    }
+
+    /// Whether a caller may record a ReportPortal launch for `launch`: always while it runs; a
+    /// finished one (which a new record makes wait for its agents) only for its creator or a
+    /// caller with `cases:sync`, as for any write into it.
+    pub async fn rp_may_record(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        launch: &Launch,
+    ) -> RpResult<()> {
+        if launch.finished_at.is_some()
+            && auth
+                .principal
+                .denial(&self.perms.cases_sync, Some(&project.key))
+                .is_some()
+        {
+            self.untrusted_contributor(auth, project, launch, false)
+                .await?;
+        }
+        Ok(())
     }
 
     /// A caller writes into a launch: the native contributor rules (a merged launch refuses,

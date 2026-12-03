@@ -198,7 +198,7 @@ pub async fn start(
     let who = auth.principal.name.clone();
     if rq.rerun {
         let target = match rq.rerun_of.as_deref().filter(|r| !r.trim().is_empty()) {
-            Some(r) => Some(s.rp_launch_info(&p, r.trim()).await?.launch.id),
+            Some(r) => Some(s.rp_launch_info(&auth, &p, r.trim()).await?.launch.id),
             None => s.store.rp_latest_launch_named(p.id, &name).await?,
         };
         if let Some(id) = target {
@@ -223,11 +223,16 @@ pub async fn start(
             return Ok(started(&uuid, launch.number));
         }
     }
-    if let Some(u) = &rq.uuid
-        && let Ok(info) = s.rp_launch_info(&p, u).await
-    {
-        s.rp_contributor(&auth, &p, &info).await?;
-        return Ok(started(u, info.launch.number));
+    if let Some(u) = &rq.uuid {
+        // A uuid that names a launch joins it (or is refused); only an unknown one starts one.
+        match s.rp_launch_info(&auth, &p, u).await {
+            Ok(info) => {
+                s.rp_contributor(&auth, &p, &info).await?;
+                return Ok(started(u, info.launch.number));
+            }
+            Err(e) if e.status == StatusCode::NOT_FOUND => {}
+            Err(e) => return Err(e),
+        }
     }
     let settings = rp_settings(&s, &p).await?;
     let (attributes, ci, vcs, environment) =
@@ -292,17 +297,23 @@ fn link(s: &AppState, project: &Project, launch: &Launch) -> String {
 }
 
 /// The launch of a `{lid}` segment: a ReportPortal uuid, or a launch number.
-async fn launch_of_segment(s: &AppState, project: &Project, lid: &str) -> RpResult<LaunchInfo> {
+async fn launch_of_segment(
+    s: &AppState,
+    auth: &Auth,
+    project: &Project,
+    lid: &str,
+) -> RpResult<LaunchInfo> {
     if let Ok(n) = lid.parse::<i64>()
         && lid.len() < 19
         && let Some(l) = s.store.rp_launch_by_number(project.id, n).await?
     {
         let creator = s.store.launch_creator(l).await?.unwrap_or_default();
         let launch = s.launch_of(project, l).await?;
+        s.rp_may_record(auth, project, &launch).await?;
         let uuid = rp_uuid_of(s, project, &launch, &creator).await?;
-        return s.rp_launch_info(project, &uuid).await;
+        return s.rp_launch_info(auth, project, &uuid).await;
     }
-    s.rp_launch_info(project, lid).await
+    s.rp_launch_info(auth, project, lid).await
 }
 
 /// `PUT launch/{uuid}/finish`: asks to finish the launch. Results still settling are emitted
@@ -319,7 +330,7 @@ pub async fn finish(
         .rp_project(auth, &project, &s.perms.launches_write)
         .await?;
     let rq: FinishLaunch = parse(&s, body, true)?;
-    let info = s.rp_launch_info(&p, &lid).await?;
+    let info = s.rp_launch_info(&auth, &p, &lid).await?;
     let current = s.launch_of(&p, info.launch.id).await?;
     s.refuse_merged(&current)?;
     if auth
@@ -422,7 +433,7 @@ pub async fn update(
         .rp_project(auth, &project, &s.perms.launches_write)
         .await?;
     let rq: UpdateLaunch = parse(&s, body, true)?;
-    let info = launch_of_segment(&s, &p, &lid).await?;
+    let info = launch_of_segment(&s, &auth, &p, &lid).await?;
     s.rp_contributor(&auth, &p, &info).await?;
     if rq.attributes.is_some() || rq.description.is_some() {
         let settings = rp_settings(&s, &p).await?;

@@ -15,6 +15,18 @@ use crate::{Store, no_nul};
 /// default settings: finish grace (120 s) + error wait (30 s) + settle time (2 s) + 60 s.
 pub const DEFAULT_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(212);
 
+/// The longest a finished launch waits for its ReportPortal agents, counted from its finish,
+/// however long they keep calling: an agent that never goes quiet (a late shard, or tests that
+/// keep starting in a settled launch) cannot hold the gate, analysis and merges for longer.
+/// The same as the dispatcher's wait for uploads.
+pub const MAX_SETTLE_AFTER_FINISH: std::time::Duration = std::time::Duration::from_secs(1800);
+
+/// The cap counted from the finish of a launch: [`MAX_SETTLE_AFTER_FINISH`], or the settle
+/// bound when that is longer.
+pub fn settle_cap(bound: std::time::Duration) -> std::time::Duration {
+    bound.max(MAX_SETTLE_AFTER_FINISH)
+}
+
 /// A ReportPortal launch: the ReportPortal uuid of a FastProof launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RpLaunch {
@@ -104,12 +116,17 @@ fn awaits_error(a: &str, status: &str) -> String {
 
 /// Whether the launch `launch` (an SQL expression of its id) has a ReportPortal launch whose
 /// results are still being written: not done, and its last finish request or call is less
-/// than `bound` (an SQL expression in seconds) ago. Past that bound the wait ends even when a
-/// row never closes. Uses `rp_launches_launch`.
+/// than `bound` (an SQL expression in seconds) ago, and the launch finished less than
+/// [`settle_cap`] ago. Past either the wait ends even when a row never closes or its agent
+/// keeps calling. Uses `rp_launches_launch`.
 pub(crate) fn rp_settling_sql(launch: &str, bound: &str) -> String {
     format!(
-        "exists (select 1 from rp_launches rps where rps.launch_id = {launch} and rps.done_at is null \
-         and coalesce(rps.finish_requested_at, rps.last_call_at) + make_interval(secs => {bound}) > now())"
+        "exists (select 1 from rp_launches rps join launches rpl on rpl.id = rps.launch_id \
+         where rps.launch_id = {launch} and rps.done_at is null \
+         and coalesce(rps.finish_requested_at, rps.last_call_at) + make_interval(secs => {bound}) > now() \
+         and (rpl.finished_at is null \
+           or rpl.finished_at + make_interval(secs => greatest({bound}, {cap})) > now()))",
+        cap = MAX_SETTLE_AFTER_FINISH.as_secs()
     )
 }
 
@@ -953,7 +970,9 @@ impl Store {
     }
 
     /// Claims ReportPortal launches whose finish was requested and that are not done, for
-    /// `lease_ms` (one replica works on a launch at a time).
+    /// `lease_ms` (one replica works on a launch at a time). Launches not looked at yet come
+    /// first, then those checked longest ago ([`Store::rp_release_finishing`] puts a checked
+    /// one at the back), so launches that wait for open tests never keep others from finishing.
     pub async fn rp_claim_finishing(
         &self,
         limit: i64,
@@ -963,7 +982,8 @@ impl Store {
             "with due as (select project_id, uuid from rp_launches \
                where finish_requested_at is not null and done_at is null \
                  and (claimed_until is null or claimed_until < now()) \
-               order by finish_requested_at limit $1 for update skip locked) \
+               order by coalesce(claimed_until, finish_requested_at), finish_requested_at \
+               limit $1 for update skip locked) \
              update rp_launches r set claimed_until = now() + make_interval(secs => $2::double precision / 1000) \
              from due, projects p where r.project_id = due.project_id and r.uuid = due.uuid and p.id = r.project_id \
              returning r.project_id, p.key, r.uuid, r.launch_id, r.finish_status, r.finish_force, r.finish_requested_at",
@@ -987,13 +1007,21 @@ impl Store {
             .collect()
     }
 
-    /// Releases the claim of a finishing launch that is not done yet.
-    pub async fn rp_release_finishing(&self, project_id: Uuid, uuid: &str) -> anyhow::Result<()> {
+    /// Releases the claim of a finishing launch that is not done yet: it may be claimed again
+    /// after `retry_ms`, behind the launches due before then.
+    pub async fn rp_release_finishing(
+        &self,
+        project_id: Uuid,
+        uuid: &str,
+        retry_ms: i64,
+    ) -> anyhow::Result<()> {
         sqlx::query(
-            "update rp_launches set claimed_until = null where project_id = $1 and uuid = $2",
+            "update rp_launches set claimed_until = now() + make_interval(secs => $3::double precision / 1000) \
+             where project_id = $1 and uuid = $2",
         )
         .bind(project_id)
         .bind(no_nul(uuid))
+        .bind(retry_ms)
         .execute(&self.pool)
         .await?;
         Ok(())

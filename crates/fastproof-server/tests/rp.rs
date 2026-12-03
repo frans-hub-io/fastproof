@@ -2242,6 +2242,117 @@ async fn late_shards_are_waited_for_while_active_and_closed_when_quiet() {
     assert_eq!(r[0]["status"], "broken", "{r:?}");
 }
 
+/// Review regressions (fp-rp-egress-security): a writer that may not add to a finished launch
+/// (an MR pipeline token without `cases:sync`) cannot record a ReportPortal launch for it,
+/// which would keep its gate `pending`; and the creator's agent that keeps calling holds the
+/// gate no longer than the cap counted from the launch's finish.
+#[tokio::test]
+async fn a_finished_launch_waits_only_for_its_writers_and_only_so_long() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let access = dir.path().join("access.yaml");
+    std::fs::write(
+        &access,
+        "roles:\n  - name: mr-uploader\n    permissions: [\"projects:read\", \"launches:read\", \"launches:write\", \"cases:read\"]\n",
+    )
+    .unwrap();
+    let access = access.to_string_lossy().into_owned();
+    let mut vars: Vec<(&str, &str)> = FAST.to_vec();
+    vars.push(("FASTPROOF_ACCESS_FILE", &access));
+    let s = gated_server(&db, &vars).await;
+    let mr = s.token("mr-pipeline", "mr-uploader", &["ci"]).await;
+    let launch = s.launch("ci", None).await;
+    let l = launch["id"].as_str().unwrap().to_string();
+    let number = launch["number"].as_i64().unwrap();
+    let id: uuid::Uuid = l.parse().unwrap();
+    native_finish(&s, ADMIN_TOKEN, &l, "finished").await;
+    assert_eq!(gate_of(&s, &l).await, "passed");
+    let rows = || async {
+        sqlx::query_scalar::<_, i64>("select count(*) from rp_launches where launch_id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    let count = || async {
+        let (_, b) = s
+            .get("/api/v1/projects/ci/launches?limit=100", ADMIN_TOKEN)
+            .await;
+        b["items"].as_array().unwrap().len()
+    };
+    let launches_before = count().await;
+
+    let calls = [
+        (
+            Method::POST,
+            "v2/ci/item".to_string(),
+            json!({"name": "x", "type": "STEP", "launchUuid": l, "codeRef": "t.x"}),
+        ),
+        (
+            Method::POST,
+            "v2/ci/log/entry".to_string(),
+            json!({"launchUuid": l, "message": "m", "level": "info", "time": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            Method::POST,
+            "v2/ci/launch".to_string(),
+            json!({"name": "nightly", "uuid": l, "startTime": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            Method::PUT,
+            format!("v2/ci/launch/{number}/update"),
+            json!({"description": "x"}),
+        ),
+        (
+            Method::PUT,
+            format!("v2/ci/launch/{l}/finish"),
+            json!({"endTime": "2026-01-01T00:00:00Z"}),
+        ),
+    ];
+    for (m, path, body) in calls {
+        let (st, b) = rp(&s, m, &path, &mr, Some(body)).await;
+        assert_eq!(st, StatusCode::CONFLICT, "{path}: {b}");
+        assert_eq!(rows().await, 0, "{path} recorded the launch");
+        assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 0, "{path}");
+        assert_eq!(gate_of(&s, &l).await, "passed", "{path}");
+    }
+    assert_eq!(
+        count().await,
+        launches_before,
+        "joining by the uuid of a finished launch does not start another one"
+    );
+
+    // The creator's agent joins late and keeps calling: pending, but only up to the cap.
+    let started = s
+        .req(Method::POST, "/rp/api/v2/ci/item", Some(ADMIN_TOKEN))
+        .header("user-agent", "okhttp/4.12.0")
+        .json(&json!({"name": "c", "type": "STEP", "launchUuid": l, "codeRef": "t.c"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::CREATED);
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 1);
+    assert_eq!(gate_of(&s, &l).await, "pending");
+    sqlx::query("update launches set finished_at = now() - interval '1801 seconds' where id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("update rp_launches set last_call_at = now() where launch_id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        gate_of(&s, &l).await,
+        "passed",
+        "an agent that keeps calling does not hold the gate past the cap"
+    );
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 1);
+}
+
 /// (h, i) `fastproof launch finish` waits for the agents' results within its one `--timeout`
 /// and prints the final counts (or says they are still settling); the documented CI step with
 /// the 0.2.0-dev2 CLI (`launch finish`, then `gate --wait`) now fails on a held failure.

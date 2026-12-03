@@ -10,8 +10,8 @@
 //! the checked addresses. Names that match only a wildcard must resolve to public addresses; a
 //! host listed exactly (or an IP address listed exactly for the port of the URL) may be
 //! internal. Redirects are checked hop by hop against the same list (credential headers are
-//! dropped when the origin changes), and a redirect to another host only reaches public
-//! addresses, even when that host is listed exactly. Proxies from the environment are ignored,
+//! dropped when the origin changes), a redirect to another host only reaches public
+//! addresses, even when that host is listed exactly, and one from https to http is refused. Proxies from the environment are ignored,
 //! and errors never carry the URL (which may hold a token) or the host (which may come from a
 //! secret); denials are logged with the host for the operator.
 
@@ -148,6 +148,8 @@ pub enum EgressError {
     },
     /// A redirect to another host resolved to an internal address.
     RedirectInternal(String),
+    /// A redirect from https to http (the body and headers would go out in clear text).
+    RedirectDowngrade(String),
     TooManyRedirects,
     Resolve(String),
 }
@@ -159,6 +161,7 @@ impl EgressError {
             EgressError::NotAllowed { host, .. }
             | EgressError::Internal { host, .. }
             | EgressError::RedirectInternal(host)
+            | EgressError::RedirectDowngrade(host)
             | EgressError::Resolve(host) => host,
             EgressError::Scheme | EgressError::TooManyRedirects => "",
         }
@@ -179,6 +182,9 @@ impl fmt::Display for EgressError {
             EgressError::RedirectInternal(_) => f.write_str(
                 "egress denied: a redirect to another host may not reach an internal address",
             ),
+            EgressError::RedirectDowngrade(_) => {
+                f.write_str("egress denied: a redirect from https to http is not followed")
+            }
             EgressError::TooManyRedirects => f.write_str("egress denied: too many redirects"),
             EgressError::Resolve(_) => f.write_str("cannot resolve the host"),
         }
@@ -631,6 +637,20 @@ fn client(policy: &Arc<EgressPolicy>, explicit: bool) -> anyhow::Result<reqwest:
         .build()?)
 }
 
+/// Where a redirect from `from` to `location` goes. A redirect from https to http is refused:
+/// the body and the headers that stay (a webhook signature, say) would go out in clear text.
+fn redirect_url(from: &url::Url, location: &str) -> Result<url::Url, OutboundError> {
+    let to = from
+        .join(location)
+        .map_err(|_| OutboundError::Network("the redirect location is not a URL".into()))?;
+    if from.scheme() == "https" && to.scheme() == "http" {
+        return Err(OutboundError::Denied(EgressError::RedirectDowngrade(
+            url_host(&to).unwrap_or_default(),
+        )));
+    }
+    Ok(to)
+}
+
 /// The request for the next hop of a redirect.
 fn redirected(mut req: reqwest::Request, status: StatusCode, to: url::Url) -> reqwest::Request {
     let method = req.method().clone();
@@ -811,8 +831,9 @@ impl<'a> Outbound<'a> {
                     if hops >= MAX_REDIRECTS {
                         return Err(self.denied(EgressError::TooManyRedirects));
                     }
-                    let to = next.url().join(&loc).map_err(|_| {
-                        OutboundError::Network("the redirect location is not a URL".into())
+                    let to = redirect_url(next.url(), &loc).map_err(|e| match e {
+                        OutboundError::Denied(d) => self.denied(d),
+                        other => other,
                     })?;
                     req = redirected(next, resp.status(), to);
                     hops += 1;
@@ -862,6 +883,35 @@ mod tests {
             })
             .unwrap();
         assert_eq!(h.join().unwrap(), "blob");
+    }
+
+    /// Review regression: a redirect from https to http is not followed, and the refusal
+    /// names no host.
+    #[test]
+    fn a_redirect_from_https_to_http_is_refused() {
+        let from: url::Url = "https://hooks.example.com/x".parse().unwrap();
+        let err = redirect_url(&from, "http://other.example.net/y").unwrap_err();
+        assert!(
+            matches!(&err, OutboundError::Denied(EgressError::RedirectDowngrade(h)) if h == "other.example.net"),
+            "{err}"
+        );
+        assert!(!err.to_string().contains("example"), "{err}");
+        let err = redirect_url(&from, "http://hooks.example.com/y").unwrap_err();
+        assert!(matches!(
+            err,
+            OutboundError::Denied(EgressError::RedirectDowngrade(_))
+        ));
+        for ok in ["/y", "https://other.example.net/y"] {
+            assert_eq!(redirect_url(&from, ok).unwrap().scheme(), "https", "{ok}");
+        }
+        let plain: url::Url = "http://hooks.example.com/x".parse().unwrap();
+        assert_eq!(
+            redirect_url(&plain, "https://hooks.example.com/y")
+                .unwrap()
+                .scheme(),
+            "https"
+        );
+        assert_eq!(redirect_url(&plain, "/y").unwrap().scheme(), "http");
     }
 
     #[test]

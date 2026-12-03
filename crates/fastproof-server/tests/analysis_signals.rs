@@ -611,7 +611,7 @@ async fn late_signals_are_resolved_and_unmatched_ones_deleted() {
 }
 
 /// The fake's journal and the queries it was asked.
-type FakeState = (Arc<Vec<Value>>, Arc<Mutex<Vec<String>>>);
+type FakeState = (Arc<Vec<Value>>, Arc<Mutex<Vec<String>>>, bool);
 
 /// A FastMock admin API that answers `GET /__admin/requests` from a fixed journal (newest
 /// first, paged) and records the queries.
@@ -622,14 +622,23 @@ struct FakeFastMock {
 
 impl FakeFastMock {
     async fn start(journal: Vec<Value>) -> Self {
+        Self::serve(journal, false).await
+    }
+
+    /// Like a FastMock that knows the `traceId` filter.
+    async fn start_precise(journal: Vec<Value>) -> Self {
+        Self::serve(journal, true).await
+    }
+
+    async fn serve(journal: Vec<Value>, precise: bool) -> Self {
         use axum::extract::{RawQuery, State};
         let queries = Arc::new(Mutex::new(Vec::new()));
-        let st = (Arc::new(journal), queries.clone());
+        let st = (Arc::new(journal), queries.clone(), precise);
         let app = axum::Router::new()
             .route(
                 "/__admin/requests",
                 axum::routing::get(
-                    |State((journal, queries)): State<FakeState>,
+                    |State((journal, queries, precise)): State<FakeState>,
                      RawQuery(q): RawQuery| async move {
                         let q = q.unwrap_or_default();
                         queries.lock().unwrap().push(q.clone());
@@ -638,8 +647,21 @@ impl FakeFastMock {
                             .find_map(|kv| kv.strip_prefix("offset="))
                             .and_then(|v| v.parse().ok())
                             .unwrap_or(0);
-                        let page: Vec<Value> =
-                            journal.iter().skip(offset).take(500).cloned().collect();
+                        let want = q
+                            .split('&')
+                            .find_map(|kv| kv.strip_prefix("traceId="))
+                            .filter(|_| precise)
+                            .map(str::to_string);
+                        let page: Vec<Value> = journal
+                            .iter()
+                            .filter(|e| {
+                                want.as_ref()
+                                    .is_none_or(|w| e["traceId"].as_str() == Some(w.as_str()))
+                            })
+                            .skip(offset)
+                            .take(500)
+                            .cloned()
+                            .collect();
                         axum::Json(json!({"requests": page}))
                     },
                 ),
@@ -1173,5 +1195,66 @@ async fn a_pushed_grid_signal_boosts_the_system_issue_suggestion() {
         defects(&db, &second).await,
         before,
         "a suggestion is not a decision"
+    );
+}
+
+#[tokio::test]
+async fn fastmock_trace_filter_gives_exact_signals_and_reads_the_injected_fault() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let t0 = now() - chrono::Duration::seconds(30);
+    let ms = |d: i64| t0 + chrono::Duration::milliseconds(d);
+    let pay = "7f6c1a1e-8f43-4c55-8f0e-1d2c3b4a5f60";
+    let mut faulty = entry(
+        ms(1000),
+        "POST",
+        "/pay",
+        200,
+        Some(pay),
+        1500,
+        Some(TRACE_A),
+    );
+    faulty["fault"] = json!({"kind": "delay", "origin": "chaos", "rule": "lag", "ms": 1500});
+    let journal = vec![
+        entry(ms(5000), "GET", "/other", 200, Some(pay), 3, Some(TRACE_B)),
+        faulty,
+    ];
+    let fake = FakeFastMock::start_precise(journal).await;
+    let s = start(&db, &[]).await;
+    s.project("fm").await;
+    fastmock_settings(&db, "fm", &fake.url).await;
+    let l = new_launch(&s, "fm").await;
+    post_results(
+        &s,
+        "fm",
+        &l,
+        vec![failed("c-pay", "Pay", Some(TRACE_A), t0.timestamp_millis())],
+        1,
+    )
+    .await;
+    finish(&s, "fm", &l).await;
+    let a = analysed(&s, "fm", &l).await;
+    assert_eq!(a["steps"]["signals"]["status"], "done", "{a}");
+    let queries = fake.queries.lock().unwrap().clone();
+    assert!(
+        queries
+            .iter()
+            .all(|q| q.contains(&format!("traceId={TRACE_A}"))),
+        "one exact query, no time-window paging: {queries:?}"
+    );
+    assert_eq!(queries.len(), 1, "{queries:?}");
+    let id = result_id(&s, "fm", &l, "Pay").await;
+    let (_, v) = signals_of(&s, "fm", ADMIN_TOKEN, &id).await;
+    let item = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "injected_fault")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(item["confidence"], "exact", "{v}");
+    assert_eq!(
+        item["detail"]["fault"], "delay 1500 ms (chaos rule lag)",
+        "{v}"
     );
 }

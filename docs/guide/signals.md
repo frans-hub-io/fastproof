@@ -120,7 +120,7 @@ for a protected admin API, `fastmock.tokenSecretRef`), the analysis of a finishe
 the FastMock journal of its failed attempts (newest first, at most
 `FASTPROOF_ANALYSIS_FASTMOCK_ATTEMPTS`, 100 by default, `0` turns it off) through the same
 correlation as the result page's **Mocks** tab: by the attempt's trace id when FastMock
-recorded it, otherwise by its time window (and FastMock space). It uses the same egress
+recorded it (one exact query on a FastMock newer than 0.1.0-dev15, otherwise by reading its journal pages), otherwise by its time window (and FastMock space). It uses the same egress
 allowlist (`FASTPROOF_EGRESS_ALLOW`), reads at most 4 attempts at once and stops after 30
 seconds per launch, or once it holds 20 000 journal entries for the launch (parallel attempts
 share time windows and so the same entries); the step is then `partial`.
@@ -133,7 +133,7 @@ For each attempt it writes one signal per kind:
 | `unexpected_calls` | A request matched no stub, on a route no stub answered in the launch: the application called something the mocks do not know |
 | `stub_error` | A stub answered 4xx or 5xx |
 | `slow` | A stub took more than 2 seconds, or more than its own 95th percentile in the launch (with at least 20 calls of that stub) |
-| `injected_fault` | FastMock reports a fault it injected on purpose (read when its journal records faults) |
+| `injected_fault` | FastMock reports a fault or delay it injected on purpose (stub delay or fault, chaos rule); `detail.fault` names it. Needs a FastMock newer than 0.1.0-dev15, whose journal records faults |
 
 `confidence` is `exact` when the requests were found by the trace id and `window` when only
 the time window matched (another test running at the same time may have sent them). `detail`

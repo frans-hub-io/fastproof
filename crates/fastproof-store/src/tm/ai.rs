@@ -8,8 +8,7 @@
 use uuid::Uuid;
 
 use super::cases::{
-    CaseCtx, NewCaseMeta, apply_patch, check_count_in_tx, create_case_in, next_number,
-    prepare_write,
+    CaseCtx, NewCaseMeta, apply_patch, begin_numbered, create_case_in, prepare_write,
 };
 use super::fields::field_defs;
 use super::versions::snapshot_of;
@@ -70,8 +69,7 @@ impl Store {
         let mut conn = self.pool.acquire().await?;
         let defs = field_defs(&mut conn, ctx.project_id, true).await?;
         let snap = prepare_write(&mut conn, ctx, &w, None, &defs).await?;
-        let n = next_number(&mut conn, ctx.project_id).await?;
-        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
+        let (mut tx, n) = begin_numbered(&mut conn, ctx.project_id, ctx.limits).await?;
         sqlx::query("select pg_advisory_xact_lock(hashtextextended($1 || ':' || $2, 7901))")
             .bind(ctx.project_id.to_string())
             .bind(no_nul(ctx.by))
@@ -91,7 +89,6 @@ impl Store {
                 MAX_UNREVIEWED_AI_DRAFTS as u64,
             ));
         }
-        check_count_in_tx(&mut tx, ctx.project_id, n, ctx.limits).await?;
         let meta = NewCaseMeta {
             origin: CaseOrigin::Ai,
             source: VersionSource::Ai,

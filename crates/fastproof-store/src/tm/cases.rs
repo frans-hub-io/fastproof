@@ -993,9 +993,39 @@ pub async fn next_number(conn: &mut PgConnection, project_id: Uuid) -> TmResult<
     .await?)
 }
 
+/// Case numbers this close to `maxCases` are taken inside the create transaction.
+const NEAR_LIMIT: i64 = 1024;
+
+/// Opens the create transaction of one case on `conn` and takes its number. Far from
+/// `maxCases` the number comes from [`next_number`] before the transaction, so creates do not
+/// wait for each other. Within [`NEAR_LIMIT`] of the limit the number is taken inside the
+/// transaction: the project row stays locked until the commit, every create that took a
+/// smaller number has committed before the count, and creates never exceed the limit.
+pub async fn begin_numbered<'c>(
+    conn: &'c mut PgConnection,
+    project_id: Uuid,
+    limits: &TmLimits,
+) -> TmResult<(sqlx::Transaction<'c, sqlx::Postgres>, i64)> {
+    let seq: i64 = sqlx::query_scalar("select case_seq from projects where id = $1")
+        .bind(project_id)
+        .fetch_one(&mut *conn)
+        .await?;
+    let max = i64::try_from(limits.max_cases).unwrap_or(i64::MAX);
+    if seq.saturating_add(NEAR_LIMIT) < max {
+        let n = next_number(&mut *conn, project_id).await?;
+        let mut tx = sqlx::Connection::begin(conn).await?;
+        check_count_in_tx(&mut tx, project_id, n, limits).await?;
+        return Ok((tx, n));
+    }
+    let mut tx = sqlx::Connection::begin(conn).await?;
+    let n = next_number(&mut tx, project_id).await?;
+    check_case_count(&mut tx, project_id, n, limits, 1).await?;
+    Ok((tx, n))
+}
+
 /// `maxCases` for a create that took number `seq` with [`next_number`], inside its
 /// transaction: below the limit nothing is locked; at or above it the project row is locked
-/// until the commit, so creates near the limit count one after another and never exceed it.
+/// until the commit, so such creates count one after another.
 pub async fn check_count_in_tx(
     tx: &mut PgConnection,
     project_id: Uuid,
@@ -1720,14 +1750,12 @@ pub struct CaseAttachmentUpload {
 
 impl Store {
     /// Creates a case from the UI or API (`origin = ui`, version 1 with `source = ui`).
-    /// The number is taken after validation, outside the create transaction ([`next_number`]).
+    /// The number is taken after validation ([`begin_numbered`]).
     pub async fn create_case(&self, ctx: &CaseCtx<'_>, w: &CaseWrite) -> TmResult<CaseRow> {
         let mut conn = self.pool.acquire().await?;
         let defs = field_defs(&mut conn, ctx.project_id, false).await?;
         let snap = prepare_write(&mut conn, ctx, w, None, &defs).await?;
-        let n = next_number(&mut conn, ctx.project_id).await?;
-        let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-        check_count_in_tx(&mut tx, ctx.project_id, n, ctx.limits).await?;
+        let (mut tx, n) = begin_numbered(&mut conn, ctx.project_id, ctx.limits).await?;
         let meta = NewCaseMeta {
             number: Some((n, true)),
             ..NewCaseMeta::ui()

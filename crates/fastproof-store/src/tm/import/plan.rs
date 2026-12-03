@@ -1078,6 +1078,7 @@ impl Planner {
 
 /// The code identity of an automated case from its full name (`md5(fullName)`, as Allure
 /// hashes a result without `testCaseId`), linked to the case unless another case holds it.
+/// A name in FastProof's reserved namespace (`fastproof:manual:<case id>`) makes none.
 pub async fn code_identity(
     conn: &mut PgConnection,
     project_id: Uuid,
@@ -1085,6 +1086,9 @@ pub async fn code_identity(
     full_name: &str,
     name: &str,
 ) -> anyhow::Result<()> {
+    if crate::tm::identity::is_reserved_name(full_name) {
+        return Ok(());
+    }
     let hash = fastproof_model::identity::md5_hex(full_name);
     sqlx::query(
         "insert into test_cases (id, project_id, test_case_hash, full_name, display_name, kind, case_id, \

@@ -430,7 +430,7 @@ lists every option.
 | `gate` | Print the quality gate of a launch; exit `0` passed, `1` failed, `2` error or still pending (`--wait 10m` waits while it is pending) |
 | `testplan` | Print an Allure `testplan.json` of chosen tests, so Allure adapters and the FastProof reporters run only those: the failed ones of a launch (`--from-launch <id> --status failed,broken`), the automated cases of a [test plan](../guide/manual-runs.md) (`--plan <id>`) or of a launch started from one (`--launch <externalId>`) |
 | `cases export`, `cases import` | Export test cases as CSV or NDJSON (`--format`, `--out`); import a file, as a dry run unless `--apply` is given (see [Importing test cases](../guide/importing-test-cases.md)) |
-| `bench` | Generate launches, results and log lines against a server and measure throughput and end-to-end lag (see [Scaling](scaling.md)) |
+| `bench` | Generate launches, results and log lines against a server and measure throughput and end-to-end lag (see [Scaling](scaling.md#benchmark)). Like `bench tm` and `bench analysis` it needs `--url` on the command line (`FASTPROOF_URL` only with `--yes`) and refuses a server with more than one running replica, or whose replicas the token may not read, unless `--allow-multi-replica` |
 | `bench tm` | Load test management (cases with shared steps and parameters, versions, code sync, reads, a plan launch run by virtual testers, export, a TestRail CSV import, requirements with links and coverage, FPQL, a launch with iterations, review) in a new project and print p50/p95/max per operation against the lab targets; the project is deleted afterwards unless `--keep` (see [Scaling](scaling.md#test-management)) |
 | `version` | Print the version |
 
@@ -438,7 +438,7 @@ The CLI reads:
 
 | Variable | Meaning |
 |---|---|
-| `FASTPROOF_URL` | Server URL |
+| `FASTPROOF_URL` | Server URL (the `bench` commands take it only with `--yes`) |
 | `FASTPROOF_TOKEN`, `FASTPROOF_TOKEN_FILE` | API token, or a file holding it |
 | `FASTPROOF_PROJECT` | Project key |
 | `FASTPROOF_LAUNCH` | External launch id; uploads with the same id join one launch |

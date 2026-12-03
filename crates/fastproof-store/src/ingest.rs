@@ -975,6 +975,9 @@ pub async fn persist_attempts_mode(
     if attempts.is_empty() {
         return Ok(out);
     }
+    let mut attempts = attempts;
+    crate::tm::identity::escape_manual_identities(&mut *conn, launch.project_id, &mut attempts)
+        .await?;
     share_launch(&mut *conn, launch.id).await?;
     let _: i32 = sqlx::query_scalar("select 1 from launches where id = $1 for key share")
         .bind(launch.id)

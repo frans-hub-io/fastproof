@@ -1156,6 +1156,7 @@ async fn bench(
             token_file: Some(tok),
             project: "bench".into(),
         },
+        guard: Default::default(),
         launches: env("FASTPROOF_TEST_BENCH_LAUNCHES")
             .and_then(|v| v.parse().ok())
             .unwrap_or(3),

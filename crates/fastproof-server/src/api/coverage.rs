@@ -483,10 +483,18 @@ fn scope_text(v: &fastproof_store::tm::CoverageScopeView) -> String {
 /// writes the file and stores it as the job's blob for 24 hours.
 pub async fn run_export(s: &AppState, job: &ClaimedJob, owner: &str) -> anyhow::Result<()> {
     let params: CoverageExportParams = serde_json::from_value(job.params.clone())?;
-    let (view, rows) = s
+    let Some((view, rows)) = s
         .store
-        .coverage_rows(job.project_id, &params.scope, s.cfg.tm.max_requirements)
-        .await?;
+        .coverage_rows_leased(
+            job.project_id,
+            &params.scope,
+            s.cfg.tm.max_requirements,
+            Some((job.id, owner)),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
     let total = rows.len() as i64;
     let (_, ext) = export_type(params.format);
     let dir = s.cfg.spool_dir.join("tm-jobs");

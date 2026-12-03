@@ -27,7 +27,84 @@ pub struct BenchCli {
     #[command(flatten)]
     pub conn: BenchConn,
     #[command(flatten)]
+    pub guard: BenchGuard,
+    #[command(flatten)]
     pub args: BenchArgs,
+}
+
+/// What keeps a bench off a server it was not meant for: the benches write (and `bench tm`
+/// and `bench analysis` delete) a lot of data.
+#[derive(Args, Debug, Clone, Default)]
+pub struct BenchGuard {
+    /// Run against the server FASTPROOF_URL names. Without it a bench needs `--url` on the
+    /// command line, so a shell that points at production does not get loaded by accident.
+    #[arg(long)]
+    pub yes: bool,
+    /// Run even when the server has more than one running replica (`GET
+    /// /api/v1/admin/replicas`), or when the token may not read them. A shared deployment
+    /// with several replicas is most likely not a test server.
+    #[arg(long)]
+    pub allow_multi_replica: bool,
+}
+
+/// The server URL of a bench: `--url`, or FASTPROOF_URL with `--yes`.
+pub fn bench_url(
+    cli: Option<String>,
+    env: Option<String>,
+    guard: &BenchGuard,
+) -> anyhow::Result<String> {
+    let cli = cli.filter(|u| !u.trim().is_empty());
+    let env = env.filter(|u| !u.trim().is_empty());
+    match (cli, env) {
+        (Some(u), _) => Ok(u),
+        (None, Some(u)) if guard.yes => Ok(u),
+        (None, Some(u)) => bail!(
+            "the bench loads a lot of data into the server it runs against; FASTPROOF_URL names {u}: \
+             pass --url {u} to confirm it, or --yes to use FASTPROOF_URL"
+        ),
+        (None, None) => bail!("the bench needs --url (or FASTPROOF_URL with --yes)"),
+    }
+}
+
+/// [`bench_url`] with FASTPROOF_URL from the environment.
+pub fn bench_url_env(cli: Option<String>, guard: &BenchGuard) -> anyhow::Result<String> {
+    bench_url(cli, std::env::var("FASTPROOF_URL").ok(), guard)
+}
+
+/// Refuses a server with more than one replica seen within the last two minutes, or whose
+/// replicas the token may not read (`settings:write`), unless `--allow-multi-replica`.
+pub async fn check_target(client: &Client, guard: &BenchGuard) -> anyhow::Result<()> {
+    if guard.allow_multi_replica {
+        return Ok(());
+    }
+    let rb = client.request(Method::GET, "api/v1/admin/replicas")?;
+    let v: Value = client.send(rb).await.map_err(|e| {
+        anyhow::anyhow!(
+            "cannot read the replicas of the server ({e}); the bench checks that it runs against a \
+             single-replica test server. Use a token with settings:write, or pass --allow-multi-replica"
+        )
+    })?;
+    let now = chrono::Utc::now();
+    let live = v["replicas"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|r| r["seenAt"].as_str())
+                .filter_map(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                .filter(|t| {
+                    (now - t.with_timezone(&chrono::Utc)).num_seconds()
+                        <= fastproof_store::replica::SEEN_WINDOW_SECONDS
+                })
+                .count()
+        })
+        .unwrap_or(0);
+    if live > 1 {
+        bail!(
+            "the server runs {live} replicas, so it is most likely a shared deployment, not a test \
+             server; pass --allow-multi-replica to run the bench against it anyway"
+        );
+    }
+    Ok(())
 }
 
 /// Scenarios of `fastproof bench`.
@@ -47,8 +124,8 @@ pub enum BenchCommand {
 /// `bench tm` does not need it).
 #[derive(Args, Debug, Clone, Default)]
 pub struct BenchConn {
-    /// Server URL.
-    #[arg(long, env = "FASTPROOF_URL")]
+    /// Server URL (FASTPROOF_URL only with `--yes`).
+    #[arg(long)]
     pub url: Option<String>,
     /// File holding the API token (otherwise FASTPROOF_TOKEN).
     #[arg(long, env = "FASTPROOF_TOKEN_FILE")]
@@ -59,10 +136,11 @@ pub struct BenchConn {
 }
 
 impl BenchConn {
-    /// The connection, when URL and project are given.
-    pub fn conn(self) -> anyhow::Result<Conn> {
-        let (Some(url), Some(project)) = (self.url, self.project) else {
-            bail!("fastproof bench needs --url (FASTPROOF_URL) and --project (FASTPROOF_PROJECT)");
+    /// The connection, when URL (see [`bench_url`]) and project are given.
+    pub fn conn(self, guard: &BenchGuard) -> anyhow::Result<Conn> {
+        let url = bench_url_env(self.url, guard)?;
+        let Some(project) = self.project else {
+            bail!("fastproof bench needs --project (FASTPROOF_PROJECT)");
         };
         Ok(Conn {
             url,
@@ -78,6 +156,9 @@ pub struct BenchArgs {
     /// Set from `BenchConn` before `run`.
     #[arg(skip)]
     pub conn: Conn,
+    /// Set from `BenchCli` before `run`.
+    #[arg(skip)]
+    pub guard: BenchGuard,
     /// Launches.
     #[arg(long, default_value_t = 10)]
     pub launches: usize,
@@ -249,6 +330,7 @@ pub async fn run(a: BenchArgs) -> anyhow::Result<BenchReport> {
         bail!("--launches, --results and --parallel must be positive");
     }
     let client = a.conn.client()?;
+    check_target(&client, &a.guard).await?;
     let project = a.conn.project.clone();
     if a.create_project {
         let rb = client.request(Method::GET, &format!("api/v1/projects/{project}"))?;

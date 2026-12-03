@@ -79,7 +79,11 @@ Allure 2.45+ and Allure 3, so history stays compatible:
 1. An explicit stable id wins: the Allure `ALLURE_ID` label or `testCaseId`, the CTRF `testId`.
 2. Otherwise a canonical name per format: Allure `fullName`; JUnit `classname#name` with parameters split
    out of `name[...]`; Playwright relative file and title path; CTRF file path, suite and name.
-3. `testCaseHash = md5(testCaseId or fullName)`.
+3. `testCaseHash = md5(testCaseId or fullName)`. The hashes of the [manual identities](manual-runs.md) of cases
+   (`md5("fastproof:manual:<case id>")`) are reserved: an uploaded, streamed, ReportPortal or imported result
+   that comes out with one of them (a `testCaseId` of `fastproof:manual:<case id>`, or a history file that
+   carries the hash) is stored under `md5("fastproof:reserved:<hash>")` instead, so it never shares a test or a
+   result with a manual run.
 4. `parametersHash` covers the non-excluded parameters sorted by name (masked and hidden values count for
    identity but are never shown or returned by the API).
 5. A **series** is the test case plus its parameters and environment key. History, flakiness and durations are

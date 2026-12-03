@@ -121,6 +121,13 @@ open in a manual run of the scope and that has no result there counts as not run
 browser and is not finished in the other is not `passed` yet. Only one kind of scope may be
 given at a time (400 otherwise); a plan or launch of another project is 404.
 
+!!! warning "Sign off with a plan or a window, not the default scope"
+    The default scope is the newest result of each case from **any** finished launch, debug launches and local
+    runs included. It is meant as a quick overview of where things stand. To sign off a
+    release, use the plan scope (the plan's launch), the launches scope (the launches you chose) or a window on the
+    release branch (`branch=release/2.4&days=14`): the window leaves debug launches out, and the plan and launches
+    scopes count only what was chosen. Use the same scope for the export you attach to the sign-off.
+
 The status of a requirement follows from its cases:
 
 | Status | When |
@@ -147,7 +154,9 @@ read: a person runs a few of them at a time (429 or 503 beyond that, retry short
 ### Exports
 
 **Export** (CSV or XLSX) writes the coverage of every requirement in the scope, in tree order: key, title, type,
-status, depth, parent, coverage, the counts, changed after run, issue key and external state. It runs as a job:
+status, depth, parent, coverage, the counts, changed after run, issue key and external state. The scope written
+in the file is the one you asked for; for a sign-off use a plan, launches or window scope (see the warning
+above). It runs as a job:
 
 ```sh
 curl -s -H "$auth" -H 'Content-Type: application/json' "$api/coverage/exports" \
@@ -156,7 +165,8 @@ curl -s -H "$auth" -H 'Content-Type: application/json' "$api/coverage/exports" \
 
 The answer's `downloadUrl` is a one-time link for you, valid for 24 hours once the job is `done`
 (`GET /tm-jobs/{id}` shows its state). A person has at most 2 and a project at most 4 coverage exports queued or
-running (409 `export_busy`). Cells that start with `=`, `+`, `-` or `@` are written with a leading `'` in CSV,
+running (409 `export_busy`). A long export keeps its job while it runs (its lease is renewed after every 500
+requirements), so another replica never starts the same export again. Cells that start with `=`, `+`, `-` or `@` are written with a leading `'` in CSV,
 so spreadsheets do not run them as formulas.
 
 ### Dashboard widget

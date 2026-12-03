@@ -926,19 +926,21 @@ impl Store {
             attempt += 1;
             let r = async {
                 let mut tx = sqlx::Acquire::begin(&mut *conn).await?;
-                let keys: HashMap<String, String> = attempts
+                // The series keys the results end up under (a manual identity's is replaced).
+                let mut batch = attempts.clone();
+                crate::tm::identity::escape_manual_identities(
+                    &mut tx,
+                    launch.project_id,
+                    &mut batch,
+                )
+                .await?;
+                let keys: HashMap<String, String> = batch
                     .iter()
                     .map(|a| (a.client_key.clone(), a.result.identity.series_key.clone()))
                     .collect();
-                let o = crate::ingest::persist_attempts_mode(
-                    &mut tx,
-                    launch,
-                    None,
-                    attempts.clone(),
-                    seq0,
-                    true,
-                )
-                .await?;
+                let o =
+                    crate::ingest::persist_attempts_mode(&mut tx, launch, None, batch, seq0, true)
+                        .await?;
                 if o.accepted == 0 {
                     tx.rollback().await?;
                     return Ok::<_, anyhow::Error>(0);

@@ -492,7 +492,8 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
         }
         Command::Bench(b) => {
             let mut args = b.args;
-            args.conn = b.conn.conn()?;
+            args.conn = b.conn.conn(&b.guard)?;
+            args.guard = b.guard;
             let r = bench::run(args).await?;
             println!(
                 "launches {}, results {}, log lines {}: sent in {:.1}s ({:.0} results/s, {:.0} log lines/s); queryable {:.2}s after the last request; total {:.1}s",
@@ -830,7 +831,43 @@ mod tests {
         };
         assert!(b.command.is_none());
         assert_eq!(b.args.launches, 3);
-        assert_eq!(b.conn.conn().unwrap().project, "web");
-        assert!(bench::BenchConn::default().conn().is_err());
+        assert_eq!(b.conn.conn(&b.guard).unwrap().project, "web");
+        assert!(
+            bench::BenchConn::default()
+                .conn(&Default::default())
+                .is_err()
+        );
+        let cli =
+            Cli::try_parse_from(["fastproof", "bench", "tm", "--yes", "--allow-multi-replica"])
+                .unwrap();
+        let Command::Bench(bench::BenchCli {
+            command: Some(bench::BenchCommand::Tm(t)),
+            ..
+        }) = cli.command
+        else {
+            panic!("bench tm expected");
+        };
+        assert!(t.url.is_none() && t.guard.yes && t.guard.allow_multi_replica);
+    }
+
+    #[test]
+    fn benches_take_the_url_from_the_command_line_or_with_yes() {
+        let none = bench::BenchGuard::default();
+        let yes = bench::BenchGuard {
+            yes: true,
+            ..Default::default()
+        };
+        let env = Some("https://prod.example.com".to_string());
+        assert_eq!(
+            bench::bench_url(Some("http://localhost:8080".into()), env.clone(), &none).unwrap(),
+            "http://localhost:8080"
+        );
+        let e = bench::bench_url(None, env.clone(), &none).unwrap_err();
+        assert!(e.to_string().contains("--yes"), "{e}");
+        assert_eq!(
+            bench::bench_url(None, env, &yes).unwrap(),
+            "https://prod.example.com"
+        );
+        assert!(bench::bench_url(None, None, &yes).is_err());
     }
 }

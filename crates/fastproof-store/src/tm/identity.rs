@@ -2,15 +2,107 @@
 //! `test_case_hash = md5('fastproof:manual:' || case_id)`, and its one series, so that manual
 //! results land in `results` like automated ones.
 
+use std::collections::HashSet;
+
 use fastproof_model::identity::{md5_hex, parameters_hash, retry_hash};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::ingest::NewAttempt;
 use crate::no_nul;
 
 /// `md5('fastproof:manual:' || case_id)`.
 pub fn manual_hash(case_id: Uuid) -> String {
     md5_hex(&format!("fastproof:manual:{case_id}"))
+}
+
+/// Whether `value` is in the identity namespace FastProof reserves for itself
+/// (`fastproof:manual:<case id>` and any later `fastproof:` name). A code identity is never
+/// made from such a name.
+pub fn is_reserved_name(value: &str) -> bool {
+    value.starts_with("fastproof:")
+}
+
+/// The test case hash an uploaded result gets instead of a reserved one.
+fn escaped_hash(hash: &str) -> String {
+    md5_hex(&format!("fastproof:reserved:{hash}"))
+}
+
+fn is_md5_hex(v: &str) -> bool {
+    v.len() == 32 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Keeps uploaded, streamed, ReportPortal and imported results off the manual identities: a
+/// result whose test case hash is the manual hash of a case of the project (an upload that
+/// spells `testCaseId = "fastproof:manual:<case id>"`, or a history file that carries the hash
+/// itself) gets the hash `md5('fastproof:reserved:' || hash)` and the series key that goes with
+/// it, so it never shares a test case, series or result row with a manual item or iteration.
+/// Hashes already stored as automated identities are left alone; a hash nobody stored yet is
+/// checked against the project's cases. Answers how many attempts were moved.
+pub async fn escape_manual_identities(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    attempts: &mut [NewAttempt],
+) -> anyhow::Result<usize> {
+    let mut hashes: Vec<&str> = attempts
+        .iter()
+        .map(|a| a.result.identity.test_case_hash.as_str())
+        .filter(|h| is_md5_hex(h))
+        .collect();
+    if hashes.is_empty() {
+        return Ok(0);
+    }
+    hashes.sort_unstable();
+    hashes.dedup();
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "select h, t.id is not null from unnest($2::text[]) h \
+         left join test_cases t on t.project_id = $1 and t.test_case_hash = h \
+         where t.id is null or t.kind = 'manual'",
+    )
+    .bind(project_id)
+    .bind(&hashes)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut reserved: HashSet<String> = HashSet::new();
+    let mut unknown: Vec<String> = Vec::new();
+    for (h, manual) in rows {
+        if manual {
+            reserved.insert(h);
+        } else {
+            unknown.push(h);
+        }
+    }
+    if !unknown.is_empty() {
+        // A case whose manual identity is not stored yet (a code case never run by hand).
+        let found: Vec<String> = sqlx::query_scalar(
+            "select c.m from (select md5('fastproof:manual:' || id::text) m from cases where project_id = $1) c \
+             join unnest($2::text[]) h on h = c.m",
+        )
+        .bind(project_id)
+        .bind(&unknown)
+        .fetch_all(&mut *conn)
+        .await?;
+        reserved.extend(found);
+    }
+    if reserved.is_empty() {
+        return Ok(0);
+    }
+    let mut moved = 0;
+    for a in attempts.iter_mut() {
+        let id = &mut a.result.identity;
+        if !reserved.contains(&id.test_case_hash) {
+            continue;
+        }
+        id.test_case_hash = escaped_hash(&id.test_case_hash);
+        id.series_key = retry_hash(
+            &id.test_case_hash,
+            &id.parameters_hash,
+            id.environment_hash.as_deref(),
+        );
+        moved += 1;
+    }
+    tracing::warn!(%project_id, moved, "results named a manual identity and were given their own");
+    Ok(moved)
 }
 
 /// Gets or creates the manual identity of a case and its series: `(test_case_id, series_id)`.

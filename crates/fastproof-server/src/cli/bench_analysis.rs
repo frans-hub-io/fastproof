@@ -22,9 +22,11 @@ use super::client::Client;
 /// Options of `fastproof bench analysis`.
 #[derive(Args, Debug, Clone)]
 pub struct AnalysisBenchArgs {
-    /// Server URL.
-    #[arg(long, env = "FASTPROOF_URL")]
-    pub url: String,
+    /// Server URL (FASTPROOF_URL only with `--yes`).
+    #[arg(long)]
+    pub url: Option<String>,
+    #[command(flatten)]
+    pub guard: super::bench::BenchGuard,
     /// File holding the API token (otherwise FASTPROOF_TOKEN); an admin token (it creates a
     /// project).
     #[arg(long, env = "FASTPROOF_TOKEN_FILE")]
@@ -384,6 +386,7 @@ async fn measure_analytics(
 }
 
 pub async fn run(a: AnalysisBenchArgs) -> anyhow::Result<AnalysisBenchReport> {
+    let url = super::bench::bench_url_env(a.url.clone(), &a.guard)?;
     if a.analytics_only {
         let Some(project) = a.analytics_project.clone() else {
             bail!("--analytics-only needs --analytics-project");
@@ -395,7 +398,7 @@ pub async fn run(a: AnalysisBenchArgs) -> anyhow::Result<AnalysisBenchReport> {
             None => std::env::var("FASTPROOF_TOKEN").unwrap_or_default(),
         };
         let mut x = Ctx {
-            c: Client::new(&a.url, token.trim())?,
+            c: Client::new(&url, token.trim())?,
             key: project.clone(),
             errors: 0,
         };
@@ -416,7 +419,8 @@ pub async fn run(a: AnalysisBenchArgs) -> anyhow::Result<AnalysisBenchReport> {
         }
         None => std::env::var("FASTPROOF_TOKEN").unwrap_or_default(),
     };
-    let c = Client::new(&a.url, &token)?;
+    let c = Client::new(&url, &token)?;
+    super::bench::check_target(&c, &a.guard).await?;
     let key = a.project.clone().unwrap_or_else(|| {
         format!(
             "bench-an-{}",

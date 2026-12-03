@@ -366,9 +366,16 @@ async fn generator_gate_and_validation() {
 }
 
 fn allure_zip(browser: &str, currency: &str) -> Vec<u8> {
-    let result = json!({"uuid": "r1", "historyId": "h1", "name": "checkout", "fullName": "shop.CheckoutTest#checkout",
+    allure_zip_as(None, browser, currency)
+}
+
+fn allure_zip_as(test_case_id: Option<&str>, browser: &str, currency: &str) -> Vec<u8> {
+    let mut result = json!({"uuid": "r1", "historyId": "h1", "name": "checkout", "fullName": "shop.CheckoutTest#checkout",
         "status": "passed", "start": 1795249075967i64, "stop": 1795249076967i64,
         "parameters": [{"name": "currency", "value": currency}, {"name": "browser", "value": browser}]});
+    if let Some(id) = test_case_id {
+        result["testCaseId"] = json!(id);
+    }
     let mut buf = std::io::Cursor::new(Vec::new());
     {
         let mut z = zip::ZipWriter::new(&mut buf);
@@ -584,6 +591,63 @@ async fn run_iterations_project_on_the_allure_parameter_series() {
     .await
     .unwrap();
     assert_ne!(other, manual);
+}
+
+#[tokio::test]
+async fn an_upload_cannot_spell_a_manual_identity() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    s.project("ps").await;
+    let c = create_case(&s, "ps", checkout(two_rows())).await;
+    let case_id = c.body["id"].as_str().unwrap().to_string();
+    let n = c.body["number"].as_i64().unwrap();
+    let (lid, _) = start(&s, "ps", n).await;
+    let spoof = format!("fastproof:manual:{case_id}");
+    let u = s
+        .ingest(
+            "ps",
+            &lid,
+            allure_zip_as(Some(&spoof), "firefox", "EUR"),
+            "",
+        )
+        .await;
+    assert_eq!(u["status"], "done", "{u}");
+    let rows: Vec<(Option<String>, Option<uuid::Uuid>, String)> = sqlx::query_as(
+        "select t.kind, t.case_id, s.series_key from results r join series s on s.id = r.series_id \
+         join test_cases t on t.id = s.test_case_id where r.launch_id = $1::uuid",
+    )
+    .bind(&lid)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    let automated: Vec<_> = rows
+        .iter()
+        .filter(|r| r.0.as_deref() != Some("manual"))
+        .collect();
+    assert_eq!(
+        automated.len(),
+        1,
+        "the upload has its own identity: {rows:?}"
+    );
+    assert_eq!(automated[0].1, None);
+    let manual_keys: Vec<String> = sqlx::query_scalar(
+        "select s.series_key from run_iterations it join series s on s.id = it.series_id",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(manual_keys.len(), 2);
+    assert!(!manual_keys.contains(&automated[0].2), "{manual_keys:?}");
+    let manual_tc: i64 = sqlx::query_scalar(
+        "select count(*) from test_cases where kind = 'manual' and case_id = $1::uuid",
+    )
+    .bind(&case_id)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(manual_tc, 1);
 }
 
 async fn iteration_status(

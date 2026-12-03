@@ -65,7 +65,10 @@ fn qase_counts(doc: &[u8]) -> ((Result<(), ImportError>, usize, usize), usize) {
             match i {
                 Item::Case(_) => cases += 1,
                 Item::Error(_) => errors += 1,
-                Item::FieldDefs(_) | Item::SharedStep(_) | Item::Requirement(_) => {}
+                Item::FieldDefs(_)
+                | Item::SharedStep(_)
+                | Item::Requirement(_)
+                | Item::Source(_) => {}
             }
             true
         })
@@ -166,7 +169,10 @@ fn qase_json_oversized_case_is_a_row_error() {
                 match i {
                     Item::Case(c) => names.push(c.name.clone()),
                     Item::Error(e) => errors.push((e.row, e.code)),
-                    Item::FieldDefs(_) | Item::SharedStep(_) | Item::Requirement(_) => {}
+                    Item::FieldDefs(_)
+                    | Item::SharedStep(_)
+                    | Item::Requirement(_)
+                    | Item::Source(_) => {}
                 }
                 true
             },

@@ -409,8 +409,10 @@ The format of the FastProof [export](#exporting): one JSON object per case with 
 (folders, fields, tags, steps, links, keys). Use it to move cases between projects or servers without losing
 anything.
 
-The first line is a header: `{"format": "fastproof-cases", "version": 2, "project", "exportedAt", "fields":
-[{key, name, type, options, sourceLabel}]}`. Every other line is a record with a `type`:
+The first line is a header: `{"format": "fastproof-cases", "version": 2, "project", "exportedAt", "projectId",
+"exportId", "fields": [{key, name, type, options, sourceLabel}]}`. `projectId` and `exportId` name the project
+and the export that wrote the file (exports before this version have neither). Every other line is a record
+with a `type`:
 
 | `type` | Holds |
 |---|---|
@@ -429,6 +431,14 @@ its own; a requirement link names `REQ-<number in the file>`. A file written by 
   `issueKey`, else by number and title. A match is reused (and, with `upsert`, updated), so a file can be
   imported into the project it came from without doubling its shared steps and requirements. Cases are
   matched by their keys as before.
+- A requirement link keeps its `origin` (`ui`, `import`, `ai`). A `code` link (one the [code
+  sync](requirements.md) made and removes when the code stops naming it) stays `code` only in a **round
+  trip**: the header's `projectId` is the project you import into and its `exportId` is an export the server
+  recorded for that project. From any other file, a hand-edited header included, a `code` link becomes an
+  `import` link, which the code sync never removes.
+- An import that stops (a restart, a deploy, a lost lease taken over by another replica) and goes on later
+  never creates a shared step or requirement of the file twice: each is created in the transaction that
+  records which line of which import job made it, and the run that goes on reads those records first.
 - A requirement whose parent is not in the file becomes a root and is reported as a warning
   (`parent_not_found`); a requirement over the depth or count limit is a row error. A record whose `trackerId`
   and `issueKey` match an archived requirement is left out with a warning (`requirement_archived`): restore the
@@ -475,7 +485,8 @@ CSV columns: `Number`, `Key` (`TC-<n>`), `Name`, `Status`, `Automated`, `Folder`
 `Preconditions`, `Steps`, `Expected`, `Data` (numbered lists, sub-steps indented with a tab), `Tags`, `Links`,
 `Parameters`, then one column per case field (its key). A step that references a shared step is replaced by
 the steps of the shared step at its current version, so the CSV reads as the case runs. At most 1 MiB of
-shared step text is written out per case and 256 MiB per export; a reference past that is the one-line step
+shared step text is written out per case and 256 MiB per export, and the shared steps of one page of 500
+cases are read together, at most 64 MiB of them; a reference past that is the one-line step
 `Shared step SS-<n> (not expanded: …)` (the NDJSON keeps every reference). `Parameters` holds the
 enabled rows, one per line: `column=value; column=value`. This CSV imports back as a generic CSV (the
 `Parameters` column is ignored, and the shared steps arrive as ordinary steps); only the NDJSON and zip
@@ -484,8 +495,9 @@ exports keep shared steps, requirements and parameters as such.
 An export of a filter or query holds the shared steps its cases reference and the requirements they cover
 (with their ancestors); an export of every case holds all shared steps and requirements that are not archived.
 
-The zip contains `cases.ndjson`, `cases.csv` and `attachments/<id>-<file name>`. The shared steps of an export
-are held in memory while it runs, at most 64 MiB of steps (a larger set is `409 limit_reached`). The answer of
+The zip contains `cases.ndjson`, `cases.csv` and `attachments/<id>-<file name>`. Shared step records are read
+and written in pages of 200, so a project with any amount of shared steps can be exported (earlier versions
+refused more than 64 MiB of them with `409 limit_reached`). The answer of
 `POST $api/cases/exports` carries `downloadUrl` (only there); poll `GET $api/tm-jobs/{id}` until `"status":
 "done"`, then fetch the link once with the same token:
 

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Hardening before the stable release.**
+  - Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
+    identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a
+    result gets an identity of its own instead of sharing the result row of a manual item or iteration. See
+    [Concepts](guide/concepts.md#test-identity).
+  - Imports never create a shared step or requirement of the file twice after a crash, a deploy or a lost
+    lease: each record is created in the transaction that records which line of which job made it.
+  - A `code` requirement link in an NDJSON file stays `code` only when the file is a recorded export of the same
+    project (new header fields `projectId` and `exportId`); otherwise it is imported as an `import` link, which
+    the code sync leaves alone. Exports written by earlier versions import their `code` links as `import`.
+  - Exports of projects with more than 64 MiB of shared steps work: NDJSON writes the shared steps in pages, and
+    the CSV reads only those each page of cases references (no more `409 limit_reached`).
+  - A long coverage export renews its job's lease after every 500 requirements, so another replica never runs
+    it again. The requirements guide says to sign off with a plan, launches or window scope, not the default.
+  - `fastproof bench`, `bench tm` and `bench analysis` need `--url` on the command line (`FASTPROOF_URL` only
+    with `--yes`) and refuse a server with more than one running replica, or whose replicas the token may not
+    read, unless `--allow-multi-replica`. Scripts that ran a bench with only `FASTPROOF_URL` set must add
+    `--url` or `--yes`.
+  - The release adds migration `0920` (two small tables: `tm_import_records`, `tm_exports`).
 - **Fixes from the lab smoke.** The exported HTML report stacks each result as a card on a phone (it was a
   table with one character per line in the Suite column; the print layout is unchanged). `fastproof upload --wait`
   prints the launch counts only after the results are stored (it waits up to `--timeout` and says so when the

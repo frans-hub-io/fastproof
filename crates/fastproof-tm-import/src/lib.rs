@@ -338,6 +338,16 @@ pub enum Item {
     SharedStep(Box<ImportedSharedStep>),
     /// A requirement (NDJSON v2), parents before children.
     Requirement(Box<ImportedRequirement>),
+    /// The export a FastProof NDJSON file says it comes from (before any record).
+    Source(ExportSource),
+}
+
+/// The project and export a FastProof NDJSON file names in its header. It is only a claim:
+/// the importer checks it against the exports the server recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportSource {
+    pub project_id: String,
+    pub export_id: String,
 }
 
 fn steps_bytes(s: &[ImportedStep]) -> usize {
@@ -467,6 +477,9 @@ impl Item {
                     .sum::<usize>()
             }
             Item::Error(e) => std::mem::size_of::<RowError>() + e.code.len() + e.message.len(),
+            Item::Source(x) => {
+                std::mem::size_of::<ExportSource>() + x.project_id.len() + x.export_id.len()
+            }
             Item::FieldDefs(d) => d
                 .iter()
                 .map(|f| {
@@ -652,7 +665,7 @@ pub fn parse_all(
         match item {
             Item::Case(c) => cases.push(*c),
             Item::Error(e) => errors.push(e),
-            Item::FieldDefs(_) | Item::SharedStep(_) | Item::Requirement(_) => {}
+            Item::FieldDefs(_) | Item::SharedStep(_) | Item::Requirement(_) | Item::Source(_) => {}
         }
         true
     })?;
@@ -667,6 +680,7 @@ pub struct Parsed {
     pub requirements: Vec<ImportedRequirement>,
     pub field_defs: Vec<ImportedFieldDef>,
     pub errors: Vec<RowError>,
+    pub source: Option<ExportSource>,
 }
 
 /// Collects every item of a parse, shared steps and requirements included.
@@ -683,6 +697,7 @@ pub fn parse_full(
             Item::FieldDefs(d) => out.field_defs = d,
             Item::SharedStep(s) => out.shared_steps.push(*s),
             Item::Requirement(r) => out.requirements.push(*r),
+            Item::Source(s) => out.source = Some(s),
         }
         true
     })?;

@@ -88,7 +88,7 @@ async fn post_logs(
         .iter()
         .enumerate()
         .map(|(i, (level, stream, m))| {
-            json!({"resultId": client, "attempt": 0, "seq": i, "ts": 1_795_249_075_967i64 + i as i64,
+            json!({"resultId": client, "attempt": 0, "seq": i, "ts": chrono::Utc::now().timestamp_millis() + i as i64,
                 "level": level, "stream": stream, "message": m})
         })
         .collect();

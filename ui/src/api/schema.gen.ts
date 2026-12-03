@@ -6432,7 +6432,11 @@ export interface components {
             at: string;
             /** Format: int64 */
             durationMs: number;
-            /** @description A fault FastMock injected (not recorded in the journal of FastMock 0.1). */
+            /**
+             * @description A fault or delay FastMock injected on purpose, as `kind` or `kind detail`
+             *     (`delay 1500 ms`, `error_status 502`, `connection_reset`), with ` (chaos rule <id>)` when a
+             *     chaos rule did it. Recorded by FastMock releases after 0.1.0-dev15.
+             */
             fault?: string | null;
             /** @description Id of the stub that answered. */
             matchedStub?: string | null;

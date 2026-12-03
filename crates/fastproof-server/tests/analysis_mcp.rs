@@ -705,7 +705,7 @@ async fn errors_logs_and_the_gate_simulation_through_mcp() {
         let lines: Vec<Value> = (0..20)
             .map(|i| {
                 json!({"resultId": "1", "attempt": 0, "seq": chunk * 20 + i,
-                    "ts": 1_795_249_075_967i64 + (chunk * 20 + i) as i64,
+                    "ts": chrono::Utc::now().timestamp_millis() + (chunk * 20 + i) as i64,
                     "level": "error", "stream": "stderr", "message": long})
             })
             .collect();

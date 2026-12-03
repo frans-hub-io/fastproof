@@ -97,9 +97,9 @@ def test_pytest_xdist_joins_a_native_launch(server, project, tmp_path):
     token = uploader(server, project)
     native = server.call("POST", f"/api/v1/projects/{project}/launches", {"name": "ci", "externalId": "ci-rp-join"})
     run_pytest(server, project, tmp_path, token, "-n", "2", "-o", f"rp_launch_uuid={native['id']}")
+    server.call("POST", f"/api/v1/projects/{project}/launches/{native['id']}/finish")
     results = settled(server, project, native["id"], 19)
     assert len(results) == 19
-    server.call("POST", f"/api/v1/projects/{project}/launches/{native['id']}/finish")
     assert len(server.launches(project)) == 1
 
 

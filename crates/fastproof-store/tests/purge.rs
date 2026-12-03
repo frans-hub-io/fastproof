@@ -229,6 +229,9 @@ begin
     update results r set run_item_id = (select ri.id from run_items ri where ri.launch_id = ml limit 1)
         where r.project_id = p and r.full_name = 'T1';
     insert into tm_jobs (id, project_id, kind, params) values (gen_random_uuid(), p, 'import', '{}'), (gen_random_uuid(), p, 'export', '{}');
+    insert into tm_import_records (job_id, project_id, kind, line, record_id, number)
+        select j.id, p, 'requirement', gs, rq, 1 from tm_jobs j, generate_series(1, 3) gs where j.project_id = p and j.kind = 'import';
+    insert into tm_exports (id, project_id) select gen_random_uuid(), p from generate_series(1, 2);
     insert into launch_exports (id, project_id, launch_id, format, created_by, status) select gen_random_uuid(), p, l.id, 'html', 'u', 'failed' from launches l where l.project_id = p limit 2;
     insert into history_imports (id, project_id, source, created_by, status) select gen_random_uuid(), p, 'allure2', 'u', 'failed' from generate_series(1, 2);
     insert into rp_launches (project_id, uuid, launch_id, creator) select p, 'rp-' || l.id, l.id, 'u' from launches l where l.project_id = p limit 2;
@@ -452,7 +455,7 @@ async fn interrupted_purge_continues_on_the_next_run() {
     let mut interrupted = 0;
     loop {
         match store
-            .purge_project_rows(gone, Some(45 + interrupted % 7))
+            .purge_project_rows(gone, Some(50 + interrupted % 7))
             .await
         {
             Ok(()) => break,

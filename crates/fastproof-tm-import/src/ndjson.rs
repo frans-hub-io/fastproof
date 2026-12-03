@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::text::io_error;
 use crate::{
-    ImportError, ImportedCase, ImportedFieldDef, ImportedRequirement, ImportedSharedStep, Item,
-    MAX_JSON_DEPTH, ParseOptions, RowError, Visit, emit, emit_error, emit_shared,
+    ExportSource, ImportError, ImportedCase, ImportedFieldDef, ImportedRequirement,
+    ImportedSharedStep, Item, MAX_JSON_DEPTH, ParseOptions, RowError, Visit, emit, emit_error,
+    emit_shared,
 };
 
 /// `format` of the header line.
@@ -41,6 +42,12 @@ pub struct Header {
     pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported_at: Option<String>,
+    /// Id of the exported project (a same-project round trip is recognised by it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Id of the export that wrote the file, as the server recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_id: Option<String>,
     #[serde(default)]
     pub fields: Vec<ImportedFieldDef>,
 }
@@ -132,6 +139,16 @@ pub fn parse(
         if !visit(Item::FieldDefs(header.fields)) {
             return Err(ImportError::Stopped);
         }
+    }
+    if let (Some(project_id), Some(export_id)) = (&header.project_id, &header.export_id)
+        && project_id.len() <= 64
+        && export_id.len() <= 64
+        && !visit(Item::Source(ExportSource {
+            project_id: project_id.clone(),
+            export_id: export_id.clone(),
+        }))
+    {
+        return Err(ImportError::Stopped);
     }
     let v2 = header.version >= 2;
     let (mut count, mut shared, mut reqs, mut lines) = (0usize, 0usize, 0usize, 0usize);

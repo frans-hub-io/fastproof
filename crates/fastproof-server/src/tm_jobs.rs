@@ -388,6 +388,7 @@ async fn dry_run(s: &AppState, job: &ClaimedJob, owner: &str) -> anyhow::Result<
                     .import_requirement(&mut planner, &ctx, &x, false)
                     .await?
             }
+            Item::Source(_) => {}
         }
         if last.elapsed() > Duration::from_secs(5) {
             last = Instant::now();
@@ -754,6 +755,8 @@ async fn apply(s: &AppState, job: &ClaimedJob, owner: &str) -> anyhow::Result<()
     planner.keep_numbers = params.keep_numbers;
     planner.max_number = params.max_number;
     planner.rec.load(job.params.get("importMaps"));
+    planner.rec.job = Some(job.id);
+    s.store.load_import_records(&mut planner).await?;
     let resume = job.progress.done.max(0) as usize;
     if resume > 0 {
         if let Some(r) = &job.report {
@@ -832,6 +835,9 @@ async fn apply(s: &AppState, job: &ClaimedJob, owner: &str) -> anyhow::Result<()
                 if resume > 0 {
                     planner.restore_marks(before);
                 }
+            }
+            Item::Source(src) => {
+                planner.rec.round_trip = s.store.is_tm_round_trip(job.project_id, &src).await?;
             }
             Item::Requirement(x) => {
                 let before = planner.report_marks();
@@ -932,27 +938,40 @@ async fn export(s: &AppState, job: &ClaimedJob, owner: &str) -> anyhow::Result<(
     let keys = src.field_keys();
     let mut nd = std::io::BufWriter::new(std::fs::File::create(dir.0.join("cases.ndjson"))?);
     let mut csv = std::io::BufWriter::new(std::fs::File::create(dir.0.join("cases.csv"))?);
+    s.store.record_tm_export(job.project_id, job.id).await?;
     nd.write_all(
-        fastproof_tm_import::export::ndjson_header(
+        fastproof_tm_import::export::ndjson_header_from(
             &job.project_key,
+            Some((&job.project_id.to_string(), &job.id.to_string())),
             &chrono::Utc::now().to_rfc3339(),
             src.field_defs(),
         )
         .as_bytes(),
     )?;
     csv.write_all(fastproof_tm_import::export::csv_header(&keys).as_bytes())?;
-    let shared = s
-        .store
-        .export_shared_steps(
-            job.project_id,
-            &src,
-            fastproof_store::tm::export::MAX_EXPORT_SHARED_BYTES,
-        )
-        .await?;
-    for x in &shared {
-        nd.write_all(fastproof_tm_import::export::ndjson_shared_step(x).as_bytes())?;
+    let refs = s.store.export_shared_refs(job.project_id, &src).await?;
+    let mut after_shared = 0i64;
+    loop {
+        let page = s
+            .store
+            .export_shared_steps_page(
+                job.project_id,
+                &src,
+                &refs,
+                after_shared,
+                fastproof_store::tm::export::MAX_EXPORT_SHARED_BYTES,
+            )
+            .await?;
+        let Some(last) = page.last().and_then(|x| x.number) else {
+            break;
+        };
+        after_shared = last;
+        for x in &page {
+            nd.write_all(fastproof_tm_import::export::ndjson_shared_step(x).as_bytes())?;
+        }
     }
-    let mut lookup = fastproof_tm_import::export::SharedLookup::new(shared);
+    drop(refs);
+    let mut lookup = fastproof_tm_import::export::SharedLookup::default();
     let mut after = None;
     loop {
         let page = s
@@ -975,7 +994,18 @@ async fn export(s: &AppState, job: &ClaimedJob, owner: &str) -> anyhow::Result<(
     let mut done = 0i64;
     let total = src.numbers.len() as i64;
     for chunk in src.numbers.chunks(500) {
-        for (c, atts) in s.store.export_page(job.project_id, &src, chunk).await? {
+        let page = s.store.export_page(job.project_id, &src, chunk).await?;
+        let numbers = fastproof_tm_import::export::referenced_numbers(page.iter().map(|(c, _)| c));
+        lookup.set_shared(
+            s.store
+                .export_shared_steps_by_number(
+                    job.project_id,
+                    &numbers,
+                    fastproof_store::tm::export::MAX_EXPORT_SHARED_BYTES,
+                )
+                .await?,
+        );
+        for (c, atts) in page {
             nd.write_all(fastproof_tm_import::export::ndjson_case(&c).as_bytes())?;
             csv.write_all(
                 fastproof_tm_import::export::csv_case(&c, &keys, &mut lookup).as_bytes(),

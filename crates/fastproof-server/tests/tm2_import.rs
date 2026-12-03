@@ -476,6 +476,70 @@ async fn ndjson_v2_round_trips_into_an_empty_project() {
     assert_eq!(a[6], b[6], "parameters round trip");
 }
 
+/// Review I-L7: a `code` requirement link keeps its origin only when the file is an export of
+/// the same project that the server recorded; from another project, or with a header that
+/// names an export the server never made, it becomes an `import` link (the code sync leaves
+/// those alone).
+#[tokio::test]
+async fn code_links_stay_code_only_in_a_same_project_round_trip() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    s.project("rt").await;
+    s.project("other").await;
+    let c = case(&s, "rt", "Buy", json!([{"action": "Pay"}])).await;
+    let pid = project_id(&db.pool, "rt").await;
+    let req = requirement(&db.pool, pid, 1, "Checkout", "epic", None, None).await;
+    link(
+        &db.pool,
+        pid,
+        req,
+        c["number"].as_i64().unwrap(),
+        "code",
+        "active",
+    )
+    .await;
+    let nd = export(&s, "rt", "ndjson").await;
+    let head = &records(&nd)[0];
+    assert_eq!(head["projectId"], pid.to_string(), "{head}");
+    let export_id = head["exportId"].as_str().unwrap().to_string();
+    assert!(export_id.parse::<Uuid>().is_ok(), "{head}");
+    let origins = |project: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "select l.origin from requirement_links l join cases c on c.id = l.case_id \
+                 where l.project_id = $1 order by c.number",
+            )
+            .bind(project)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let opts = json!({"format": "fastproof-ndjson", "mode": "createOnly"});
+
+    import(&s, "other", nd.as_bytes(), "rt.ndjson", opts.clone()).await;
+    let oid = project_id(&db.pool, "other").await;
+    assert_eq!(origins(oid).await, vec!["import"], "another project");
+
+    import(&s, "rt", nd.as_bytes(), "rt.ndjson", opts.clone()).await;
+    assert_eq!(
+        origins(pid).await,
+        vec!["code", "code"],
+        "a recorded export of the same project"
+    );
+
+    let forged = nd.replacen(&export_id, &Uuid::now_v7().to_string(), 1);
+    import(&s, "rt", forged.as_bytes(), "rt.ndjson", opts).await;
+    assert_eq!(
+        origins(pid).await,
+        vec!["code", "code", "import"],
+        "an export the server never recorded"
+    );
+}
+
 #[tokio::test]
 async fn a_partial_export_carries_what_its_cases_use() {
     let Some(db) = TestDb::new().await else {

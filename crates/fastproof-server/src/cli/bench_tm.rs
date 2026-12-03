@@ -34,9 +34,11 @@ use super::client::Client;
 /// Options of `fastproof bench tm` (the defaults are the lab scenario).
 #[derive(Args, Debug, Clone)]
 pub struct TmBenchArgs {
-    /// Server URL.
-    #[arg(long, env = "FASTPROOF_URL")]
-    pub url: String,
+    /// Server URL (FASTPROOF_URL only with `--yes`).
+    #[arg(long)]
+    pub url: Option<String>,
+    #[command(flatten)]
+    pub guard: super::bench::BenchGuard,
     /// File holding the API token (otherwise FASTPROOF_TOKEN). The token needs
     /// `projects:write` and the test management permissions (an admin token).
     #[arg(long, env = "FASTPROOF_TOKEN_FILE")]
@@ -1276,13 +1278,15 @@ pub fn validate(a: &TmBenchArgs) -> anyhow::Result<()> {
 /// Runs `fastproof bench tm`.
 pub async fn run(a: TmBenchArgs) -> anyhow::Result<TmBenchReport> {
     validate(&a)?;
+    let url = super::bench::bench_url_env(a.url.clone(), &a.guard)?;
     let token = match &a.token_file {
         Some(f) => {
             std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?
         }
         None => std::env::var("FASTPROOF_TOKEN").unwrap_or_default(),
     };
-    let client = Client::new(&a.url, &token)?;
+    let client = Client::new(&url, &token)?;
+    super::bench::check_target(&client, &a.guard).await?;
     let rec = Arc::new(Recorder::default());
     let api = Api { client, rec };
     let run = Uuid::now_v7().simple().to_string()[24..].to_string();

@@ -110,11 +110,21 @@ pub async fn export_cases(
     tokio::spawn(async move {
         let _permit = permit;
         let keys = src.field_keys();
+        let failed = |e: &dyn std::fmt::Display| {
+            tracing::warn!(error = %e, "case export failed");
+            std::io::Error::other("export failed")
+        };
         let head = if format == "csv" {
             fastproof_tm_import::export::csv_header(&keys)
         } else {
-            fastproof_tm_import::export::ndjson_header(
+            let id = Uuid::now_v7();
+            if let Err(e) = st.store.record_tm_export(project.id, id).await {
+                let _ = tx.send(Err(failed(&e))).await;
+                return;
+            }
+            fastproof_tm_import::export::ndjson_header_from(
                 &project.key,
+                Some((&project.id.to_string(), &id.to_string())),
                 &chrono::Utc::now().to_rfc3339(),
                 src.field_defs(),
             )
@@ -122,31 +132,47 @@ pub async fn export_cases(
         if tx.send(Ok(head.into())).await.is_err() {
             return;
         }
-        let shared = match st
-            .store
-            .export_shared_steps(
-                project.id,
-                &src,
-                fastproof_store::tm::export::MAX_EXPORT_SHARED_BYTES,
-            )
-            .await
-        {
-            Ok(x) => x,
-            Err(e) => {
-                tracing::warn!(error = %e, "case export failed");
-                let _ = tx.send(Err(std::io::Error::other("export failed"))).await;
-                return;
-            }
-        };
         let mut lookup = fastproof_tm_import::export::SharedLookup::default();
-        if format == "csv" {
-            lookup = fastproof_tm_import::export::SharedLookup::new(shared);
-        } else {
-            let mut out = String::new();
-            for x in &shared {
-                out.push_str(&fastproof_tm_import::export::ndjson_shared_step(x));
+        if format != "csv" {
+            let refs = match st.store.export_shared_refs(project.id, &src).await {
+                Ok(r) => r,
+                Err(e) => {
+                    let _ = tx.send(Err(failed(&e))).await;
+                    return;
+                }
+            };
+            let mut after_shared = 0i64;
+            loop {
+                let page = match st
+                    .store
+                    .export_shared_steps_page(
+                        project.id,
+                        &src,
+                        &refs,
+                        after_shared,
+                        fastproof_store::tm::export::MAX_EXPORT_SHARED_BYTES,
+                    )
+                    .await
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        let _ = tx.send(Err(failed(&e))).await;
+                        return;
+                    }
+                };
+                let Some(last) = page.last().and_then(|x| x.number) else {
+                    break;
+                };
+                after_shared = last;
+                let mut out = String::new();
+                for x in &page {
+                    out.push_str(&fastproof_tm_import::export::ndjson_shared_step(x));
+                }
+                if tx.send(Ok(out.into())).await.is_err() {
+                    return;
+                }
             }
-            drop(shared);
+            let mut out = String::new();
             let mut after = None;
             loop {
                 let page = match st
@@ -183,11 +209,29 @@ pub async fn export_cases(
             let page = match st.store.export_page(project.id, &src, chunk).await {
                 Ok(p) => p,
                 Err(e) => {
-                    tracing::warn!(error = %e, "case export failed");
-                    let _ = tx.send(Err(std::io::Error::other("export failed"))).await;
+                    let _ = tx.send(Err(failed(&e))).await;
                     return;
                 }
             };
+            if format == "csv" {
+                let numbers =
+                    fastproof_tm_import::export::referenced_numbers(page.iter().map(|(c, _)| c));
+                match st
+                    .store
+                    .export_shared_steps_by_number(
+                        project.id,
+                        &numbers,
+                        fastproof_store::tm::export::MAX_EXPORT_SHARED_BYTES,
+                    )
+                    .await
+                {
+                    Ok(x) => lookup.set_shared(x),
+                    Err(e) => {
+                        let _ = tx.send(Err(failed(&e))).await;
+                        return;
+                    }
+                }
+            }
             let mut out = String::new();
             for (c, _) in page {
                 if format == "csv" {

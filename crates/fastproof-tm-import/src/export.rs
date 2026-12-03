@@ -62,6 +62,27 @@ impl SharedLookup {
     pub fn left(&self) -> usize {
         self.left
     }
+
+    /// Replaces the shared steps the lookup knows (those of the next page of cases); the
+    /// budget left stays.
+    pub fn set_shared(&mut self, shared: Vec<ImportedSharedStep>) {
+        self.steps = Self::with_budget(shared, 0).steps;
+    }
+}
+
+/// Numbers of the shared steps these cases reference (as [`expand_shared`] reads them),
+/// sorted and without repeats.
+pub fn referenced_numbers<'a>(cases: impl IntoIterator<Item = &'a ImportedCase>) -> Vec<i64> {
+    let mut out: Vec<i64> = cases
+        .into_iter()
+        .flat_map(|c| c.steps.iter())
+        .filter_map(|s| s.shared.as_ref())
+        .filter(|k| k.kind == "number")
+        .filter_map(|k| k.value.parse::<i64>().ok())
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Prefixes a cell that starts with `=`, `+`, `-`, `@`, tab or carriage return with `'`, so
@@ -307,11 +328,24 @@ pub fn csv_case(c: &ImportedCase, field_keys: &[String], shared: &mut SharedLook
 
 /// The NDJSON header line.
 pub fn ndjson_header(project: &str, exported_at: &str, fields: Vec<ImportedFieldDef>) -> String {
+    ndjson_header_from(project, None, exported_at, fields)
+}
+
+/// The NDJSON header line of a recorded export: `(project id, export id)` let an import into
+/// the same project recognise the round trip.
+pub fn ndjson_header_from(
+    project: &str,
+    source: Option<(&str, &str)>,
+    exported_at: &str,
+    fields: Vec<ImportedFieldDef>,
+) -> String {
     let h = ndjson::Header {
         format: ndjson::FORMAT.into(),
         version: ndjson::VERSION,
         project: Some(project.to_string()),
         exported_at: Some(exported_at.to_string()),
+        project_id: source.map(|s| s.0.to_string()),
+        export_id: source.map(|s| s.1.to_string()),
         fields,
     };
     let mut s = serde_json::to_string(&h).unwrap_or_default();

@@ -23,7 +23,8 @@ async fn bench_tm_runs_every_phase() {
     let tok = s.dir.path().join("token");
     std::fs::write(&tok, ADMIN_TOKEN).unwrap();
     let a = TmBenchArgs {
-        url: s.base.clone(),
+        url: Some(s.base.clone()),
+        guard: Default::default(),
         token_file: Some(tok),
         project: Some("tmb".into()),
         keep: false,
@@ -122,4 +123,54 @@ async fn bench_tm_runs_every_phase() {
         let (st, _) = s.get(&format!("/api/v1/projects/{key}"), ADMIN_TOKEN).await;
         assert_eq!(st, StatusCode::NOT_FOUND, "{key} is deleted");
     }
+}
+
+/// Review B-L5: the bench refuses a server with more than one running replica unless
+/// `--allow-multi-replica`, and a token that may not read the replicas, before it writes
+/// anything.
+#[tokio::test]
+async fn bench_tm_refuses_a_shared_server() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    let tok = s.dir.path().join("token");
+    std::fs::write(&tok, ADMIN_TOKEN).unwrap();
+    #[derive(clap::Parser)]
+    struct P {
+        #[command(flatten)]
+        a: TmBenchArgs,
+    }
+    let args = |extra: &[&str]| {
+        use clap::Parser;
+        let mut v = vec![
+            "x",
+            "--url",
+            &s.base,
+            "--token-file",
+            tok.to_str().unwrap(),
+            "--project",
+            "tmr",
+        ];
+        v.extend_from_slice(extra);
+        P::try_parse_from(v).unwrap().a
+    };
+    sqlx::query(
+        "insert into replica_levels (instance, tm_level, version, started_at, seen_at, analysis_level) \
+         values ('other-a', 2, 'test', now(), now(), 1), ('other-b', 2, 'test', now(), now(), 1) \
+         on conflict do nothing",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let e = run(args(&[])).await.unwrap_err().to_string();
+    assert!(e.contains("replicas"), "{e}");
+    let (st, _) = s.get("/api/v1/projects/tmr", ADMIN_TOKEN).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "nothing was created");
+
+    s.project("ro").await;
+    let uploader = s.token("up", "uploader", &["ro"]).await;
+    std::fs::write(&tok, &uploader).unwrap();
+    let e = run(args(&[])).await.unwrap_err().to_string();
+    assert!(e.contains("--allow-multi-replica"), "{e}");
 }

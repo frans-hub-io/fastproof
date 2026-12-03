@@ -325,6 +325,17 @@ async fn event(
     Ok(())
 }
 
+/// Creates an imported shared step in the caller's transaction (the import stores its
+/// provenance in the same one).
+pub(crate) async fn create_import_in(
+    conn: &mut PgConnection,
+    ctx: &CaseCtx<'_>,
+    w: &SharedStepWrite,
+) -> TmResult<SharedStepRow> {
+    let c = check_write(ctx.limits, w)?;
+    create_in(conn, ctx, c, SharedStepOrigin::Import).await
+}
+
 async fn create_in(
     conn: &mut PgConnection,
     ctx: &CaseCtx<'_>,

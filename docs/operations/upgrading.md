@@ -7,6 +7,17 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## Next release: import provenance and bench guards
+
+- **Migration `0920`.** Two small tables: `tm_import_records` (which line of which import job created a shared
+  step or requirement) and `tm_exports` (the case exports of a project). Additive; old replicas ignore them.
+  While old replicas still run, an import job they take over is protected against duplicates only from the
+  moment a new replica runs it, and an NDJSON export they write has no `exportId`, so its `code` requirement
+  links import as `import` links.
+- **Benches.** `fastproof bench`, `bench tm` and `bench analysis` need `--url` on the command line (or `--yes`
+  to use `FASTPROOF_URL`) and refuse servers with more than one running replica unless
+  `--allow-multi-replica`. Update scripts and Jobs that run them.
+
 ## Next release: FastProof Analysis foundation
 
 - **Migrations `1000` to `1012`.** New tables for the triage journal, memory, suggestions, unique errors,

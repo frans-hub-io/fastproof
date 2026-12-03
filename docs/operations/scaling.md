@@ -340,6 +340,17 @@ rounds each, alternating): without log lines 5,700 results per second with the i
 through the HTTP API (or straight to Kafka), and reports throughput and server-side lag. Run it as a
 Kubernetes Job next to the installation you want to measure.
 
+Every bench (`bench`, `bench tm`, `bench analysis`) writes a lot of data, and `bench tm` and `bench analysis`
+create and delete projects, so they guard against running against the wrong server:
+
+- The server URL must be given on the command line (`--url https://bench.example.com`). A bench takes
+  `FASTPROOF_URL` only with `--yes`, so a shell that points at production for everyday CLI use does not get
+  loaded by accident.
+- Before it writes anything, a bench reads `GET /api/v1/admin/replicas` and refuses a server with more than one
+  replica seen in the last two minutes: a deployment with several replicas is a shared one, not a bench server.
+  Reading the replicas needs a token with `settings:write` (an admin token); with another token, or to run
+  against several replicas on purpose, pass `--allow-multi-replica`.
+
 ### Analysis
 
 `fastproof bench analysis` measures FastProof Analysis through the public API with an admin token. Profile
@@ -351,8 +362,8 @@ target volume (about 100 million results and a billion log lines over 90 days), 
 and the analysis role running:
 
 ```bash
-FASTPROOF_URL=https://fastproof.example.com FASTPROOF_TOKEN_FILE=admin-token \
-  fastproof bench analysis --profile m --analytics-only --analytics-project big-project --analytics-days 90
+FASTPROOF_TOKEN_FILE=admin-token \
+  fastproof bench analysis --url https://fastproof.example.com --profile m --analytics-only --analytics-project big-project --analytics-days 90
 ```
 
 Without `--analytics-only` the bench first creates its own project and runs profile `s`, then measures the
@@ -366,8 +377,8 @@ backend that answered; the exit code does not depend on the targets.
 
 ### Test management
 
-`fastproof bench tm` loads test management through the public API only, with the same `FASTPROOF_URL` and
-token as `fastproof bench` (an admin token: it creates and deletes projects). It creates a project with a
+`fastproof bench tm` loads test management through the public API only, with the same `--url`, token and
+guards as `fastproof bench` (an admin token: it creates and deletes projects). It creates a project with a
 random key (or `--project`), then:
 
 1. 30 custom fields of mixed types and a folder tree of 300 folders up to 5 levels deep, then 500
@@ -417,7 +428,7 @@ night-2 data out. The report also prints the load average (`/proc/loadavg`) of t
 before and after the run, which says how far to trust the numbers when the server shares the machine.
 
 ```bash
-FASTPROOF_URL=https://fastproof.example.com FASTPROOF_TOKEN_FILE=admin-token fastproof bench tm
+FASTPROOF_TOKEN_FILE=admin-token fastproof bench tm --url https://bench.example.com
 ```
 
 The testers work flat out by default, which is a stress test: 50 testers then write about 2,900 step
@@ -466,8 +477,8 @@ and the rate limit for writes that multiply work is lifted for the run):
 FASTPROOF_TM_MAX_CASES=400000 FASTPROOF_TM_MULTIPLYING_WRITES_PER_MINUTE=100000 FASTPROOF_TM_GATE=open \
   fastproof serve
 
-FASTPROOF_URL=https://bench.example.com FASTPROOF_TOKEN_FILE=admin-token \
-  fastproof bench tm --cases 200000 --folders 3000 --version-sample 20000 --save-sample 2000 \
+FASTPROOF_TOKEN_FILE=admin-token \
+  fastproof bench tm --url https://bench.example.com --cases 200000 --folders 3000 --version-sample 20000 --save-sample 2000 \
   --samples 500 --parallel 32 --read-parallel 8 --no-export --wait-timeout 7200
 ```
 

@@ -245,7 +245,12 @@ async fn upgrade_from_the_tm_level_keeps_data_and_queries() {
 
     let mut applied = fastproof_store::migrate(&db.pool).await.unwrap();
     applied.sort();
-    assert_eq!(applied, (1000..=1012).collect::<Vec<i64>>());
+    assert_eq!(
+        applied,
+        std::iter::once(920)
+            .chain(1000..=1012)
+            .collect::<Vec<i64>>()
+    );
     fastproof_store::check_schema(&db.pool).await.unwrap();
     let (state, regressed): (String, i32) = sqlx::query_as(
         "select state, regressed_count from failure_fingerprints where project_id = $1",

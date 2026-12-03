@@ -622,10 +622,12 @@ async fn records_follow_the_api_rules_and_skip_unusable_shared_steps() {
     }
 }
 
-/// Review M3: the shared steps of an export were all read into memory before the 64 MiB
-/// check. They are read row by row now and the export stops at the limit.
+/// Review M3 and I-L8: the shared steps of an export are read in pages of at most a byte
+/// budget (the first row of a page always), so an NDJSON export writes every one of them
+/// however many the project has, and the CSV expansion reads only those a page of cases
+/// references, stopping at the budget.
 #[tokio::test]
-async fn exported_shared_steps_stop_at_the_byte_limit() {
+async fn exported_shared_steps_come_in_pages_within_the_byte_limit() {
     let Some((_db, store)) = TestDb::migrated().await else {
         return;
     };
@@ -634,7 +636,12 @@ async fn exported_shared_steps_stop_at_the_byte_limit() {
     let c = ctx(&p, &l);
     let mut pl = planner(&store, &p, ImportMode::CreateOnly).await;
     for i in 0..3u64 {
-        let mut x = shared(i + 2, None, None, &format!("S{i}"));
+        let mut x = shared(
+            i + 2,
+            None,
+            Some(("external", &format!("k{i}"))),
+            &format!("S{i}"),
+        );
         x.steps[0].action = "x".repeat(1000);
         store
             .import_shared_step(&mut pl, &c, &x, true)
@@ -646,23 +653,208 @@ async fn exported_shared_steps_stop_at_the_byte_limit() {
         .await
         .unwrap();
     assert!(src.all);
-    let all = store
-        .export_shared_steps(p.id, &src, 1 << 20)
+    let refs = store.export_shared_refs(p.id, &src).await.unwrap();
+    let page = |after: i64, max: usize| {
+        let (store, src, refs) = (&store, &src, &refs);
+        async move {
+            store
+                .export_shared_steps_page(p.id, src, refs, after, max)
+                .await
+                .unwrap()
+        }
+    };
+    let all = page(0, 1 << 20).await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[2].keys[0].value, "k2");
+    // A budget of about two shared steps: the NDJSON export still writes all three.
+    let mut after = 0;
+    let mut pages = Vec::new();
+    loop {
+        let got = page(after, 2500).await;
+        let Some(last) = got.last() else { break };
+        after = last.number.unwrap();
+        pages.push(got.iter().map(|x| x.name.clone()).collect::<Vec<_>>());
+    }
+    assert_eq!(pages, vec![vec!["S0", "S1"], vec!["S2"]]);
+    // One shared step over the budget is still written (alone on its page).
+    assert_eq!(page(0, 10).await.len(), 1);
+
+    let numbers: Vec<i64> = all.iter().map(|x| x.number.unwrap()).collect();
+    let csv = store
+        .export_shared_steps_by_number(p.id, &numbers[1..], 1 << 20)
         .await
         .unwrap();
-    assert_eq!(all.len(), 3);
-    let e = store
-        .export_shared_steps(p.id, &src, 2500)
+    assert_eq!(
+        csv.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(),
+        vec!["S1", "S2"],
+        "only the referenced ones"
+    );
+    let capped = store
+        .export_shared_steps_by_number(p.id, &numbers, 2500)
         .await
-        .unwrap_err();
+        .unwrap();
+    assert_eq!(capped.len(), 2, "the CSV lookup stops at the budget");
     assert!(
-        matches!(
-            &e,
-            TmError::Conflict {
-                code: "limit_reached",
-                ..
-            }
-        ),
-        "{e:?}"
+        store
+            .export_shared_steps_by_number(p.id, &[], 2500)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Review I-L6: a record is created in the transaction that stores its provenance (job,
+/// line), so a crash right after it (before the maps are saved in the job's parameters) or a
+/// second worker that took the job over never creates it again, and the numbering decided by
+/// the first run holds.
+#[tokio::test]
+async fn records_are_created_once_per_job_line_after_a_crash_or_a_lost_lease() {
+    let Some((db, store)) = TestDb::migrated().await else {
+        return;
+    };
+    let p = project(&store, "crash").await;
+    let l = limits();
+    let c = ctx(&p, &l);
+    let job = Uuid::now_v7();
+    sqlx::query(
+        "insert into tm_jobs (id, project_id, kind, params, status, lease_owner, lease_until) \
+         values ($1, $2, 'import', '{\"format\": \"fastproof-ndjson\"}', 'running', 'w1', now() + interval '5 seconds')",
+    )
+    .bind(job)
+    .bind(p.id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let mut first = planner(&store, &p, ImportMode::CreateOnly).await;
+    first.rec.job = Some(job);
+    store
+        .import_shared_step(&mut first, &c, &shared(2, None, None, "keyless"), true)
+        .await
+        .unwrap();
+    store
+        .import_requirement(&mut first, &c, &req(3, Some(5), "Kept", None), true)
+        .await
+        .unwrap();
+    // The worker dies here: `save_import_records` never ran.
+    drop(first);
+
+    let params: serde_json::Value = sqlx::query_scalar("select params from tm_jobs where id = $1")
+        .bind(job)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    let mut second = planner(&store, &p, ImportMode::CreateOnly).await;
+    second.rec.load(params.get("importMaps"));
+    second.rec.job = Some(job);
+    store.load_import_records(&mut second).await.unwrap();
+    store
+        .import_shared_step(&mut second, &c, &shared(2, None, None, "keyless"), true)
+        .await
+        .unwrap();
+    store
+        .import_requirement(&mut second, &c, &req(3, Some(5), "Kept", None), true)
+        .await
+        .unwrap();
+    store
+        .import_requirement(&mut second, &c, &req(4, Some(9), "Next", None), true)
+        .await
+        .unwrap();
+    assert!(
+        second.report.errors.is_empty(),
+        "{:?}",
+        second.report.errors
+    );
+    assert_eq!(
+        (n(&db.pool, SHARED, &p).await, n(&db.pool, REQS, &p).await),
+        (1, 2),
+        "the records of the crashed run are not created again"
+    );
+    let numbers: Vec<i64> =
+        sqlx::query_scalar("select number from requirements where project_id = $1 order by number")
+            .bind(p.id)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!(numbers, vec![5, 9], "the crashed run's numbering holds");
+
+    // A worker that lost its lease goes on with nothing loaded, at the same time as the new
+    // owner: each line is still created once.
+    let mut stale = planner(&store, &p, ImportMode::CreateOnly).await;
+    stale.rec.job = Some(job);
+    store
+        .import_shared_step(&mut stale, &c, &shared(2, None, None, "keyless"), true)
+        .await
+        .unwrap();
+    let mut owner = planner(&store, &p, ImportMode::CreateOnly).await;
+    owner.rec.job = Some(job);
+    let both = req(6, None, "Both", None);
+    let (a, b) = tokio::join!(
+        store.import_requirement(&mut stale, &c, &both, true),
+        store.import_requirement(&mut owner, &c, &both, true),
+    );
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(
+        (n(&db.pool, SHARED, &p).await, n(&db.pool, REQS, &p).await),
+        (1, 3)
+    );
+    assert_eq!(
+        stale.rec.maps.requirements.get(&6),
+        owner.rec.maps.requirements.get(&6)
+    );
+}
+
+/// Review R-L8: a coverage export renews its job's lease (and saves its progress) after each
+/// chunk of requirements, and stops when the job is no longer the worker's.
+#[tokio::test]
+async fn a_coverage_export_renews_its_lease_between_chunks() {
+    let Some((db, store)) = TestDb::migrated().await else {
+        return;
+    };
+    let p = project(&store, "cov").await;
+    let l = limits();
+    let c = ctx(&p, &l);
+    let mut pl = planner(&store, &p, ImportMode::CreateOnly).await;
+    for i in 0..501u64 {
+        store
+            .import_requirement(&mut pl, &c, &req(i + 2, None, &format!("R{i}"), None), true)
+            .await
+            .unwrap();
+    }
+    assert!(pl.report.errors.is_empty(), "{:?}", pl.report.errors);
+    let job = Uuid::now_v7();
+    sqlx::query(
+        "insert into tm_jobs (id, project_id, kind, params, status, lease_owner, lease_until) \
+         values ($1, $2, 'coverage_export', '{}', 'running', 'w1', now() + interval '2 seconds')",
+    )
+    .bind(job)
+    .bind(p.id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let scope = fastproof_store::tm::coverage::CoverageScope::default();
+    let (_, rows) = store
+        .coverage_rows_leased(p.id, &scope, 100_000, Some((job, "w1")))
+        .await
+        .unwrap()
+        .expect("the job is the worker's");
+    assert_eq!(rows.len(), 501);
+    let (renewed, progress): (bool, serde_json::Value) = sqlx::query_as(
+        "select lease_until > now() + interval '60 seconds', progress from tm_jobs where id = $1",
+    )
+    .bind(job)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert!(renewed, "the lease is renewed while the export runs");
+    assert_eq!(progress["done"], 501);
+    assert_eq!(progress["total"], 501);
+    assert!(
+        store
+            .coverage_rows_leased(p.id, &scope, 100_000, Some((job, "w2")))
+            .await
+            .unwrap()
+            .is_none(),
+        "a worker that lost the job stops"
     );
 }

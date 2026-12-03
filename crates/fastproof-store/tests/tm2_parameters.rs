@@ -1430,3 +1430,118 @@ async fn perf_targets() {
     );
     counters_agree(&db, launch).await;
 }
+
+/// A stored result whose test case hash is a case's manual hash (as an Allure history file
+/// can carry it, or an upload that spells `fastproof:manual:<case id>`) gets an identity of
+/// its own, whether the manual identity is stored yet or not.
+#[tokio::test]
+async fn results_never_take_a_manual_identity() {
+    let Some((db, store)) = TestDb::migrated().await else {
+        return;
+    };
+    let p = project(&store, "ID").await;
+    let l = limits(TmGateMode::Open);
+    let stored = new_case(&store, &p, &l, "Stored", CaseBody::default())
+        .await
+        .unwrap();
+    let unstored = new_case(&store, &p, &l, "Not stored yet", CaseBody::default())
+        .await
+        .unwrap();
+    let gone: Uuid =
+        sqlx::query_scalar("select id from test_cases where kind = 'manual' and case_id = $1")
+            .bind(unstored.id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    sqlx::query("delete from series where test_case_id = $1")
+        .bind(gone)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    sqlx::query("delete from test_cases where id = $1")
+        .bind(gone)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let (launch, _) = store
+        .start_launch(
+            &p,
+            &fastproof_store::launches::LaunchStart {
+                name: "spoof".into(),
+                ..Default::default()
+            },
+            "tester",
+        )
+        .await
+        .unwrap();
+    let lref = fastproof_store::ingest::LaunchRef {
+        id: launch.id,
+        project_id: p.id,
+        project_key: p.key.clone(),
+        created_at: launch.created_at,
+    };
+    let attempt = |key: &str, hash: String| {
+        let ph = parameters_hash(&[]);
+        let identity = fastproof_model::TestIdentity {
+            full_name: "spoof".into(),
+            display_name: "spoof".into(),
+            series_key: fastproof_model::identity::retry_hash(&hash, &ph, None),
+            test_case_hash: hash,
+            parameters_hash: ph,
+            ..Default::default()
+        };
+        fastproof_store::ingest::NewAttempt {
+            client_key: key.into(),
+            result: fastproof_model::ParsedResult {
+                name: "spoof".into(),
+                full_name: "spoof".into(),
+                identity,
+                status: fastproof_model::Status::Passed,
+                start: Some(1_795_000_000_000),
+                stop: Some(1_795_000_000_010),
+                format: fastproof_model::SourceFormat::AllureResults,
+                ..Default::default()
+            },
+        }
+    };
+    let manual = fastproof_store::tm::identity::manual_hash;
+    store
+        .persist_attempts(
+            &lref,
+            None,
+            vec![
+                attempt("a", manual(stored.id)),
+                attempt("b", manual(unstored.id)),
+            ],
+        )
+        .await
+        .unwrap();
+    let rows: Vec<(Option<String>, Option<Uuid>, String)> = sqlx::query_as(
+        "select t.kind, t.case_id, t.test_case_hash from results r join series s on s.id = r.series_id \
+         join test_cases t on t.id = s.test_case_id where r.launch_id = $1",
+    )
+    .bind(launch.id)
+    .fetch_all(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for (kind, case, hash) in &rows {
+        assert_ne!(kind.as_deref(), Some("manual"), "{rows:?}");
+        assert_eq!(case, &None, "{rows:?}");
+        assert_ne!(hash, &manual(stored.id));
+        assert_ne!(hash, &manual(unstored.id));
+    }
+    let (tc, _) = {
+        let mut conn = db.pool.acquire().await.unwrap();
+        fastproof_store::tm::identity::manual_identity(&mut conn, p.id, unstored.id)
+            .await
+            .unwrap()
+    };
+    let kind: Option<String> = sqlx::query_scalar("select kind from test_cases where id = $1")
+        .bind(tc)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(kind.as_deref(), Some("manual"));
+}

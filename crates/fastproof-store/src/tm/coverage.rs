@@ -673,6 +673,22 @@ impl Store {
         scope: &CoverageScope,
         max: usize,
     ) -> TmResult<(CoverageScopeView, Vec<CoverageRow>)> {
+        self.coverage_rows_leased(project_id, scope, max, None)
+            .await?
+            .ok_or_else(|| TmError::Other(anyhow::anyhow!("coverage rows without a job stopped")))
+    }
+
+    /// [`Self::coverage_rows`] for the coverage export job `lease = (job, owner)`: the job's
+    /// lease is renewed (and its progress saved) after each chunk, so an export of many
+    /// requirements is not claimed again by another replica while it runs. `None` when the
+    /// job is no longer the worker's (cancelled or taken over).
+    pub async fn coverage_rows_leased(
+        &self,
+        project_id: Uuid,
+        scope: &CoverageScope,
+        max: usize,
+        lease: Option<(Uuid, &str)>,
+    ) -> TmResult<Option<(CoverageScopeView, Vec<CoverageRow>)>> {
         let mut tx = self.pool.begin().await?;
         set_timeout(&mut tx).await?;
         let (resolved, view) = resolve(&mut tx, project_id, scope).await?;
@@ -695,9 +711,23 @@ impl Store {
                     .zip(cov)
                     .map(|(root, coverage)| CoverageRow { root, coverage }),
             );
+            if let Some((job, owner)) = lease
+                && !self
+                    .heartbeat_tm_job(
+                        job,
+                        owner,
+                        super::TmJobProgress {
+                            done: out.len() as i64,
+                            total: Some(roots.len() as i64),
+                        },
+                    )
+                    .await?
+            {
+                return Ok(None);
+            }
         }
         tx.commit().await?;
-        Ok((view, out))
+        Ok(Some((view, out)))
     }
 
     /// Queues a coverage export after checking its scope. A caller has at most

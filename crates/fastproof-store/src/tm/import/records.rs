@@ -21,8 +21,8 @@ use super::super::requirements::{
 use super::super::shared_steps;
 use super::super::{
     CaseParameters, CaseStep, ImportMode, ParameterGenerator, ParameterMode, ParameterRow,
-    RequirementOrigin, RequirementStatus, RequirementWrite, SharedStepOrigin, SharedStepWrite,
-    TmError, TmLimits, TmResult, lock_project,
+    RequirementOrigin, RequirementStatus, RequirementWrite, SharedStepWrite, TmError, TmLimits,
+    TmResult, lock_project,
 };
 use super::plan::{Planner, err_of};
 use crate::Store;
@@ -35,7 +35,7 @@ const FILE_NUMBER: &str = "number";
 
 /// What a job created, by the row (line) of the record in the file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ImportMaps {
     pub shared: BTreeMap<u64, (Uuid, i64)>,
     pub requirements: BTreeMap<u64, (Uuid, i64)>,
@@ -55,6 +55,14 @@ pub struct Records {
     pub virtual_keys: HashSet<(String, String)>,
     /// The maps changed since the job's parameters last held them.
     pub dirty: bool,
+    /// The job applying the import. With it, each record is created in the transaction that
+    /// stores its provenance `(job, kind, line)` in `tm_import_records`, so a run after a crash
+    /// or a lost lease finds it and never creates it again.
+    pub job: Option<Uuid>,
+    /// The file is an export of this project that the server recorded (a round trip): its
+    /// `code` requirement links stay `code`. From any other file they become `import` links,
+    /// which the code sync leaves alone.
+    pub round_trip: bool,
     /// Requirements by their number in the file: id and number in the project.
     req_by_number: HashMap<i64, (Uuid, i64)>,
     req_by_key: HashMap<String, Uuid>,
@@ -93,6 +101,71 @@ impl Records {
                 .insert((FILE_NUMBER.into(), n.to_string()), (id, number));
         }
     }
+}
+
+const SHARED_RECORD: &str = "shared_step";
+const REQUIREMENT_RECORD: &str = "requirement";
+
+/// Claims the provenance of a record in the transaction that will create it. `Some` when a
+/// run of the job already created it (the claim of a concurrent run waits for its commit).
+async fn claim_record(
+    conn: &mut PgConnection,
+    job: Uuid,
+    project_id: Uuid,
+    kind: &str,
+    line: u64,
+) -> TmResult<Option<(Uuid, i64)>> {
+    let claimed = sqlx::query(
+        "insert into tm_import_records (job_id, project_id, kind, line) values ($1, $2, $3, $4) \
+         on conflict (job_id, kind, line) do nothing",
+    )
+    .bind(job)
+    .bind(project_id)
+    .bind(kind)
+    .bind(line.min(i64::MAX as u64) as i64)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if claimed == 1 {
+        return Ok(None);
+    }
+    let got: Option<(Option<Uuid>, Option<i64>)> = sqlx::query_as(
+        "select record_id, number from tm_import_records where job_id = $1 and kind = $2 and line = $3",
+    )
+    .bind(job)
+    .bind(kind)
+    .bind(line.min(i64::MAX as u64) as i64)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match got {
+        Some((Some(id), Some(n))) => Ok(Some((id, n))),
+        _ => Err(TmError::Other(anyhow::anyhow!(
+            "the import record {kind} {line} was claimed without a record"
+        ))),
+    }
+}
+
+/// Completes a claim with the record that was created or reused.
+async fn record_created(
+    conn: &mut PgConnection,
+    job: Uuid,
+    kind: &str,
+    line: u64,
+    id: Uuid,
+    number: i64,
+) -> TmResult<()> {
+    sqlx::query(
+        "update tm_import_records set record_id = $4, number = $5 \
+         where job_id = $1 and kind = $2 and line = $3",
+    )
+    .bind(job)
+    .bind(kind)
+    .bind(line.min(i64::MAX as u64) as i64)
+    .bind(id)
+    .bind(number)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 fn valid_keys(x: &ImportedSharedStep) -> Vec<(String, String)> {
@@ -378,7 +451,8 @@ impl Planner {
                 req.push(id);
                 case.push(*case_id);
                 origin.push(match r.origin.as_deref() {
-                    Some(o @ ("ui" | "code" | "import" | "ai")) => o.to_string(),
+                    Some("code") if self.rec.round_trip => "code".to_string(),
+                    Some(o @ ("ui" | "import" | "ai")) => o.to_string(),
                     _ => "import".to_string(),
                 });
                 status.push(match r.status.as_deref() {
@@ -522,6 +596,70 @@ impl Store {
         Ok(n == 1)
     }
 
+    /// Adds the records a job created, as `tm_import_records` holds them, to the maps a
+    /// resumed run starts from (the maps saved in the job's parameters can be up to
+    /// `RECORDS_SAVE_EVERY` behind).
+    pub async fn load_import_records(&self, planner: &mut Planner) -> anyhow::Result<()> {
+        let Some(job) = planner.rec.job else {
+            return Ok(());
+        };
+        let rows: Vec<(String, i64, Uuid, i64)> = sqlx::query_as(
+            "select kind, line, record_id, number from tm_import_records \
+             where job_id = $1 and record_id is not null and number is not null",
+        )
+        .bind(job)
+        .fetch_all(&self.pool)
+        .await?;
+        for (kind, line, id, number) in rows {
+            let map = match kind.as_str() {
+                SHARED_RECORD => &mut planner.rec.maps.shared,
+                REQUIREMENT_RECORD => &mut planner.rec.maps.requirements,
+                _ => continue,
+            };
+            if map.insert(line.max(0) as u64, (id, number)).is_none() {
+                planner.rec.dirty = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Records an export of the project (the id its NDJSON header carries).
+    pub async fn record_tm_export(&self, project_id: Uuid, id: Uuid) -> anyhow::Result<()> {
+        sqlx::query(
+            "insert into tm_exports (id, project_id) values ($1, $2) on conflict (id) do nothing",
+        )
+        .bind(id)
+        .bind(project_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Whether a file that names `source` in its header is a round trip into `project_id`:
+    /// the header's project is this one and the server recorded the export for it.
+    pub async fn is_tm_round_trip(
+        &self,
+        project_id: Uuid,
+        source: &fastproof_tm_import::ExportSource,
+    ) -> anyhow::Result<bool> {
+        let (Ok(p), Ok(id)) = (
+            source.project_id.parse::<Uuid>(),
+            source.export_id.parse::<Uuid>(),
+        ) else {
+            return Ok(false);
+        };
+        if p != project_id {
+            return Ok(false);
+        }
+        Ok(sqlx::query_scalar(
+            "select exists (select 1 from tm_exports where id = $1 and project_id = $2)",
+        )
+        .bind(id)
+        .bind(project_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     async fn gate_records(&self, planner: &mut Planner, ctx: &CaseCtx<'_>) -> TmResult<()> {
         if planner.rec.gated {
             return Ok(());
@@ -591,7 +729,19 @@ impl Store {
             return Ok(());
         }
         let keys = valid_keys(x);
-        let mut conn = self.pool.acquire().await?;
+        // The record is created, its keys stored and its provenance claimed in one
+        // transaction; a warning below rolls the claim back.
+        let mut tx = self.pool.begin().await?;
+        if let Some(job) = planner.rec.job
+            && let Some((id, n)) =
+                claim_record(&mut tx, job, ctx.project_id, SHARED_RECORD, x.row).await?
+        {
+            tx.rollback().await?;
+            planner.rec.maps.shared.insert(x.row, (id, n));
+            planner.rec.dirty = true;
+            planner.rec.remember_shared(x, id, n);
+            return Ok(());
+        }
         let mut found: Option<Uuid> = None;
         for (kind, value) in &keys {
             found = sqlx::query_scalar(
@@ -600,7 +750,7 @@ impl Store {
             .bind(ctx.project_id)
             .bind(kind)
             .bind(value)
-            .fetch_optional(&mut *conn)
+            .fetch_optional(&mut *tx)
             .await?;
             if found.is_some() {
                 break;
@@ -616,17 +766,14 @@ impl Store {
             .bind(ctx.project_id)
             .bind(n)
             .bind(x.name.trim())
-            .fetch_optional(&mut *conn)
+            .fetch_optional(&mut *tx)
             .await?;
         }
-        drop(conn);
         let (id, number) = match found {
             Some(id) => {
-                let mut conn = self.pool.acquire().await?;
-                let row = crate::tm::lookup::shared_step_by_id(&mut conn, ctx.project_id, id)
+                let row = crate::tm::lookup::shared_step_by_id(&mut tx, ctx.project_id, id)
                     .await?
                     .ok_or(TmError::NotFound("shared step"))?;
-                drop(conn);
                 if row.archived_at.is_some() || row.ai_unreviewed {
                     planner.warn(
                         x.row,
@@ -654,9 +801,7 @@ impl Store {
                 (row.id, row.number)
             }
             None => {
-                let row = self
-                    .create_shared_step(ctx, &w, SharedStepOrigin::Import)
-                    .await?;
+                let row = shared_steps::create_import_in(&mut tx, ctx, &w).await?;
                 (row.id, row.number)
             }
         };
@@ -671,9 +816,13 @@ impl Store {
             .bind(id)
             .bind(&kinds)
             .bind(&values)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         }
+        if let Some(job) = planner.rec.job {
+            record_created(&mut tx, job, SHARED_RECORD, x.row, id, number).await?;
+        }
+        tx.commit().await?;
         planner.rec.maps.shared.insert(x.row, (id, number));
         planner.rec.dirty = true;
         planner.rec.remember_shared(x, id, number);
@@ -747,6 +896,18 @@ impl Store {
         let mut tx = self.pool.begin().await?;
         // Creates and moves of requirements take this lock first (R's order).
         lock_project(&mut tx, ctx.project_id, "requirements").await?;
+        // The provenance of the record is claimed in the transaction that creates it.
+        if let Some(job) = planner.rec.job
+            && let Some((id, n)) =
+                claim_record(&mut tx, job, ctx.project_id, REQUIREMENT_RECORD, x.row).await?
+        {
+            tx.rollback().await?;
+            planner.rec.maps.requirements.insert(x.row, (id, n));
+            planner.rec.dirty = true;
+            remember(planner, id, n);
+            return Ok(());
+        }
+        let mut decided = false;
         let existing: Option<(Uuid, i64, bool)> = match &f.checked.issue_key {
             Some(k) => {
                 sqlx::query_as(
@@ -828,6 +989,7 @@ impl Store {
                 if planner.rec.maps.keep_requirement_numbers.is_none() {
                     planner.rec.maps.keep_requirement_numbers = Some(planner.rec.keep_numbers);
                     planner.rec.dirty = true;
+                    decided = true;
                 }
                 let kept = match x.number {
                     Some(n)
@@ -852,6 +1014,21 @@ impl Store {
                 (row.id, row.number)
             }
         };
+        if let Some(job) = planner.rec.job {
+            record_created(&mut tx, job, REQUIREMENT_RECORD, x.row, id, number).await?;
+            if decided {
+                // A resumed run must number the rest as this one decided.
+                sqlx::query(
+                    "update tm_jobs set params = params || jsonb_build_object('importMaps', \
+                       coalesce(params->'importMaps', '{}'::jsonb) || jsonb_build_object('keepRequirementNumbers', $2::boolean)) \
+                     where id = $1",
+                )
+                .bind(job)
+                .bind(planner.rec.keep_numbers)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         tx.commit().await?;
         planner.rec.maps.requirements.insert(x.row, (id, number));
         planner.rec.dirty = true;

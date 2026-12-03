@@ -22,8 +22,11 @@ use super::{
 };
 use crate::Store;
 
-/// Bytes of shared step content one export holds (it keeps them for the CSV expansion).
+/// Bytes of shared step content an export holds at once: one page of NDJSON shared step
+/// records, or the shared steps one page of CSV cases references.
 pub const MAX_EXPORT_SHARED_BYTES: usize = 64 * 1024 * 1024;
+/// Shared steps read per page of an NDJSON export.
+pub const SHARED_STEP_PAGE: i64 = 200;
 /// Requirements read per page of an export.
 pub const REQUIREMENT_PAGE: i64 = 1000;
 
@@ -388,79 +391,77 @@ impl Store {
         Ok(out)
     }
 
-    /// The shared steps of an export: those the cases of `numbers` reference at their head
-    /// version and, when the export covers every case, all that are not archived. Ordered by
-    /// number; at most `max_bytes` of steps JSON in all (409 `limit_reached`), read row by row
-    /// so that no more than that is held.
-    pub async fn export_shared_steps(
+    /// Ids of the shared steps the cases of an export reference (at their head version).
+    pub async fn export_shared_refs(
         &self,
         project_id: Uuid,
         src: &ExportSource,
+    ) -> TmResult<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(
+            "select distinct (jsonb_path_query(c.body, '$.steps[*].shared.id') #>> '{}')::uuid \
+             from cases c where c.project_id = $1 and c.number = any($2)",
+        )
+        .bind(project_id)
+        .bind(&src.numbers)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// One page of the shared steps of an export, with their keys: those in `refs` (see
+    /// [`Self::export_shared_refs`]) and, when the export covers every case, all that are not
+    /// archived. Ordered by number, after `after`; at most [`SHARED_STEP_PAGE`] of them and,
+    /// past the first, no more than `max_bytes` of steps JSON. An export writes the pages one
+    /// by one, so it never holds more than a page however many shared steps the project has.
+    pub async fn export_shared_steps_page(
+        &self,
+        project_id: Uuid,
+        src: &ExportSource,
+        refs: &[Uuid],
+        after: i64,
         max_bytes: usize,
     ) -> TmResult<Vec<ImportedSharedStep>> {
         let mut conn = self.pool.acquire().await?;
-        let any: bool =
-            sqlx::query_scalar("select exists (select 1 from shared_steps where project_id = $1)")
-                .bind(project_id)
-                .fetch_one(&mut *conn)
-                .await?;
-        if !any {
-            return Ok(Vec::new());
-        }
-        let mut out: Vec<(Uuid, ImportedSharedStep)> = Vec::new();
-        let mut bytes = 0usize;
-        {
-            let mut rows = sqlx::query(
-                "with refs as (select distinct (jsonb_path_query(c.body, '$.steps[*].shared.id') #>> '{}')::uuid as id \
-                   from cases c where c.project_id = $1 and c.number = any($2)) \
-                 select s.id, s.number, s.name, s.description, s.steps from shared_steps s \
-                 where s.project_id = $1 and (s.id in (select id from refs) or ($3 and s.archived_at is null)) \
-                 order by s.number",
+        let out = {
+            let rows = sqlx::query(
+                "select s.id, s.number, s.name, s.description, s.steps from shared_steps s \
+                 where s.project_id = $1 and (s.id = any($2) or ($3 and s.archived_at is null)) and s.number > $4 \
+                 order by s.number limit $5",
             )
             .bind(project_id)
-            .bind(&src.numbers)
+            .bind(refs)
             .bind(src.all)
+            .bind(after)
+            .bind(SHARED_STEP_PAGE)
             .fetch(&mut *conn);
-            while let Some(r) = rows.try_next().await? {
-                let steps: sqlx::types::Json<Vec<CaseStep>> = r.try_get("steps")?;
-                let steps = steps_of(&steps.0, &HashMap::new());
-                bytes += serde_json::to_vec(&steps)?.len();
-                if bytes > max_bytes {
-                    return Err(TmError::limit("maxExportSharedStepBytes", max_bytes as u64));
-                }
-                out.push((
-                    r.try_get("id")?,
-                    ImportedSharedStep {
-                        row: 0,
-                        number: Some(r.try_get("number")?),
-                        keys: Vec::new(),
-                        name: r.try_get("name")?,
-                        description: r.try_get("description")?,
-                        steps,
-                    },
-                ));
-            }
+            read_shared(rows, max_bytes).await?
+        };
+        with_keys(&mut conn, out).await
+    }
+
+    /// The shared steps of these numbers (those a page of cases references, for the CSV
+    /// expansion), without keys. Ordered by number; past the first, no more than `max_bytes`
+    /// of steps JSON (the rest are left out: the CSV names them instead of expanding them).
+    pub async fn export_shared_steps_by_number(
+        &self,
+        project_id: Uuid,
+        numbers: &[i64],
+        max_bytes: usize,
+    ) -> TmResult<Vec<ImportedSharedStep>> {
+        if numbers.is_empty() {
+            return Ok(Vec::new());
         }
-        let ids: Vec<Uuid> = out.iter().map(|(id, _)| *id).collect();
-        let keys: Vec<(Uuid, String, String)> = sqlx::query_as(
-            "select shared_step_id, kind, value from shared_step_keys where shared_step_id = any($1) order by kind, value",
+        let mut conn = self.pool.acquire().await?;
+        let rows = sqlx::query(
+            "select s.id, s.number, s.name, s.description, s.steps from shared_steps s \
+             where s.project_id = $1 and s.number = any($2) order by s.number",
         )
-        .bind(&ids)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut keys_of: HashMap<Uuid, Vec<ImportedKey>> = HashMap::new();
-        for (id, kind, value) in keys {
-            keys_of
-                .entry(id)
-                .or_default()
-                .push(ImportedKey { kind, value });
-        }
-        Ok(out
+        .bind(project_id)
+        .bind(numbers)
+        .fetch(&mut *conn);
+        Ok(read_shared(rows, max_bytes)
+            .await?
             .into_iter()
-            .map(|(id, mut x)| {
-                x.keys = keys_of.remove(&id).unwrap_or_default();
-                x
-            })
+            .map(|(_, x)| x)
             .collect())
     }
 
@@ -513,4 +514,62 @@ impl Store {
             .collect::<sqlx::Result<_>>()
             .map_err(Into::into)
     }
+}
+
+type SharedRows<'a> = futures::stream::BoxStream<'a, Result<sqlx::postgres::PgRow, sqlx::Error>>;
+
+/// Reads shared step rows until `max_bytes` of steps JSON (the first row always).
+async fn read_shared(
+    mut rows: SharedRows<'_>,
+    max_bytes: usize,
+) -> TmResult<Vec<(Uuid, ImportedSharedStep)>> {
+    let mut out: Vec<(Uuid, ImportedSharedStep)> = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(r) = rows.try_next().await? {
+        let steps: sqlx::types::Json<Vec<CaseStep>> = r.try_get("steps")?;
+        let steps = steps_of(&steps.0, &HashMap::new());
+        bytes += serde_json::to_vec(&steps)?.len();
+        if bytes > max_bytes && !out.is_empty() {
+            break;
+        }
+        out.push((
+            r.try_get("id")?,
+            ImportedSharedStep {
+                row: 0,
+                number: Some(r.try_get("number")?),
+                keys: Vec::new(),
+                name: r.try_get("name")?,
+                description: r.try_get("description")?,
+                steps,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+async fn with_keys(
+    conn: &mut sqlx::PgConnection,
+    out: Vec<(Uuid, ImportedSharedStep)>,
+) -> TmResult<Vec<ImportedSharedStep>> {
+    let ids: Vec<Uuid> = out.iter().map(|(id, _)| *id).collect();
+    let keys: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "select shared_step_id, kind, value from shared_step_keys where shared_step_id = any($1) order by kind, value",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut keys_of: HashMap<Uuid, Vec<ImportedKey>> = HashMap::new();
+    for (id, kind, value) in keys {
+        keys_of
+            .entry(id)
+            .or_default()
+            .push(ImportedKey { kind, value });
+    }
+    Ok(out
+        .into_iter()
+        .map(|(id, mut x)| {
+            x.keys = keys_of.remove(&id).unwrap_or_default();
+            x
+        })
+        .collect())
 }

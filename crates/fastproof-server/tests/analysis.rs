@@ -89,7 +89,16 @@ async fn fingerprints_clusters_triage_and_similar() {
         return;
     };
     // The test runs the fingerprint backfill itself and counts what it fills.
-    let s = Server::start_paused(&db, &["fingerprints.backfill"]).await;
+    let keys = tempfile::tempdir().unwrap();
+    let key = keys.path().join("secrets.key");
+    std::fs::write(&key, format!("{}\n", "42".repeat(32))).unwrap();
+    let key = key.to_string_lossy().to_string();
+    let s = Server::start_with_paused(
+        &db,
+        &[("FASTPROOF_SECRETS_KEY_FILE", key.as_str())],
+        &["fingerprints.backfill"],
+    )
+    .await;
     let store = Store::new(db.pool.clone());
     s.project("an").await;
     let viewer = s.token("viewer", "viewer", &["an"]).await;
@@ -410,7 +419,16 @@ async fn fingerprints_clusters_triage_and_similar() {
     assert_eq!(r["t2"]["fingerprint"], fp1.as_str());
 
     // Issue keys become links through the project's issue trackers.
-    let (st, _) = s
+    let (st, b) = s
+        .call(
+            Method::PUT,
+            "/api/v1/projects/an/secrets/gitlab-token",
+            Some(ADMIN_TOKEN),
+            Some(json!({"value": "glpat-123", "purpose": "vcs", "origin": "https://gitlab.example.com"})),
+        )
+        .await;
+    assert!(st.is_success(), "{st} {b}");
+    let (st, settings) = s
         .call(
             Method::PUT,
             "/api/v1/projects/an/settings",
@@ -419,7 +437,7 @@ async fn fingerprints_clusters_triage_and_similar() {
                 "keyRegex": "[A-Z]+-[0-9]+"}], "vcs": {"provider": "gitlab", "url": "https://gitlab.example.com", "repository": "group/app", "tokenSecretRef": "gitlab-token", "comment": true}})),
         )
         .await;
-    assert_eq!(st, StatusCode::OK);
+    assert_eq!(st, StatusCode::OK, "{settings:?}");
     let (st, b) = s
         .post(
             "/api/v1/projects/an/triage",

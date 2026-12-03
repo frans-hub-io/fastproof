@@ -154,11 +154,13 @@ ReportPortal agents still arriving" in the UI, `IN_PROGRESS` through `/rp`), and
 wait until the results are written, at most the finish grace plus the error wait. `fastproof launch finish`
 waits for them within its `--timeout` and prints the final counts. A finish with `--status interrupted` writes
 them at once, without the grace. A shard whose first call comes after the native finish is waited for while it
-writes, and closed after the finish grace without calls (at least 15 s), its open tests interrupted.
+writes, and closed after the finish grace without calls (at least 15 s), its open tests interrupted. The same
+holds for an agent that starts a test after its launch was already settled: the launch counts as settling again
+until the agent is quiet.
 
-Limits: in Kafka mode the results are written by the writer shortly after they are produced, as for
-`POST .../results`, so a short lag remains. Consumers of the `events` topic get `launch.finished` at the finish,
-before the agents' results; use the gate, a webhook or `rpSettling` instead.
+In Kafka mode an agent's launch is settled only once the writer has stored the results it produced (at most
+30 s more, for a result the writer refuses). Consumers of the `events` topic get `launch.finished` at the
+finish, before the agents' results; use the gate, a webhook or `rpSettling` instead.
 
 ## Import the history of an existing ReportPortal
 

@@ -2333,10 +2333,10 @@ async fn the_cli_waits_for_settling_agents() {
     }
 }
 
-/// Kafka mode: once the agents of a native launch are done (`rp_mark_done`), their last results
-/// were produced, and the writer persists them shortly after. Measures that lag (the decision
-/// to keep the native finish immediate holds while it stays well under the 2 s gate poll) and
-/// the first verdict a fast poller (50 ms) sees.
+/// Kafka mode: the agents of a native launch are done (`rp_mark_done`) only once the writer
+/// stored the results they produced, so even a 20 ms poller never sees the gate before that:
+/// its first verdict is the final one. Also measures the time from `rp_mark_done` to the
+/// `failed` gate (the decision holds while it stays well under the 2 s gate poll).
 #[tokio::test]
 async fn kafka_writer_lag_after_the_agents_are_done() {
     let Ok(brokers) = std::env::var("FASTPROOF_TEST_KAFKA_BROKERS") else {
@@ -2418,12 +2418,18 @@ async fn kafka_writer_lag_after_the_agents_are_done() {
         sorted[sorted.len() / 2] < 2.0,
         "the writer lag is not under the gate poll: {lags:?}"
     );
+    assert!(
+        first.iter().all(|v| v == "failed"),
+        "the gate is pending until the writer stored the results: {first:?}"
+    );
+    assert!(stored.iter().all(|v| v == "failed"), "{stored:?}");
 }
 
-/// Follow-up of decision D (pre-existing): a test that arrives into a held ReportPortal launch
-/// after it is done gets `settle_at = infinity` and is never written.
+/// A test that starts in a held ReportPortal launch after that launch is done (an agent still
+/// writing after its launch settled) opens it again as a pending source: the gate waits, and the
+/// test is written once the agent goes quiet (it used to stay `running` for good, with
+/// `settle_at = infinity`, while the gate passed).
 #[tokio::test]
-#[ignore = "known gap, fixed in a follow-up: items into a done, held ReportPortal launch are never written"]
 async fn a_test_after_the_agents_are_done_is_still_written() {
     let Some(db) = TestDb::new().await else {
         return;
@@ -2433,6 +2439,7 @@ async fn a_test_after_the_agents_are_done_is_still_written() {
         .as_str()
         .unwrap()
         .to_string();
+    let id: uuid::Uuid = l.parse().unwrap();
     python_test(&s, ADMIN_TOKEN, &l, "first", "PASSED").await;
     native_finish(&s, ADMIN_TOKEN, &l, "finished").await;
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -2440,21 +2447,28 @@ async fn a_test_after_the_agents_are_done_is_still_written() {
         assert!(std::time::Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    assert_eq!(gate_of(&s, &l).await, "passed");
+
     python_test(&s, ADMIN_TOKEN, &l, "after", "FAILED").await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        let r = s.results("ci", &l, "").await;
-        if r.iter()
-            .any(|x| x["name"] == "after" && x["status"] == "failed")
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the late test is never written: {r:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 1);
+    assert_eq!(gate_of(&s, &l).await, "pending", "the launch is open again");
+    db.run_scheduled("rp.maintain").await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(gate_of(&s, &l).await, "pending", "still active");
+
+    sqlx::query(
+        "update rp_launches set last_call_at = now() - interval '16 seconds' where launch_id = $1",
+    )
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    db.run_scheduled("rp.maintain").await;
+    assert_eq!(wait_gate(&s, &l, 15).await, "failed");
+    let r = s.results("ci", &l, "").await;
+    let after = r.iter().find(|x| x["name"] == "after").unwrap();
+    assert_eq!(after["status"], "failed", "{r:?}");
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 0);
 }
 
 fn recordings_dir() -> Option<std::path::PathBuf> {

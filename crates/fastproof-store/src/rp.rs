@@ -84,6 +84,11 @@ pub struct RpItem {
     pub created_by: String,
 }
 
+/// An open item of a ReportPortal launch (alias `i`): a result, fixture or pending item that is
+/// not emitted yet (as counted by [`Store::rp_open_items`]).
+const OPEN_ITEM: &str = "i.state in ('pending', 'started', 'finished', 'emitting') \
+    and i.role in ('result', 'fixture', 'pending')";
+
 /// Whether the item `a` (a result or failed fixture), finishing with `status`, waits for its
 /// failure text: it failed (or, without a status, a step of it failed) and no ERROR line has
 /// given it an error yet. Agents send ERROR lines in batches, some only after the launch
@@ -1070,14 +1075,76 @@ impl Store {
         Ok(rows.iter().map(item_row).collect::<Result<_, _>>()?)
     }
 
-    /// Notes that a ReportPortal launch is done (its FastProof launch finished).
-    pub async fn rp_mark_done(&self, project_id: Uuid, uuid: &str) -> anyhow::Result<()> {
-        sqlx::query("update rp_launches set done_at = now() where project_id = $1 and uuid = $2")
-            .bind(project_id)
-            .bind(no_nul(uuid))
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Notes that a ReportPortal launch is done (its FastProof launch finished), unless an item
+    /// of it is open again (one started meanwhile). Returns whether it is done.
+    pub async fn rp_mark_done(&self, project_id: Uuid, uuid: &str) -> anyhow::Result<bool> {
+        let r = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "update rp_launches r set done_at = now() where r.project_id = $1 and r.uuid = $2 \
+             and not exists (select 1 from rp_items i where i.launch_id = r.launch_id and i.rp_launch = r.uuid \
+               and {OPEN_ITEM})"
+        )))
+        .bind(project_id)
+        .bind(no_nul(uuid))
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// An item started in a ReportPortal launch that is done (an agent still writing after its
+    /// launch settled): the launch is open again, without a finish request, so it is a pending
+    /// source of its FastProof launch again until the idle rules close it. Returns whether it
+    /// was done.
+    pub async fn rp_reopen_done(&self, project_id: Uuid, uuid: &str) -> anyhow::Result<bool> {
+        let r = sqlx::query(
+            "update rp_launches set done_at = null, finish_requested_at = null, finish_status = null, \
+               finish_force = false, claimed_until = null, last_call_at = now() \
+             where project_id = $1 and uuid = $2 and done_at is not null",
+        )
+        .bind(project_id)
+        .bind(no_nul(uuid))
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Done ReportPortal launches that have open items (an item started while the launch was
+    /// marked done, or on a replica that still took it for open) are opened again, like
+    /// [`Store::rp_reopen_done`]. Returns how many.
+    pub async fn rp_reopen_unfinished(&self) -> anyhow::Result<u64> {
+        let r = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "update rp_launches r set done_at = null, finish_requested_at = null, finish_status = null, \
+               finish_force = false, claimed_until = null, last_call_at = now() \
+             where r.done_at is not null and exists (select 1 from rp_items i where i.launch_id = r.launch_id \
+               and i.rp_launch = r.uuid and {OPEN_ITEM})"
+        )))
+        .execute(&self.pool)
+        .await?;
+        Ok(r.rows_affected())
+    }
+
+    /// Results of a ReportPortal launch emitted within the last `window_ms` (produced to Kafka)
+    /// whose final attempt is not stored yet: the writer has not persisted them. A result the
+    /// writer refused never appears, so the wait for it ends with the window.
+    pub async fn rp_unpersisted(
+        &self,
+        project_id: Uuid,
+        launch_id: Uuid,
+        uuid: &str,
+        window_ms: i64,
+    ) -> anyhow::Result<i64> {
+        Ok(sqlx::query_scalar(
+            "select count(*) from rp_items i join launches l on l.id = i.launch_id \
+             where i.launch_id = $4 and i.project_id = $1 and i.rp_launch = $2 and i.role = 'result' \
+               and i.state = 'emitted' and i.emitted_at > now() - make_interval(secs => $3::double precision / 1000) \
+               and not exists (select 1 from attempts a where a.launch_id = i.launch_id \
+                 and a.launch_created_at = l.created_at and a.client_key = 'r:rp:' || i.uuid and a.status <> 'running')",
+        )
+        .bind(project_id)
+        .bind(no_nul(uuid))
+        .bind(window_ms)
+        .bind(launch_id)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// Open ReportPortal launches without a call for `idle_secs`, or for `finished_idle_secs`

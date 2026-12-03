@@ -20,8 +20,10 @@
   - A shard whose first call comes after the native finish is closed after the finish grace without calls (at
     least 15 s), not after the 1 h idle timeout.
   - Through `/rp`, such a launch reads `IN_PROGRESS` until its agents are done.
-  - Limits: in Kafka mode a short writer lag remains, as for `POST .../results`; consumers of the `events`
-    topic still get `launch.finished` at the finish.
+  - A test that an agent starts after its launch was settled is no longer lost (it stayed `running` for
+    good): the launch counts as settling again and the test is written when the agent goes quiet.
+  - In Kafka mode an agent's launch is settled only once the writer stored its results, so the gate is never
+    evaluated in between. Consumers of the `events` topic still get `launch.finished` at the finish.
 - **Hardening before the stable release.**
   - Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
     identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a

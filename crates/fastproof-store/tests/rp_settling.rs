@@ -331,3 +331,102 @@ async fn the_launch_list_reads_the_counter_by_index() {
     assert!(text.contains("rp_launches_launch"), "{text}");
     assert!(!text.contains("Seq Scan on rp_launches"), "{text}");
 }
+
+fn item(p: &Project, l: &Launch, rp_launch: &str, uuid: &str) -> fastproof_store::rp::RpItem {
+    fastproof_store::rp::RpItem {
+        project_id: p.id,
+        uuid: uuid.into(),
+        launch_id: l.id,
+        rp_launch: rp_launch.into(),
+        role: "result".into(),
+        log_key: uuid.into(),
+        suite_path: serde_json::json!([]),
+        item_type: "STEP".into(),
+        name: uuid.into(),
+        params: serde_json::json!([]),
+        attrs: serde_json::json!([]),
+        attachments: serde_json::json!([]),
+        state: "started".into(),
+        created_by: "tester".into(),
+        ..Default::default()
+    }
+}
+
+async fn done(store: &Store, p: &Project, uuid: &str) -> bool {
+    store.rp_launch(p.id, uuid).await.unwrap().unwrap().done
+}
+
+/// A test that starts in a done ReportPortal launch opens it again (without a finish request);
+/// a launch is not marked done while an item of it is open; the maintenance pass opens again a
+/// done launch that has open items; emitted results not stored yet count within their window.
+#[tokio::test]
+async fn late_items_open_a_done_launch_again() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let store = Store::new(db.pool.clone());
+    let p = project(&store).await;
+    let l = finished_launch(&store, &p).await;
+    store
+        .rp_launch_insert(p.id, "a", l.id, "tester")
+        .await
+        .unwrap();
+    store
+        .rp_native_finish(p.id, l.id, "FINISHED", 0, 0)
+        .await
+        .unwrap();
+    assert!(store.rp_mark_done(p.id, "a").await.unwrap());
+    assert!(done(&store, &p, "a").await);
+    assert_eq!(
+        store.launch(p.id, l.id).await.unwrap().unwrap().rp_settling,
+        0
+    );
+
+    let (_, created) = store
+        .rp_item_insert(&item(&p, &l, "a", "late"))
+        .await
+        .unwrap();
+    assert!(created);
+    assert!(store.rp_reopen_done(p.id, "a").await.unwrap());
+    assert!(
+        !store.rp_reopen_done(p.id, "a").await.unwrap(),
+        "only a done one"
+    );
+    let row = store.rp_launch(p.id, "a").await.unwrap().unwrap();
+    assert!(!row.done && !row.finish_requested, "{row:?}");
+    assert_eq!(
+        store.launch(p.id, l.id).await.unwrap().unwrap().rp_settling,
+        1
+    );
+    assert!(
+        !store.rp_mark_done(p.id, "a").await.unwrap(),
+        "an open item keeps it open"
+    );
+    assert!(!done(&store, &p, "a").await);
+
+    // Marked done behind an open item (a race): the maintenance pass opens it again.
+    sqlx::query("update rp_launches set done_at = now() where uuid = 'a'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(store.rp_reopen_unfinished().await.unwrap(), 1);
+    assert!(!done(&store, &p, "a").await);
+    assert_eq!(store.rp_reopen_unfinished().await.unwrap(), 0);
+
+    // Emitted (produced) and not stored: counted within the window only.
+    sqlx::query("update rp_items set state = 'emitting' where uuid = 'late'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    store
+        .rp_mark_emitted(p.id, &["late".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.rp_unpersisted(p.id, l.id, "a", 30_000).await.unwrap(),
+        1
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(store.rp_unpersisted(p.id, l.id, "a", 10).await.unwrap(), 0);
+    assert!(store.rp_mark_done(p.id, "a").await.unwrap());
+}

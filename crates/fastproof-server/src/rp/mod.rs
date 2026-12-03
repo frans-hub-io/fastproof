@@ -345,6 +345,8 @@ pub struct LaunchInfo {
     pub contributors: Arc<Mutex<HashMap<String, Instant>>>,
     /// Whether this replica marked the launch held (a log-batching client wrote into it).
     pub held: Arc<AtomicBool>,
+    /// The launch was done when this replica read it: an item that starts in it opens it again.
+    pub done: bool,
 }
 
 impl LaunchInfo {
@@ -721,6 +723,7 @@ impl AppState {
             touched: Arc::new(Mutex::new(Instant::now() - Duration::from_secs(3600))),
             contributors: Arc::new(Mutex::new(HashMap::new())),
             held: Arc::new(AtomicBool::new(false)),
+            done: rl.as_ref().is_some_and(|r| r.done),
         };
         if rl.is_some() {
             self.rp.launches.put(key, info.clone());

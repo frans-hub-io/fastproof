@@ -1474,6 +1474,162 @@ async fn failed_results_wait_for_their_late_error_text() {
     );
 }
 
+/// Agents that join a native launch (`pytest -o rp_launch_uuid=...`) never start or finish a
+/// ReportPortal launch: `fastproof launch finish` ends theirs. The Python client sends log lines
+/// in batches, so its results wait for that finish from its first test on; results of another
+/// agent held by a late line do not wait for the idle timeout either.
+#[tokio::test]
+async fn a_native_finish_ends_the_joined_agents_launches() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start_with(&db, FAST).await;
+    s.project("ci").await;
+    let token = s.token("ci", "uploader", &["ci"]).await;
+    let start = |launch: &str, name: &str, ua: &str| {
+        s.req(Method::POST, "/rp/api/v2/ci/item", Some(&token))
+            .header("user-agent", ua)
+            .json(&json!({"name": name, "type": "STEP", "launchUuid": launch, "codeRef": format!("t.py:{name}")}))
+    };
+    let started = |r: reqwest::Response| async move {
+        assert_eq!(r.status(), StatusCode::CREATED);
+        r.json::<Value>().await.unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let status = |r: &[Value], n: &str| {
+        r.iter()
+            .find(|x| x["name"] == n)
+            .map(|x| x["status"].clone())
+            .unwrap_or(Value::Null)
+    };
+
+    let py = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let passes = started(
+        start(&py, "passes", "python-requests/2.34.2")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    finish(
+        &s,
+        "ci",
+        &passes,
+        &token,
+        json!({"status": "PASSED", "launchUuid": py}),
+    )
+    .await;
+    let fails = started(
+        start(&py, "fails", "python-requests/2.34.2")
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await;
+    finish(
+        &s,
+        "ci",
+        &fails,
+        &token,
+        json!({"status": "FAILED", "launchUuid": py}),
+    )
+    .await;
+
+    let java = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let early = started(start(&java, "early", "okhttp/4.12.0").send().await.unwrap()).await;
+    finish(
+        &s,
+        "ci",
+        &early,
+        &token,
+        json!({"status": "PASSED", "launchUuid": java}),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while status(&s.results("ci", &java, "").await, "early") != "passed" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "another agent is not held at first"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (ct, body) = multipart(
+        &json!([{"itemUuid": early, "launchUuid": java, "level": "INFO", "message": "late line"}]),
+        &[],
+    );
+    let (st, _) = post_multipart(&s, "v2/ci/log", &token, &ct, body).await;
+    assert_eq!(st, StatusCode::CREATED);
+    let later = started(start(&java, "later", "okhttp/4.12.0").send().await.unwrap()).await;
+    finish(
+        &s,
+        "ci",
+        &later,
+        &token,
+        json!({"status": "PASSED", "launchUuid": java}),
+    )
+    .await;
+
+    // Far past the settle time and the error wait: both launches hold their results.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let r = s.results("ci", &py, "").await;
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r.iter().all(|x| x["status"] == "running"), "{r:?}");
+    assert_eq!(
+        status(&s.results("ci", &java, "").await, "later"),
+        "running"
+    );
+
+    let (ct, body) = multipart(
+        &json!([{"itemUuid": fails, "launchUuid": py, "level": "ERROR", "message": "AssertionError: boom"}]),
+        &[],
+    );
+    let (st, _) = post_multipart(&s, "v2/ci/log", &token, &ct, body).await;
+    assert_eq!(st, StatusCode::CREATED);
+    for l in [&py, &java] {
+        let (st, _) = s
+            .call(
+                Method::POST,
+                &format!("/api/v1/projects/ci/launches/{l}/finish"),
+                Some(&token),
+                None,
+            )
+            .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let p = s.results("ci", &py, "").await;
+        let j = s.results("ci", &java, "").await;
+        if p.iter().chain(&j).all(|x| x["status"] != "running") {
+            assert_eq!(status(&p, "passes"), "passed");
+            let f = p.iter().find(|x| x["name"] == "fails").unwrap();
+            assert_eq!(f["status"], "failed");
+            assert_eq!(
+                f["message"], "AssertionError: boom",
+                "the late error text lands"
+            );
+            assert_eq!(status(&j, "later"), "passed");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "held results wait for the native finish only: {p:?} {j:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    for l in [&py, &java] {
+        assert_eq!(s.launch_get("ci", l).await["status"], "finished");
+    }
+}
+
 fn recordings_dir() -> Option<std::path::PathBuf> {
     let d = match std::env::var("FASTPROOF_TEST_RP_RECORDINGS") {
         Ok(d) => std::path::PathBuf::from(d),
@@ -1557,7 +1713,10 @@ async fn replay(s: &Server, token: &str, file: &std::path::Path) -> Vec<String> 
                 launches.push(id);
             }
         }
-        let rb = s.req(method.clone(), &format!("{path}{query}"), Some(token));
+        let mut rb = s.req(method.clone(), &format!("{path}{query}"), Some(token));
+        if let Some(ua) = e["headers"]["user-agent"].as_str() {
+            rb = rb.header("user-agent", ua);
+        }
         let resp = if let Some(parts) = e["multipart"].as_array() {
             let boundary = "replay-boundary-0042";
             let mut b = Vec::new();

@@ -132,7 +132,8 @@ A finished test is written as a result once it has been quiet for `FASTPROOF_RP_
 or files for it. Agents on the ReportPortal Python client (pytest, Robot Framework, behave) send log lines in
 batches, often long after the test finished; for their launches (and for any launch where a line arrives after
 its result was written) the results are written when the launch finishes, so that error texts and files land
-in them. Their tests show as running until then.
+in them. Their tests show as running until then. This holds for agents that join a launch too, so finish such a
+launch with `fastproof launch finish` (or `POST .../launches/{id}/finish`).
 
 The error message of a failed test comes from its ERROR log lines, and some agents (the Java ones in particular)
 send their last batch of lines only after the launch finish. So a failed test without an error message waits
@@ -142,7 +143,8 @@ tests do not wait. Log lines that come after a result was written are kept in th
 that come that late change the result.
 
 When the agent finishes the launch, tests that are still open get `FASTPROOF_RP_FINISH_GRACE_SECONDS` (120 s)
-to finish; then they become broken `interrupted` and the launch finishes. A launch without any call for
+to finish; then they become broken `interrupted` and the launch finishes. Finishing the launch through the native
+API or the CLI does the same for the agents that reported into it. A launch without any call for
 `FASTPROOF_RP_LAUNCH_IDLE_TIMEOUT` (1 h), for example after the agent crashed, finishes as interrupted.
 
 ## Import the history of an existing ReportPortal

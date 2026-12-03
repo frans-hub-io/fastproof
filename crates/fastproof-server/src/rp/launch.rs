@@ -140,6 +140,16 @@ pub fn batches_logs(attrs: &[ItemAttribute]) -> bool {
     })
 }
 
+/// Requests of the ReportPortal Python client, which sends log lines in batches like its
+/// agents. Agents that join a launch they did not start send no launch attributes, so for
+/// them this is the only sign.
+pub fn batching_client(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("python-requests/"))
+}
+
 fn started(uuid: &str, number: i64) -> Response {
     json(StatusCode::CREATED, json!({"id": uuid, "number": number}))
 }
@@ -363,6 +373,41 @@ pub async fn finish(
         StatusCode::OK,
         json!({"id": info.uuid, "number": current.number, "link": link(&s, &p, &current)}),
     ))
+}
+
+/// A launch finished through the native API (`fastproof launch finish` after shards that
+/// joined it with the launch id as their ReportPortal launch uuid): its ReportPortal launches
+/// finish as if their agent had asked, so held and settling results are written now and open
+/// tests get the finish grace, instead of waiting for the idle timeout.
+pub async fn native_finished(
+    s: &AppState,
+    project_id: uuid::Uuid,
+    launch_id: uuid::Uuid,
+    status: &str,
+) -> anyhow::Result<()> {
+    let status = if status == "interrupted" {
+        "INTERRUPTED"
+    } else {
+        "FINISHED"
+    };
+    let uuids = s
+        .store
+        .rp_native_finish(
+            project_id,
+            launch_id,
+            status,
+            s.cfg.rp.settle.as_millis() as i64,
+            s.cfg.rp.error_wait.as_millis() as i64,
+        )
+        .await?;
+    if uuids.is_empty() {
+        return Ok(());
+    }
+    for u in uuids {
+        s.rp.launches.remove(&(project_id, u));
+    }
+    s.rp.wake.notify_one();
+    Ok(())
 }
 
 /// `PUT launch/{id}/update`: mode, description and attributes.
@@ -627,5 +672,14 @@ mod tests {
             "pytest-reportportal",
             false
         )]));
+        let ua = |v: &str| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert(axum::http::header::USER_AGENT, v.parse().unwrap());
+            h
+        };
+        assert!(batching_client(&ua("python-requests/2.34.2")));
+        assert!(!batching_client(&ua("okhttp/4.12.0")));
+        assert!(!batching_client(&ua("NodeJS")));
+        assert!(!batching_client(&axum::http::HeaderMap::new()));
     }
 }

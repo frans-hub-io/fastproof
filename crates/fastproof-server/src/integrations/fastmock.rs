@@ -300,8 +300,10 @@ pub async fn interactions(
             if n < PAGE {
                 break;
             }
-            if page + 1 == MAX_PAGES {
+            // Pages past the kept items would only be read to be dropped.
+            if by_trace.len() >= MAX_ITEMS || page + 1 == MAX_PAGES {
                 truncated = true;
+                break;
             }
         }
         if !precise {

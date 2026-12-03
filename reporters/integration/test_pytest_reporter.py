@@ -32,8 +32,9 @@ def check_launch(server, key, threads):
     launch = single_launch(server, key)
     assert launch["status"] == "finished"
     c = launch["counts"]
-    assert (c["total"], c["passed"], c["failed"], c["broken"], c["skipped"], c["flaky"]) == (9, 5, 1, 1, 2, 1)
     res = by_name(server, key, launch["id"])
+    seen = {n: (r["status"], [a["status"] for a in server.detail(key, r["id"])["attempts"]]) for n, r in res.items()}
+    assert (c["total"], c["passed"], c["failed"], c["broken"], c["skipped"], c["flaky"]) == (9, 5, 1, 1, 2, 1), seen
     assert sum(r["attemptCount"] for r in res.values()) == 10
     flaky = server.detail(key, res["test_flaky_passes_on_rerun"]["id"])
     assert [a["status"] for a in flaky["attempts"]] == ["failed", "passed"]

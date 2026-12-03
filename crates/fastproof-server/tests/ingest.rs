@@ -738,3 +738,63 @@ async fn cli_watch_uploads_while_tests_run() {
         );
     }
 }
+
+/// A test that fails and passes on its rerun, as the native reporters send it: a running line
+/// when each attempt starts and the final line when it ends, one request each. The final line
+/// of the first attempt can come after the second attempt started (its attachments upload in
+/// the background), or even after the second attempt ended. In every order the result is the
+/// rerun's `passed`, flaky in run, and the launch counts say so.
+#[tokio::test]
+async fn a_rerun_that_passes_wins_in_every_order_of_its_lines() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    s.project("rr").await;
+    let line = |attempt: i64, status: &str| {
+        let start = 1_795_249_075_000i64 + attempt * 1000;
+        let mut v = json!({"id": format!("py-run-flaky-{attempt}"), "name": "test_flaky",
+            "fullName": "test_sample.py::test_flaky", "status": status, "start": start, "retry": attempt,
+            "labels": [{"name": "framework", "value": "pytest"}]});
+        if status != "running" {
+            v["stop"] = json!(start + 200);
+            v["durationMs"] = json!(200);
+        }
+        if status == "failed" {
+            v["error"] = json!({"message": "attempt 0 fails"});
+        }
+        v
+    };
+    let (r0, f0, r1, f1) = (
+        line(0, "running"),
+        line(0, "failed"),
+        line(1, "running"),
+        line(1, "passed"),
+    );
+    let orders: Vec<Vec<&Value>> = vec![
+        vec![&r0, &f0, &r1, &f1],
+        vec![&r0, &r1, &f0, &f1],
+        vec![&r0, &r1, &f1, &f0],
+    ];
+    for (i, order) in orders.iter().enumerate() {
+        let launch = s.launch("rr", Some(&format!("order-{i}"))).await;
+        let lid = launch["id"].as_str().unwrap().to_string();
+        let base = format!("/api/v1/projects/rr/launches/{lid}");
+        for l in order {
+            let (st, out) = s
+                .post(&format!("{base}/results"), ADMIN_TOKEN, json!([l]))
+                .await;
+            assert_eq!(st, StatusCode::ACCEPTED, "order {i}: {out}");
+        }
+        let res = s.results("rr", &lid, "").await;
+        assert_eq!(res.len(), 1, "order {i}: {res:?}");
+        assert_eq!(res[0]["status"], "passed", "order {i}: {:?}", res[0]);
+        assert_eq!(res[0]["attemptCount"], 2, "order {i}: {:?}", res[0]);
+        let c = &s.launch_get("rr", &lid).await["counts"];
+        assert_eq!(
+            (&c["total"], &c["passed"], &c["failed"], &c["flaky"]),
+            (&json!(1), &json!(1), &json!(0), &json!(1)),
+            "order {i}: {c}"
+        );
+    }
+}

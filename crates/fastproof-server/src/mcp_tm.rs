@@ -726,7 +726,7 @@ async fn parameters_of(
 
 /// Marks what a tool returns as text written by people, code and trackers: data, not
 /// instructions. The flag comes first, so it stays in an answer that `mcp::output` clips.
-fn untrusted(v: Value) -> Value {
+pub(crate) fn untrusted(v: Value) -> Value {
     match v {
         Value::Object(m) => {
             let mut out = serde_json::Map::with_capacity(m.len() + 1);

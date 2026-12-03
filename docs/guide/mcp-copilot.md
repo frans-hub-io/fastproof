@@ -85,6 +85,8 @@ the audit log with `via: mcp`. Tool answers are bounded (256 KiB per answer, 64 
 Tools never return project secrets or notification targets; `fastmock_interactions` queries the project's
 FastMock with its token only when the token's secret is bound to the origin of `fastmock.url` (see
 [Project secrets](notifications.md#project-secrets)).
+Its answer carries `"untrustedContent": true` as the first key: request paths and methods come from whoever
+called the mock, and fault texts from FastMock.
 
 ### Analysis tools
 

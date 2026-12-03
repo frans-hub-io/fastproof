@@ -334,6 +334,7 @@ pub async fn run(a: WatchArgs) -> anyhow::Result<i32> {
             .finish_launch(&a.launch.conn.project, launch.id, "finished")
             .await?;
         print_launch(&l);
+        super::note_rp_settling(&l);
     }
     Ok(0)
 }

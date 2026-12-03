@@ -43,7 +43,8 @@ pub struct LaunchFilter {
     pub limit: i64,
 }
 
-pub(crate) const LAUNCH_SELECT: &str = "select l.id, l.project_id, l.number, l.name, l.status, l.debug, \
+#[doc(hidden)]
+pub const LAUNCH_SELECT: &str = "select l.id, l.project_id, l.number, l.name, l.status, l.debug, \
     l.external_id, l.created_at, l.started_at, l.finished_at, l.first_result_at, l.last_result_at, \
     l.ci, l.vcs, l.environment, l.attributes, l.count_total, l.count_passed, l.count_failed, \
     l.count_broken, l.count_skipped, l.count_unknown, l.count_flaky, l.count_muted, l.important, \
@@ -51,7 +52,8 @@ pub(crate) const LAUNCH_SELECT: &str = "select l.id, l.project_id, l.number, l.n
     coalesce(u.failed, 0) as uploads_failed, l.test_plan_id, l.manual_state, l.merged_into, \
     m.total as manual_total, m.untested as manual_untested, m.in_progress as manual_in_progress, \
     m.passed as manual_passed, m.failed as manual_failed, m.blocked as manual_blocked, \
-    m.skipped as manual_skipped, m.started_at as manual_started_at, m.finished_at as manual_finished_at \
+    m.skipped as manual_skipped, m.started_at as manual_started_at, m.finished_at as manual_finished_at, \
+    coalesce(rp.settling, 0) as rp_settling, rp.activity as rp_activity_at \
     from launches l left join lateral (select count(*) filter (where status = 'queued') as queued, \
     count(*) filter (where status = 'processing') as processing, \
     count(*) filter (where status = 'failed') as failed from uploads where launch_id = l.id) u on true \
@@ -60,7 +62,9 @@ pub(crate) const LAUNCH_SELECT: &str = "select l.id, l.project_id, l.number, l.n
     count(*) filter (where status = 'passed') as passed, count(*) filter (where status = 'failed') as failed, \
     count(*) filter (where status = 'blocked') as blocked, count(*) filter (where status = 'skipped') as skipped, \
     min(started_at) as started_at, max(finished_at) as finished_at \
-    from run_items where launch_id = l.id and l.manual_state is not null) m on true ";
+    from run_items where launch_id = l.id and l.manual_state is not null) m on true \
+    left join lateral (select count(*) as settling, max(coalesce(finish_requested_at, last_call_at)) as activity \
+    from rp_launches where launch_id = l.id and done_at is null) rp on true ";
 
 fn json_opt<T: serde::de::DeserializeOwned>(
     r: &PgRow,
@@ -120,6 +124,8 @@ pub(crate) fn launch_row(r: &PgRow) -> Result<Launch, sqlx::Error> {
         test_plan_id: r.try_get("test_plan_id")?,
         manual: manual_row(r)?,
         merged_into: r.try_get("merged_into")?,
+        rp_settling: r.try_get("rp_settling")?,
+        rp_activity_at: r.try_get("rp_activity_at")?,
     })
 }
 

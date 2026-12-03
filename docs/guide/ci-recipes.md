@@ -62,6 +62,11 @@ fastproof gate --wait 10m
 `2` on errors or when it is still pending after `--wait`. It finds the launch by `FASTPROOF_LAUNCH` (or the CI
 id) like the other commands, or by `--id`. Add it to the final job of the recipes below.
 
+!!! note "Keep `--wait`"
+    When [ReportPortal agents](migrating-from-reportportal.md#timing) report into the launch, their last results
+    are written after `fastproof launch finish` (at most the finish grace plus the error wait). The gate stays
+    pending until then, so `fastproof gate` without `--wait` may exit `2` right after the finish.
+
 !!! note "Getting the CLI"
     The CLI is a static Linux binary in the image `docker.io/franshub/fastproof`. Add it to your test image
     with `COPY --from=docker.io/franshub/fastproof:0.2.0-dev2 /usr/local/bin/fastproof /usr/local/bin/fastproof`,

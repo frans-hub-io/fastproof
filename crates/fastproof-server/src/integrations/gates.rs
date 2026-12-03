@@ -2,6 +2,7 @@
 //! demand by `GET .../launches/{id}/gate`.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use fastproof_store::analysis::types::{GateSimulation, GateSimulationItem};
@@ -192,9 +193,33 @@ pub fn evaluate(
     (status, results)
 }
 
-/// A launch is pending while it runs or has uploads that are not processed.
-pub fn is_pending(l: &Launch) -> bool {
-    l.status == "running" || l.uploads.queued + l.uploads.processing > 0
+/// A launch is pending while it runs, has uploads that are not processed, or (finished) has
+/// results of ReportPortal agents that reported into it still being written ([`rp_settling`]).
+/// These are the sources every consumer of a finished launch waits for: the gate API and
+/// `fastproof gate --wait`, the dispatcher (stored verdict, notifications, VCS), and, through
+/// the same conditions in the store, the analysis claim and merges (`launch_busy`).
+pub fn is_pending(l: &Launch, rp_bound: Duration) -> bool {
+    l.status == "running" || l.uploads.queued + l.uploads.processing > 0 || rp_settling(l, rp_bound)
+}
+
+/// Whether a finished launch still waits for results of ReportPortal agents: a joined
+/// ReportPortal launch is not done and its last finish request or call is less than `bound`
+/// ([`crate::rp::RpConfig::settle_bound`]) ago.
+pub fn rp_settling(l: &Launch, bound: Duration) -> bool {
+    l.status != "running"
+        && l.rp_settling > 0
+        && l.rp_activity_at.is_some_and(|at| {
+            chrono::Duration::from_std(bound)
+                .ok()
+                .and_then(|b| at.checked_add_signed(b))
+                .is_none_or(|end| end > Utc::now())
+        })
+}
+
+/// Whether a finished launch has joined ReportPortal launches that did not close within the
+/// bound: its gate is evaluated without waiting for them any longer.
+pub fn rp_overdue(l: &Launch, bound: Duration) -> bool {
+    l.status != "running" && l.rp_settling > 0 && !rp_settling(l, bound)
 }
 
 pub fn branch_of(l: &Launch) -> Option<&str> {
@@ -269,7 +294,21 @@ pub async fn evaluate_launch(
 ) -> anyhow::Result<Evaluation> {
     let apply = applicable(gates, branch_of(launch));
     let counts = s.store.gate_counts(launch).await?;
-    evaluate_with(s, project, launch, counts, &apply, is_pending(launch)).await
+    let bound = s.cfg.rp.settle_bound();
+    if rp_overdue(launch, bound) {
+        tracing::warn!(project = %project.key, launch = %launch.id, launches = launch.rp_settling,
+            "ReportPortal launches of a finished launch are not done past the settle bound; the gate is evaluated without them");
+        metrics::counter!("fastproof_rp_settle_overdue_total").increment(1);
+    }
+    evaluate_with(
+        s,
+        project,
+        launch,
+        counts,
+        &apply,
+        is_pending(launch, bound),
+    )
+    .await
 }
 
 /// Evaluates the given gates (already filtered for the launch) over known result counts.
@@ -405,7 +444,7 @@ pub async fn simulate_within(
             sim.skipped += 1;
             continue;
         };
-        if !matches_any(&gate.branches, branch_of(l)) || is_pending(l) {
+        if !matches_any(&gate.branches, branch_of(l)) || is_pending(l, s.cfg.rp.settle_bound()) {
             sim.skipped += 1;
             continue;
         }

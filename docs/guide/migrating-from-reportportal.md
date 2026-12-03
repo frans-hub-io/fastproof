@@ -143,9 +143,22 @@ tests do not wait. Log lines that come after a result was written are kept in th
 that come that late change the result.
 
 When the agent finishes the launch, tests that are still open get `FASTPROOF_RP_FINISH_GRACE_SECONDS` (120 s)
-to finish; then they become broken `interrupted` and the launch finishes. Finishing the launch through the native
-API or the CLI does the same for the agents that reported into it. A launch without any call for
+to finish; then they become broken `interrupted` and the launch finishes. A launch without any call for
 `FASTPROOF_RP_LAUNCH_IDLE_TIMEOUT` (1 h), for example after the agent crashed, finishes as interrupted.
+
+Finishing the launch through the native API or the CLI (`fastproof launch finish`) finishes it at once, and the
+agents that reported into it settle after that: held results are written, failed ones still get the error wait,
+and open tests get the finish grace. Meanwhile the launch shows `rpSettling` above 0 ("results from
+ReportPortal agents still arriving" in the UI, `IN_PROGRESS` through `/rp`), and its
+[quality gate](quality-gates.md#when-gates-are-evaluated), notifications, merge request comments and analysis
+wait until the results are written, at most the finish grace plus the error wait. `fastproof launch finish`
+waits for them within its `--timeout` and prints the final counts. A finish with `--status interrupted` writes
+them at once, without the grace. A shard whose first call comes after the native finish is waited for while it
+writes, and closed after the finish grace without calls (at least 15 s), its open tests interrupted.
+
+Limits: in Kafka mode the results are written by the writer shortly after they are produced, as for
+`POST .../results`, so a short lag remains. Consumers of the `events` topic get `launch.finished` at the finish,
+before the agents' results; use the gate, a webhook or `rpSettling` instead.
 
 ## Import the history of an existing ReportPortal
 

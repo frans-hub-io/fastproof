@@ -11,6 +11,10 @@ use uuid::Uuid;
 
 use crate::{Store, no_nul};
 
+/// How long a finished launch waits at most for the results of its ReportPortal agents with the
+/// default settings: finish grace (120 s) + error wait (30 s) + settle time (2 s) + 60 s.
+pub const DEFAULT_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(212);
+
 /// A ReportPortal launch: the ReportPortal uuid of a FastProof launch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RpLaunch {
@@ -90,6 +94,17 @@ fn awaits_error(a: &str, status: &str) -> String {
          or (upper(coalesce({status}, '')) not in ('PASSED', 'INFO', 'WARN', 'SKIPPED', 'STOPPED', 'INTERRUPTED', 'CANCELLED') \
            and exists (select 1 from rp_items s where s.project_id = {a}.project_id and s.owner_uuid = {a}.uuid \
              and s.role = 'step' and upper(coalesce(s.status, '')) = 'FAILED'))))"
+    )
+}
+
+/// Whether the launch `launch` (an SQL expression of its id) has a ReportPortal launch whose
+/// results are still being written: not done, and its last finish request or call is less
+/// than `bound` (an SQL expression in seconds) ago. Past that bound the wait ends even when a
+/// row never closes. Uses `rp_launches_launch`.
+pub(crate) fn rp_settling_sql(launch: &str, bound: &str) -> String {
+    format!(
+        "exists (select 1 from rp_launches rps where rps.launch_id = {launch} and rps.done_at is null \
+         and coalesce(rps.finish_requested_at, rps.last_call_at) + make_interval(secs => {bound}) > now())"
     )
 }
 
@@ -295,7 +310,9 @@ impl Store {
     /// The FastProof launch finished through the native API: the finish of its ReportPortal
     /// launches that are not done (agents that joined it, or one whose finish never came) is
     /// requested too, and their finished results settle within `settle_ms` (`error_wait_ms`
-    /// for failed ones without an error), held ones included. Returns their uuids.
+    /// for failed ones without an error), held ones included. An `INTERRUPTED` finish forces
+    /// them: open tests are interrupted and results written at once, without the grace.
+    /// Returns their uuids.
     pub async fn rp_native_finish(
         &self,
         project_id: Uuid,
@@ -306,7 +323,8 @@ impl Store {
     ) -> anyhow::Result<Vec<String>> {
         let uuids: Vec<String> = sqlx::query_scalar(
             "update rp_launches set finish_requested_at = coalesce(finish_requested_at, now()), \
-               finish_status = coalesce(finish_status, $3), last_call_at = now() \
+               finish_status = coalesce(finish_status, $3), finish_force = finish_force or $3 = 'INTERRUPTED', \
+               last_call_at = now() \
              where project_id = $1 and launch_id = $2 and done_at is null returning uuid",
         )
         .bind(project_id)
@@ -1062,15 +1080,24 @@ impl Store {
         Ok(())
     }
 
-    /// Open ReportPortal launches without a call for `idle_secs`: their finish is requested as
-    /// interrupted, without the grace period. Returns how many.
-    pub async fn rp_expire_idle(&self, idle_secs: i64) -> anyhow::Result<u64> {
+    /// Open ReportPortal launches without a call for `idle_secs`, or for `finished_idle_secs`
+    /// when their FastProof launch is finished already (a shard that joined after the native
+    /// finish and went quiet): their finish is requested as interrupted, without the grace
+    /// period. Returns how many.
+    pub async fn rp_expire_idle(
+        &self,
+        idle_secs: i64,
+        finished_idle_secs: i64,
+    ) -> anyhow::Result<u64> {
         let r = sqlx::query(
-            "update rp_launches set finish_requested_at = now(), finish_status = 'INTERRUPTED', finish_force = true \
-             where finish_requested_at is null and done_at is null \
-               and last_call_at < now() - make_interval(secs => $1::double precision)",
+            "update rp_launches r set finish_requested_at = now(), finish_status = 'INTERRUPTED', finish_force = true \
+             where r.finish_requested_at is null and r.done_at is null \
+               and r.last_call_at < now() - make_interval(secs => least($1, $2)::double precision) \
+               and (r.last_call_at < now() - make_interval(secs => $1::double precision) \
+                 or exists (select 1 from launches l where l.id = r.launch_id and l.finished_at is not null))",
         )
         .bind(idle_secs)
+        .bind(finished_idle_secs)
         .execute(&self.pool)
         .await?;
         Ok(r.rows_affected())

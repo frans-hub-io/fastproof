@@ -471,8 +471,10 @@ pub async fn watcher(s: AppState, stop: CancellationToken) {
     }
 }
 
-/// Cluster-wide jobs: idle launches finish as interrupted, the working set of launches done a
-/// day ago goes, and the item gauges are set.
+/// Cluster-wide jobs: idle launches finish as interrupted (a launch that joined a finished
+/// FastProof launch after its finish is idle after the finish grace without calls, at least
+/// 15 s), the working
+/// set of launches done a day ago goes, and the item gauges are set.
 pub fn register_jobs(sch: &mut Scheduler) -> anyhow::Result<()> {
     sch.register("rp.maintain", "1m", |s: AppState| async move {
         if !s.cfg.rp.enabled {
@@ -480,7 +482,10 @@ pub fn register_jobs(sch: &mut Scheduler) -> anyhow::Result<()> {
         }
         let idle = s
             .store
-            .rp_expire_idle(s.cfg.rp.idle_timeout.as_secs() as i64)
+            .rp_expire_idle(
+                s.cfg.rp.idle_timeout.as_secs() as i64,
+                s.cfg.rp.finished_idle().as_secs() as i64,
+            )
             .await?;
         if idle > 0 {
             tracing::warn!(

@@ -295,11 +295,12 @@ pub struct FinishArgs {
     /// `finished` or `interrupted`.
     #[arg(long, default_value = "finished")]
     pub status: String,
-    /// How long to wait for queued and processing uploads of the launch before finishing, in
-    /// seconds (the summary then counts them).
+    /// How long to wait, in seconds, for queued and processing uploads of the launch before
+    /// finishing, and then for the results of ReportPortal agents that reported into it (one
+    /// budget for both; the summary then counts them).
     #[arg(long, default_value_t = 600)]
     pub timeout: u64,
-    /// Finish at once, without waiting for queued uploads.
+    /// Finish at once, without waiting for queued uploads or ReportPortal agents.
     #[arg(long)]
     pub no_wait: bool,
 }
@@ -434,14 +435,23 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
                 }
             };
             let project = &f.launch.conn.project;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(f.timeout);
             let mut pending = 0;
             if !f.no_wait {
                 pending = client
-                    .wait_launch_uploads(project, id, Duration::from_secs(f.timeout))
+                    .wait_launch_uploads(
+                        project,
+                        id,
+                        deadline.saturating_duration_since(tokio::time::Instant::now()),
+                    )
                     .await?;
             }
-            let l = client.finish_launch(project, id, &f.status).await?;
+            let mut l = client.finish_launch(project, id, &f.status).await?;
+            if !f.no_wait {
+                l = wait_rp_settled(&client, project, l, deadline).await?;
+            }
             print_launch(&l);
+            note_rp_settling(&l);
             if pending > 0 {
                 eprintln!(
                     "{pending} uploads were still queued or processing after {}s; the counts change when they are done",
@@ -518,6 +528,37 @@ pub fn pending_uploads(uploads: &[fastproof_store::Upload]) -> usize {
         .iter()
         .filter(|u| u.status == "queued" || u.status == "processing")
         .count()
+}
+
+/// Waits until no ReportPortal agent that reported into the finished launch `l` is still
+/// writing results (`rpSettling` 0) or `deadline` passes; returns the launch as it is then.
+pub async fn wait_rp_settled(
+    client: &Client,
+    project: &str,
+    mut l: Launch,
+    deadline: tokio::time::Instant,
+) -> anyhow::Result<Launch> {
+    let mut delay = Duration::from_millis(300);
+    while l.rp_settling > 0 && l.status != "running" {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        tokio::time::sleep(delay.min(deadline - now)).await;
+        delay = (delay * 2).min(Duration::from_secs(3));
+        l = client.launch(project, l.id).await?;
+    }
+    Ok(l)
+}
+
+/// Says that results of ReportPortal agents of the launch are still being written.
+pub fn note_rp_settling(l: &Launch) {
+    if l.rp_settling > 0 && l.status != "running" {
+        eprintln!(
+            "{} ReportPortal launches still settling; the counts change when they are done",
+            l.rp_settling
+        );
+    }
 }
 
 pub fn print_launch(l: &Launch) {
@@ -639,9 +680,10 @@ async fn upload(u: UploadArgs) -> anyhow::Result<i32> {
     )
     .await?;
     let l = if finish {
-        client
+        let l = client
             .finish_launch(&project, launch.id, "finished")
-            .await?
+            .await?;
+        wait_rp_settled(&client, &project, l, started + budget).await?
     } else if settled == settle::Settled::Complete {
         seen
     } else {
@@ -660,6 +702,7 @@ async fn upload(u: UploadArgs) -> anyhow::Result<i32> {
         ),
     }
     print_launch(&l);
+    note_rp_settling(&l);
     if !finish {
         eprintln!(
             "launch #{} stays open; finish it with `fastproof launch finish` (or pass --finish)",

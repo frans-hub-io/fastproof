@@ -172,7 +172,8 @@ impl Store {
     }
 
     /// Claims the oldest due launch (or one whose worker died) for `lease`. A launch with
-    /// uploads still queued or processing is passed over and becomes due again in 15 s.
+    /// uploads still queued or processing, or with results of ReportPortal agents still being
+    /// written (within [`Store::rp_settle_bound`]), is passed over and becomes due again in 15 s.
     pub async fn claim_analysis_launch(
         &self,
         owner: &str,
@@ -192,13 +193,15 @@ impl Store {
         .await?;
         for _ in 0..CLAIM_TRIES {
             let mut tx = self.pool.begin().await?;
-            let pick: Option<(Uuid, bool)> = sqlx::query_as(
+            let pick: Option<(Uuid, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
                 "select a.launch_id, exists(select 1 from uploads u where u.launch_id = a.launch_id \
-                   and u.status in ('queued', 'processing')) \
+                   and u.status in ('queued', 'processing')) or {} \
                  from analysis_launches a \
                  where (a.state = 'queued' and a.due_at <= now()) or (a.state = 'running' and a.lease_until < now()) \
                  order by a.due_at, a.launch_id limit 1 for update of a skip locked",
-            )
+                crate::rp::rp_settling_sql("a.launch_id", "$1::double precision")
+            )))
+            .bind(self.rp_settle_bound().as_secs_f64())
             .fetch_optional(&mut *tx)
             .await?;
             let Some((launch, busy)) = pick else {

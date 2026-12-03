@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **ReportPortal agents joined to a launch no longer give a false gate result after `fastproof launch finish`.**
+  The results of agents that reported into a native launch (held ones, failed ones still waiting for their error
+  text, open tests) are written after the native finish. The finish itself is unchanged (immediate, `finished`,
+  `launch.finished` emitted at once), but the launch now counts such agents in the new `Launch.rpSettling` field,
+  and its quality gate stays `pending`, the stored verdict, notifications, merge request comments and commit
+  statuses wait, analysis waits and merges answer `409 launch_busy`, until their results are written (at most
+  the finish grace plus the error wait after their last call; a stuck one stops counting then, with a warning and
+  `fastproof_rp_settle_overdue_total`). Before, `gate --wait` could pass a launch whose failed test was written
+  a few seconds later.
+  - `fastproof gate` **without** `--wait` may now exit `2` (pending) right after the finish of such a launch.
+    Keep `--wait`, as the CI recipes do.
+  - `fastproof launch finish` waits for the agents within its `--timeout` and prints the final counts (or says
+    how many are still settling); `upload --finish` does the same, `watch --finish` prints the note.
+  - A native finish with `--status interrupted` writes the agents' results at once instead of after the finish
+    grace.
+  - A shard whose first call comes after the native finish is closed after the finish grace without calls (at
+    least 15 s), not after the 1 h idle timeout.
+  - Through `/rp`, such a launch reads `IN_PROGRESS` until its agents are done.
+  - Limits: in Kafka mode a short writer lag remains, as for `POST .../results`; consumers of the `events`
+    topic still get `launch.finished` at the finish.
 - **Hardening before the stable release.**
   - Uploads, streamed results, the ReportPortal endpoint and history imports can no longer name the manual
     identity of a case (`testCaseId = "fastproof:manual:<case id>"`, or its hash in a history file): such a

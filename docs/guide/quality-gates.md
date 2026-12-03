@@ -86,7 +86,9 @@ in every place a gate is used (the Gates page, `fastproof gate`, notifications a
 
 ## When gates are evaluated
 
-- The gate result of a launch is `pending` while the launch runs or has uploads that are not processed yet.
+- The gate result of a launch is `pending` while the launch runs, has uploads that are not processed yet, or
+  has results of [ReportPortal agents](migrating-from-reportportal.md#timing) that reported into it still being
+  written after its finish (at most the ReportPortal finish grace plus the error wait).
 - When a launch is finished and its uploads are processed (or after 30 minutes of waiting for them), the
   server evaluates every enabled gate whose `branches` match the launch branch. The result is `failed` when
   any rule does not hold, otherwise `passed`. A branch without gates passes with no rule results.
@@ -177,7 +179,9 @@ one that takes longer than 20 seconds stops with 503 `timeout` (simulate fewer l
 ## In CI
 
 `fastproof gate` checks the gate of the current launch and sets the exit code: `0` passed, `1` failed, `2`
-pending or an error. Run it after `fastproof launch finish` and let it wait for processing:
+pending or an error. Run it after `fastproof launch finish` and always pass `--wait`: right after the finish the
+gate can still be pending (uploads in processing, results of ReportPortal agents still being written), and
+without `--wait` that exits `2`.
 
 ```sh
 fastproof launch finish

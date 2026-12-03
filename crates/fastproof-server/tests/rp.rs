@@ -1015,7 +1015,7 @@ async fn joins_reruns_late_logs_and_idle_launches() {
         .unwrap()
         .state
         .store
-        .rp_expire_idle(3600)
+        .rp_expire_idle(3600, 3600)
         .await
         .unwrap();
     assert_eq!(n, 1);
@@ -1082,7 +1082,7 @@ async fn security_review_regressions() {
         .unwrap()
         .state
         .store
-        .rp_expire_idle(0)
+        .rp_expire_idle(0, 0)
         .await
         .unwrap();
     assert_eq!(idle, 0);
@@ -1628,6 +1628,847 @@ async fn a_native_finish_ends_the_joined_agents_launches() {
     for l in [&py, &java] {
         assert_eq!(s.launch_get("ci", l).await["status"], "finished");
     }
+}
+
+/// A server whose dispatcher evaluates gates at once, with the ReportPortal settings `rp`.
+async fn gated_server(db: &TestDb, rp: &[(&str, &str)]) -> Server {
+    let mut vars: Vec<(&str, &str)> = vec![("FASTPROOF_EGRESS_ALLOW", "127.0.0.1")];
+    vars.extend_from_slice(rp);
+    let s = Server::start_cfg(db, &vars, |c| {
+        c.integrations.poll = Duration::from_millis(100);
+        c.integrations.settle = Duration::ZERO;
+    })
+    .await;
+    s.project("ci").await;
+    let id: uuid::Uuid = sqlx::query_scalar("select id from projects where key = 'ci'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    fastproof_store::Store::new(db.pool.clone())
+        .merge_project_settings(
+            id,
+            json!({"gates": [{"name": "g", "rules": [{"metric": "failed", "op": "lte", "value": 0},
+                                                     {"metric": "broken", "op": "lte", "value": 0}]}],
+                   "notifications": [{"id": "hook", "kind": "webhook", "on": ["launchFinished", "gateFailed"],
+                                      "target": "http://127.0.0.1:9/hook"}]}),
+        )
+        .await
+        .unwrap();
+    s
+}
+
+async fn gate_of(s: &Server, launch: &str) -> String {
+    let (st, b) = s
+        .get(
+            &format!("/api/v1/projects/ci/launches/{launch}/gate"),
+            ADMIN_TOKEN,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    b["status"].as_str().unwrap().to_string()
+}
+
+/// The verdict the dispatcher stored for a launch, once it evaluated it.
+async fn stored_gate(db: &TestDb, launch: &str) -> Option<String> {
+    let id: uuid::Uuid = launch.parse().unwrap();
+    sqlx::query_scalar::<_, Option<String>>(
+        "select status from launch_gates where launch_id = $1 and state = 'done'",
+    )
+    .bind(id)
+    .fetch_optional(&db.pool)
+    .await
+    .unwrap()
+    .flatten()
+}
+
+/// Starts a test in a joined native launch as the Python agent (its results are held for the
+/// launch finish from the first test on) and finishes it with `status`, without an error line.
+async fn python_test(s: &Server, token: &str, launch: &str, name: &str, status: &str) -> String {
+    let r = s
+        .req(Method::POST, "/rp/api/v2/ci/item", Some(token))
+        .header("user-agent", "python-requests/2.34.2")
+        .json(&json!({"name": name, "type": "STEP", "launchUuid": launch, "codeRef": format!("t.py:{name}")}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let id = r.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    finish(
+        s,
+        "ci",
+        &id,
+        token,
+        json!({"status": status, "launchUuid": launch}),
+    )
+    .await;
+    id
+}
+
+async fn native_finish(s: &Server, token: &str, launch: &str, status: &str) -> Value {
+    let (st, b) = s
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/ci/launches/{launch}/finish"),
+            Some(token),
+            Some(json!({"status": status})),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    b
+}
+
+async fn wait_gate(s: &Server, launch: &str, secs: u64) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        let g = gate_of(s, launch).await;
+        if g != "pending" {
+            return g;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the gate stays pending"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn wait_stored_gate(db: &TestDb, launch: &str) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(g) = stored_gate(db, launch).await {
+            return g;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the dispatcher did not evaluate the launch"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn deliveries_of(s: &Server, launch: &str) -> Vec<Value> {
+    let (st, b) = s
+        .get("/api/v1/projects/ci/notifications/deliveries", ADMIN_TOKEN)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    b["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["launchId"] == launch)
+        .cloned()
+        .collect()
+}
+
+/// Runs the CLI (`bin`, or the one of this build) against the server; returns the exit code
+/// and stdout + stderr.
+async fn cli(s: &Server, bin: Option<&str>, args: &[&str]) -> (i32, String) {
+    let out = tokio::process::Command::new(bin.unwrap_or(env!("CARGO_BIN_EXE_fastproof")))
+        .args(args)
+        .args(["--url", &s.base, "--project", "ci"])
+        .env("FASTPROOF_TOKEN", ADMIN_TOKEN)
+        .env_remove("FASTPROOF_LAUNCH")
+        .env_remove("GITLAB_CI")
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("JENKINS_URL")
+        .output()
+        .await
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    eprintln!("fastproof {args:?}: {text}");
+    (out.status.code().unwrap_or(-1), text)
+}
+
+/// Decision D, condition 1: a FAILED result held for its late error text is written after the
+/// native finish. Until then the gate is pending (on 0.2.0-dev2 it was a false `passed`), the
+/// ReportPortal API shows the launch in progress, then the gate is `failed`; the dispatcher
+/// stores `failed` and queues one delivery, with `gateFailed`.
+#[tokio::test]
+async fn a_held_failure_keeps_the_gate_pending_until_it_lands() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = gated_server(
+        &db,
+        &[
+            ("FASTPROOF_RP_SETTLE_MS", "200"),
+            ("FASTPROOF_RP_ERROR_WAIT_MS", "4000"),
+            ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "60"),
+        ],
+    )
+    .await;
+    let token = s.token("ci", "uploader", &["ci"]).await;
+    let py = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    python_test(&s, &token, &py, "passes", "PASSED").await;
+    python_test(&s, &token, &py, "fails", "FAILED").await;
+    let finished = native_finish(&s, &token, &py, "finished").await;
+    let at = std::time::Instant::now();
+    assert_eq!(finished["status"], "finished");
+    assert_eq!(finished["rpSettling"], 1, "{finished}");
+    assert_eq!(gate_of(&s, &py).await, "pending");
+    let (st, b) = rp(
+        &s,
+        Method::GET,
+        &format!("v2/ci/launch/uuid/{py}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["status"], "IN_PROGRESS", "{b}");
+    assert!(b.get("endTime").is_none(), "{b}");
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(gate_of(&s, &py).await, "pending");
+    assert_eq!(stored_gate(&db, &py).await, None, "the dispatcher waits");
+
+    assert_eq!(wait_gate(&s, &py, 20).await, "failed");
+    assert!(
+        at.elapsed() >= Duration::from_secs(3),
+        "pending until the error wait ended"
+    );
+    let r = s.results("ci", &py, "").await;
+    assert!(r.iter().all(|x| x["status"] != "running"), "{r:?}");
+    let l = s.launch_get("ci", &py).await;
+    assert_eq!(l["rpSettling"], 0, "{l}");
+    assert_eq!(l["counts"]["failed"], 1, "{l}");
+    assert_eq!(wait_stored_gate(&db, &py).await, "failed");
+    let (_, b) = rp(
+        &s,
+        Method::GET,
+        &format!("v2/ci/launch/uuid/{py}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(b["status"], "FAILED", "{b}");
+    let d = deliveries_of(&s, &py).await;
+    assert_eq!(d.len(), 1, "one evaluation, one delivery: {d:?}");
+    let events: Vec<&str> = d[0]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect();
+    assert!(events.contains(&"gateFailed"), "{events:?}");
+}
+
+/// (g) A launch without ReportPortal launches is not pending after its finish, as before.
+#[tokio::test]
+async fn a_launch_without_reportportal_agents_is_evaluated_at_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = gated_server(&db, FAST).await;
+    let l = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, b) = s
+        .post(
+            &format!("/api/v1/projects/ci/launches/{l}/results"),
+            ADMIN_TOKEN,
+            json!([{"id": "a", "name": "a", "fullName": "suite.a", "status": "failed",
+                    "start": 1_795_249_079_000i64, "stop": 1_795_249_080_000i64}]),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while s.launch_get("ci", &l).await["counts"]["total"] != 1 {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let f = native_finish(&s, ADMIN_TOKEN, &l, "finished").await;
+    assert_eq!(f["rpSettling"], 0);
+    assert_eq!(gate_of(&s, &l).await, "failed", "no wait without agents");
+    assert_eq!(wait_stored_gate(&db, &l).await, "failed");
+}
+
+/// (b, c) While agents' results are still being written, analysis passes over the launch and a
+/// merge of it is refused with `launch_busy`; both go ahead once the results are written.
+#[tokio::test]
+async fn analysis_and_merges_wait_for_settling_agents() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = gated_server(
+        &db,
+        &[
+            ("FASTPROOF_ANALYSIS", "on"),
+            ("FASTPROOF_ANALYSIS_SETTLE_SECONDS", "0"),
+            ("FASTPROOF_RP_SETTLE_MS", "200"),
+            ("FASTPROOF_RP_ERROR_WAIT_MS", "10000"),
+            ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "60"),
+        ],
+    )
+    .await;
+    let token = s.token("ci", "uploader", &["ci"]).await;
+    let py = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    python_test(&s, &token, &py, "fails", "FAILED").await;
+    let other = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    native_finish(&s, ADMIN_TOKEN, &other, "finished").await;
+    native_finish(&s, &token, &py, "finished").await;
+    let (st, b) = s
+        .post(
+            "/api/v1/projects/ci/launches/merge",
+            ADMIN_TOKEN,
+            json!({"launchIds": [py, other]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{b}");
+    assert_eq!(b["code"], "launch_busy", "{b}");
+    assert_eq!(
+        b["message"],
+        "results from ReportPortal agents are still being written"
+    );
+    assert_eq!(b["details"]["launchIds"], json!([py]), "{b}");
+
+    let id: uuid::Uuid = py.parse().unwrap();
+    let analysis = || async {
+        sqlx::query_as::<_, (String, bool)>(
+            "select state, due_at > now() from analysis_launches where launch_id = $1",
+        )
+        .bind(id)
+        .fetch_optional(&db.pool)
+        .await
+        .unwrap()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match analysis().await {
+            Some((state, later)) if state == "queued" && later => break,
+            Some((state, _)) => assert_eq!(state, "queued", "not analysed while settling"),
+            None => {}
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the launch is not queued for analysis"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let store = fastproof_store::Store::new(db.pool.clone());
+    let claimed = store
+        .claim_analysis_launch("t", Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert!(claimed.is_none(), "{claimed:?}");
+
+    assert_eq!(wait_gate(&s, &py, 20).await, "failed");
+    sqlx::query("update analysis_launches set due_at = now() where launch_id = $1")
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while analysis().await.is_some_and(|(st, _)| st != "done") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "analysed after the results were written: {:?}",
+            analysis().await
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let (st, b) = s
+        .post(
+            "/api/v1/projects/ci/launches/merge",
+            ADMIN_TOKEN,
+            json!({"launchIds": [py, other]}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+}
+
+/// (d) The wait is bounded: a joined ReportPortal launch that never closes (the endpoint was
+/// turned off after it was recorded, or the replica working on it is gone) stops holding the
+/// gate at its last activity + the settle bound; the overdue evaluation is counted.
+#[tokio::test]
+async fn a_launch_that_never_closes_stops_holding_the_gate() {
+    // Bound: grace 15 s (the floor) + error wait 0 + settle 0 + 60 s = 75 s.
+    for enabled in ["false", "true"] {
+        let Some(db) = TestDb::new().await else {
+            return;
+        };
+        let mut s = gated_server(
+            &db,
+            &[
+                ("FASTPROOF_RP_ENABLED", enabled),
+                ("FASTPROOF_RP_SETTLE_MS", "0"),
+                ("FASTPROOF_RP_ERROR_WAIT_MS", "0"),
+                ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "0"),
+            ],
+        )
+        .await;
+        let l = s.launch("ci", None).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id: uuid::Uuid = l.parse().unwrap();
+        native_finish(&s, ADMIN_TOKEN, &l, "finished").await;
+        // Disabled: a row recorded before. Enabled: a finishing row claimed by a replica that died.
+        sqlx::query(
+            "insert into rp_launches (project_id, uuid, launch_id, creator, last_call_at, \
+               finish_requested_at, claimed_until) \
+             select project_id, $2, id, 'x', now() - interval '30 seconds', \
+               case when $3 then now() - interval '30 seconds' end, \
+               case when $3 then now() + interval '1 hour' end from launches where id = $1",
+        )
+        .bind(id)
+        .bind(format!("gone-{enabled}"))
+        .bind(enabled == "true")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 1);
+        assert_eq!(gate_of(&s, &l).await, "pending", "rp enabled: {enabled}");
+        let (code, out) = cli(&s, None, &["gate", "--id", &l]).await;
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains("ReportPortal results are still being written"),
+            "{out}"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(stored_gate(&db, &l).await, None);
+
+        sqlx::query(
+            "update rp_launches set last_call_at = now() - interval '76 seconds', \
+               finish_requested_at = case when finish_requested_at is not null then now() - interval '76 seconds' end \
+             where launch_id = $1",
+        )
+        .bind(id)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let (code, out) = cli(
+            &s,
+            None,
+            &["gate", "--id", &l, "--wait", "30s", "--poll", "1s"],
+        )
+        .await;
+        assert_eq!(code, 0, "a real verdict: {out}");
+        assert_eq!(wait_stored_gate(&db, &l).await, "passed");
+        assert_eq!(
+            s.launch_get("ci", &l).await["rpSettling"],
+            1,
+            "still not done"
+        );
+        let m = s
+            .http
+            .get(format!("{}/metrics", s.ops))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            m.lines()
+                .any(|x| x.starts_with("fastproof_rp_settle_overdue_total") && !x.ends_with(" 0")),
+            "{m}"
+        );
+        s.stop().await;
+    }
+}
+
+/// (e) A native `interrupted` finish writes the agents' results at once: held results do not
+/// wait for their error text, open tests are interrupted without the finish grace.
+#[tokio::test]
+async fn a_native_interrupted_finish_does_not_wait_for_the_grace() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = gated_server(
+        &db,
+        &[
+            ("FASTPROOF_RP_SETTLE_MS", "200"),
+            ("FASTPROOF_RP_ERROR_WAIT_MS", "30000"),
+            ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "120"),
+        ],
+    )
+    .await;
+    let token = s.token("ci", "uploader", &["ci"]).await;
+    let py = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    python_test(&s, &token, &py, "passes", "PASSED").await;
+    python_test(&s, &token, &py, "fails", "FAILED").await;
+    let open = s
+        .req(Method::POST, "/rp/api/v2/ci/item", Some(&token))
+        .header("user-agent", "python-requests/2.34.2")
+        .json(&json!({"name": "open", "type": "STEP", "launchUuid": py, "codeRef": "t.py:open"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), StatusCode::CREATED);
+    let at = std::time::Instant::now();
+    let f = native_finish(&s, &token, &py, "interrupted").await;
+    assert_eq!(f["status"], "interrupted");
+    assert_eq!(wait_gate(&s, &py, 15).await, "failed");
+    assert!(
+        at.elapsed() < Duration::from_secs(15),
+        "no grace, no error wait"
+    );
+    let l = s.launch_get("ci", &py).await;
+    assert_eq!(l["rpSettling"], 0, "{l}");
+    assert_eq!(l["status"], "interrupted");
+    let r = s.results("ci", &py, "").await;
+    let status = |n: &str| {
+        r.iter()
+            .find(|x| x["name"] == n)
+            .map(|x| x["status"].clone())
+            .unwrap_or(Value::Null)
+    };
+    assert_eq!(status("passes"), "passed", "{r:?}");
+    assert_eq!(status("fails"), "failed", "{r:?}");
+    assert_eq!(status("open"), "broken", "{r:?}");
+}
+
+/// (f) A shard whose first call comes after the native finish: while it writes, the gate is
+/// pending and nothing of it is interrupted, even past the finish grace; once it is quiet for
+/// the grace it is closed (open tests interrupted) and the gate gets its verdict.
+#[tokio::test]
+async fn late_shards_are_waited_for_while_active_and_closed_when_quiet() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    // Grace 3 s is raised to the 15 s floor for shards of a finished launch.
+    let s = gated_server(&db, FAST).await;
+    let l = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id: uuid::Uuid = l.parse().unwrap();
+    native_finish(&s, ADMIN_TOKEN, &l, "finished").await;
+    assert_eq!(gate_of(&s, &l).await, "passed");
+
+    python_test(&s, ADMIN_TOKEN, &l, "a", "PASSED").await;
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 1);
+    assert_eq!(
+        gate_of(&s, &l).await,
+        "pending",
+        "an active late shard holds the gate"
+    );
+    let started = s
+        .req(Method::POST, "/rp/api/v2/ci/item", Some(ADMIN_TOKEN))
+        .header("user-agent", "python-requests/2.34.2")
+        .json(&json!({"name": "b", "type": "STEP", "launchUuid": l, "codeRef": "t.py:b"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status(), StatusCode::CREATED);
+    let b = started.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    db.run_scheduled("rp.maintain").await;
+    finish(
+        &s,
+        "ci",
+        &b,
+        ADMIN_TOKEN,
+        json!({"status": "PASSED", "launchUuid": l}),
+    )
+    .await;
+    db.run_scheduled("rp.maintain").await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        gate_of(&s, &l).await,
+        "pending",
+        "past the grace, still active"
+    );
+    let r = s.results("ci", &l, "").await;
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r.iter().all(|x| x["status"] == "running"), "held: {r:?}");
+
+    // Quiet for longer than the grace: closed, and none of its tests interrupted.
+    sqlx::query(
+        "update rp_launches set last_call_at = now() - interval '16 seconds' where launch_id = $1",
+    )
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    db.run_scheduled("rp.maintain").await;
+    assert_eq!(wait_gate(&s, &l, 15).await, "passed");
+    let r = s.results("ci", &l, "").await;
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r.iter().all(|x| x["status"] == "passed"), "{r:?}");
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 0);
+
+    // A late shard that went quiet with a test open: the test is interrupted.
+    let l2 = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id2: uuid::Uuid = l2.parse().unwrap();
+    native_finish(&s, ADMIN_TOKEN, &l2, "finished").await;
+    let open = s
+        .req(Method::POST, "/rp/api/v2/ci/item", Some(ADMIN_TOKEN))
+        .header("user-agent", "okhttp/4.12.0")
+        .json(&json!({"name": "c", "type": "STEP", "launchUuid": l2, "codeRef": "t.c"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open.status(), StatusCode::CREATED);
+    db.run_scheduled("rp.maintain").await;
+    assert_eq!(gate_of(&s, &l2).await, "pending");
+    sqlx::query(
+        "update rp_launches set last_call_at = now() - interval '16 seconds' where launch_id = $1",
+    )
+    .bind(id2)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    db.run_scheduled("rp.maintain").await;
+    assert_eq!(wait_gate(&s, &l2, 15).await, "failed");
+    let r = s.results("ci", &l2, "").await;
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!(r[0]["status"], "broken", "{r:?}");
+}
+
+/// (h, i) `fastproof launch finish` waits for the agents' results within its one `--timeout`
+/// and prints the final counts (or says they are still settling); the documented CI step with
+/// the 0.2.0-dev2 CLI (`launch finish`, then `gate --wait`) now fails on a held failure.
+#[tokio::test]
+async fn the_cli_waits_for_settling_agents() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = gated_server(
+        &db,
+        &[
+            ("FASTPROOF_RP_SETTLE_MS", "200"),
+            ("FASTPROOF_RP_ERROR_WAIT_MS", "4000"),
+            ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "60"),
+        ],
+    )
+    .await;
+    let token = s.token("ci", "uploader", &["ci"]).await;
+    let mk = || async {
+        let l = s.launch("ci", None).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        python_test(&s, &token, &l, "passes", "PASSED").await;
+        python_test(&s, &token, &l, "fails", "FAILED").await;
+        l
+    };
+
+    let l = mk().await;
+    let at = std::time::Instant::now();
+    let (code, out) = cli(
+        &s,
+        None,
+        &["launch", "finish", "--id", &l, "--timeout", "30"],
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert!(at.elapsed() >= Duration::from_secs(3), "it waited");
+    assert!(out.contains("2 results, 1 passed, 1 failed"), "{out}");
+    assert!(!out.contains("still settling"), "{out}");
+    let (code, out) = cli(&s, None, &["gate", "--id", &l]).await;
+    assert_eq!(code, 1, "{out}");
+
+    let l = mk().await;
+    let at = std::time::Instant::now();
+    let (code, out) = cli(
+        &s,
+        None,
+        &["launch", "finish", "--id", &l, "--timeout", "1"],
+    )
+    .await;
+    assert_eq!(code, 0, "{out}");
+    assert!(at.elapsed() < Duration::from_secs(3), "one budget: {out}");
+    assert!(
+        out.contains(
+            "1 ReportPortal launches still settling; the counts change when they are done"
+        ),
+        "{out}"
+    );
+    assert_eq!(wait_gate(&s, &l, 20).await, "failed");
+
+    let l = mk().await;
+    let (code, out) = cli(&s, None, &["launch", "finish", "--id", &l, "--no-wait"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("still settling"), "{out}");
+    let (code, out) = cli(&s, None, &["gate", "--id", &l]).await;
+    assert_eq!(code, 2, "pending without --wait: {out}");
+    assert_eq!(wait_gate(&s, &l, 20).await, "failed");
+
+    // The CI recipe with the CLI of 0.2.0-dev2 (FASTPROOF_TEST_OLD_CLI), which finishes without
+    // waiting for the agents: `gate --wait` now waits for them and fails the job.
+    if let Ok(old) = std::env::var("FASTPROOF_TEST_OLD_CLI") {
+        let l = mk().await;
+        let (code, out) = cli(&s, Some(&old), &["launch", "finish", "--id", &l]).await;
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains(", 0 failed"),
+            "the old CLI does not wait: {out}"
+        );
+        let (code, out) = cli(
+            &s,
+            Some(&old),
+            &["gate", "--id", &l, "--wait", "30s", "--poll", "1s"],
+        )
+        .await;
+        assert_eq!(code, 1, "a false pass before the fix: {out}");
+    } else {
+        eprintln!("FASTPROOF_TEST_OLD_CLI is not set: the old CLI is not run");
+    }
+}
+
+/// Kafka mode: the agents of a native launch are done (`rp_mark_done`) only once the writer
+/// stored the results they produced, so even a 20 ms poller never sees the gate before that:
+/// its first verdict is the final one. Also measures the time from `rp_mark_done` to the
+/// `failed` gate (the decision holds while it stays well under the 2 s gate poll).
+#[tokio::test]
+async fn kafka_writer_lag_after_the_agents_are_done() {
+    let Ok(brokers) = std::env::var("FASTPROOF_TEST_KAFKA_BROKERS") else {
+        eprintln!("FASTPROOF_TEST_KAFKA_BROKERS is not set: skipped");
+        return;
+    };
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let prefix = format!("fptest{:08x}.", rand::random::<u32>());
+    let s = gated_server(
+        &db,
+        &[
+            ("FASTPROOF_INGEST_MODE", "kafka"),
+            ("FASTPROOF_KAFKA_BROKERS", &brokers),
+            ("FASTPROOF_KAFKA_TOPIC_PREFIX", &prefix),
+            ("FASTPROOF_KAFKA_CREATE_TOPICS", "true"),
+            ("FASTPROOF_KAFKA_PARTITIONS", "4"),
+            ("FASTPROOF_RP_SETTLE_MS", "200"),
+            ("FASTPROOF_RP_ERROR_WAIT_MS", "1500"),
+            ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "60"),
+        ],
+    )
+    .await;
+    let token = s.token("ci", "uploader", &["ci"]).await;
+    let mut lags = Vec::new();
+    let mut first = Vec::new();
+    let mut ids = Vec::new();
+    for _ in 0..10 {
+        let l = s.launch("ci", None).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id: uuid::Uuid = l.parse().unwrap();
+        python_test(&s, &token, &l, "passes", "PASSED").await;
+        python_test(&s, &token, &l, "fails", "FAILED").await;
+        native_finish(&s, &token, &l, "finished").await;
+        // Seconds since the agents were done, by the database clock (None before).
+        let since_done = || async {
+            sqlx::query_scalar::<_, Option<f64>>(
+                "select extract(epoch from now() - max(done_at))::double precision from rp_launches where launch_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut verdict = None;
+        let lag = loop {
+            let g = gate_of(&s, &l).await;
+            let at = since_done().await;
+            if g != "pending" && verdict.is_none() {
+                verdict = Some(g.clone());
+            }
+            if g == "failed" {
+                break at.unwrap_or(0.0);
+            }
+            assert!(std::time::Instant::now() < deadline, "{g}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        first.push(verdict.unwrap());
+        lags.push(lag);
+        ids.push(l);
+    }
+    let mut stored = Vec::new();
+    for l in &ids {
+        stored.push(wait_stored_gate(&db, l).await);
+    }
+    eprintln!("KAFKA verdicts stored by the dispatcher (100 ms poll): {stored:?}");
+    let mut sorted = lags.clone();
+    sorted.sort_by(f64::total_cmp);
+    eprintln!(
+        "KAFKA from rp_mark_done to a failed gate (s, 20 ms poll): {lags:?}; median {:.3}, max {:.3}; first non-pending verdict: {first:?}",
+        sorted[sorted.len() / 2],
+        sorted[sorted.len() - 1]
+    );
+    assert!(
+        sorted[sorted.len() / 2] < 2.0,
+        "the writer lag is not under the gate poll: {lags:?}"
+    );
+    assert!(
+        first.iter().all(|v| v == "failed"),
+        "the gate is pending until the writer stored the results: {first:?}"
+    );
+    assert!(stored.iter().all(|v| v == "failed"), "{stored:?}");
+}
+
+/// A test that starts in a held ReportPortal launch after that launch is done (an agent still
+/// writing after its launch settled) opens it again as a pending source: the gate waits, and the
+/// test is written once the agent goes quiet (it used to stay `running` for good, with
+/// `settle_at = infinity`, while the gate passed).
+#[tokio::test]
+async fn a_test_after_the_agents_are_done_is_still_written() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = gated_server(&db, FAST).await;
+    let l = s.launch("ci", None).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id: uuid::Uuid = l.parse().unwrap();
+    python_test(&s, ADMIN_TOKEN, &l, "first", "PASSED").await;
+    native_finish(&s, ADMIN_TOKEN, &l, "finished").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while s.launch_get("ci", &l).await["rpSettling"] != 0 {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(gate_of(&s, &l).await, "passed");
+
+    python_test(&s, ADMIN_TOKEN, &l, "after", "FAILED").await;
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 1);
+    assert_eq!(gate_of(&s, &l).await, "pending", "the launch is open again");
+    db.run_scheduled("rp.maintain").await;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(gate_of(&s, &l).await, "pending", "still active");
+
+    sqlx::query(
+        "update rp_launches set last_call_at = now() - interval '16 seconds' where launch_id = $1",
+    )
+    .bind(id)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    db.run_scheduled("rp.maintain").await;
+    assert_eq!(wait_gate(&s, &l, 15).await, "failed");
+    let r = s.results("ci", &l, "").await;
+    let after = r.iter().find(|x| x["name"] == "after").unwrap();
+    assert_eq!(after["status"], "failed", "{r:?}");
+    assert_eq!(s.launch_get("ci", &l).await["rpSettling"], 0);
 }
 
 fn recordings_dir() -> Option<std::path::PathBuf> {

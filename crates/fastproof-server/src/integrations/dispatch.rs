@@ -1,5 +1,6 @@
 //! The integrations worker of each replica: consumes `launch.finished` from the outbox (one
-//! replica at a time), evaluates gates once the launch's uploads are processed, queues
+//! replica at a time), evaluates gates once the launch's uploads are processed and the results
+//! of its ReportPortal agents are written ([`gates::is_pending`]), queues
 //! notifications and VCS updates in the same transaction as the gate result, sends due
 //! deliveries with exponential backoff, refreshes quality metrics, prunes old deliveries and
 //! re-encrypts secrets after a key rotation.
@@ -208,7 +209,7 @@ async fn process_launch(
         return Ok(());
     };
     let waited = (Utc::now() - queued_at).to_std().unwrap_or_default();
-    if gates::is_pending(&launch) && waited < MAX_UPLOAD_WAIT {
+    if gates::is_pending(&launch, s.cfg.rp.settle_bound()) && waited < MAX_UPLOAD_WAIT {
         return Ok(());
     }
     let doc = s.store.project_settings_json(project_id).await?;

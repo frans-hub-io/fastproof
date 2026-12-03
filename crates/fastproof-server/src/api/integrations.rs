@@ -23,7 +23,7 @@ use crate::integrations::settings::IntegrationSettings;
 use crate::state::AppState;
 
 #[utoipa::path(get, path = "/api/v1/projects/{key}/launches/{id}/gate", tag = "integrations", operation_id = "integrations_gate",
-    description = "Evaluates the project's quality gates for the launch now. `pending` while the launch runs or has unprocessed uploads; `failed` when a rule of an enabled gate that applies to the launch branch does not hold. A rule holds when `actual op value`.",
+    description = "Evaluates the project's quality gates for the launch now. `pending` while the launch runs, has unprocessed uploads, or has results of ReportPortal agents still being written (`rpSettling`, at most the ReportPortal finish grace plus the error wait after their last call or finish); `failed` when a rule of an enabled gate that applies to the launch branch does not hold. A rule holds when `actual op value`.",
     params(("key" = String, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = GateReport), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
         (status = 409, description = "the gate settings are invalid", body = ErrorBody)))]

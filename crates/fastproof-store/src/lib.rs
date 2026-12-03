@@ -174,6 +174,9 @@ pub struct Store {
     log_chunk_events: logs::LogChunkEvents,
     /// Counted keys and groups of one launch tree, at most.
     tree_limits: (usize, usize),
+    /// How long analysis waits at most for the results of ReportPortal agents of a finished
+    /// launch (see [`Launch::rp_settling`]).
+    rp_settle_bound: std::time::Duration,
 }
 
 impl Store {
@@ -186,7 +189,20 @@ impl Store {
             board_limits: Default::default(),
             log_chunk_events: logs::LogChunkEvents::default(),
             tree_limits: (results::MAX_TREE_KEYS, results::MAX_TREE_NODES),
+            rp_settle_bound: rp::DEFAULT_SETTLE_BOUND,
         }
+    }
+
+    /// Sets how long analysis waits at most for the results of ReportPortal agents of a
+    /// finished launch (default [`rp::DEFAULT_SETTLE_BOUND`]).
+    pub fn with_rp_settle_bound(mut self, d: std::time::Duration) -> Self {
+        self.rp_settle_bound = d;
+        self
+    }
+
+    /// How long a finished launch waits at most for the results of its ReportPortal agents.
+    pub fn rp_settle_bound(&self) -> std::time::Duration {
+        self.rp_settle_bound
     }
 
     /// Sets how stored log chunks are announced in the outbox (default one event per chunk).

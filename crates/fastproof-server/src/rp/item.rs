@@ -222,6 +222,11 @@ async fn start(
         ..Default::default()
     };
     let (row, created) = s.store.rp_item_insert(&item).await?;
+    if created && info.done && s.store.rp_reopen_done(p.id, &info.uuid).await? {
+        metrics::counter!("fastproof_rp_late_total", "kind" => "reopened").increment(1);
+        tracing::warn!(project = %p.key, launch = %info.uuid, "a test started in a settled ReportPortal launch; it is open again");
+        s.rp.launches.remove(&(p.id, info.uuid.clone()));
+    }
     if !created {
         if row.launch_id != info.launch.id {
             return Err(RpError::conflict("the item uuid is used in another launch"));

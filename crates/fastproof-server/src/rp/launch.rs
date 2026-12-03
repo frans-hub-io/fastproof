@@ -466,10 +466,13 @@ pub async fn update(
     ))
 }
 
-/// A minimal `LaunchResource`.
-fn resource(uuid: &str, l: &Launch) -> serde_json::Value {
+/// A minimal `LaunchResource`. A finished launch whose agents' results are still being
+/// written is `IN_PROGRESS`, so pollers wait for them as for a running launch.
+fn resource(s: &AppState, uuid: &str, l: &Launch) -> serde_json::Value {
+    let settling = crate::integrations::gates::rp_settling(l, s.cfg.rp.settle_bound());
     let status = match l.status.as_str() {
         "running" => "IN_PROGRESS",
+        _ if settling => "IN_PROGRESS",
         "interrupted" => "INTERRUPTED",
         _ if l.counts.failed + l.counts.broken > 0 => "FAILED",
         _ => "PASSED",
@@ -491,7 +494,7 @@ fn resource(uuid: &str, l: &Launch) -> serde_json::Value {
         "statistics": {"executions": {"total": l.counts.total, "passed": l.counts.passed,
             "failed": l.counts.failed + l.counts.broken, "skipped": l.counts.skipped}, "defects": {}},
     });
-    if let Some(f) = l.finished_at {
+    if let Some(f) = l.finished_at.filter(|_| !settling) {
         r["endTime"] = json!(iso(f.timestamp_millis()));
     }
     r
@@ -507,7 +510,7 @@ pub async fn by_uuid(
     let (_, p) = s.rp_project(auth, &project, &s.perms.launches_read).await?;
     let info = s.rp_launch_lookup(&p, &lid).await?;
     let l = s.launch_of(&p, info.launch.id).await?;
-    Ok(json(StatusCode::OK, resource(&info.uuid, &l)))
+    Ok(json(StatusCode::OK, resource(&s, &info.uuid, &l)))
 }
 
 /// `GET launch`: a page of launches; `filter.eq.uuid` and `filter.in.uuid` (at most 50)
@@ -543,7 +546,7 @@ pub async fn list(
         for u in uuids {
             if let Ok(info) = s.rp_launch_lookup(&p, &u).await {
                 let l = s.launch_of(&p, info.launch.id).await?;
-                content.push(resource(&info.uuid, &l));
+                content.push(resource(&s, &info.uuid, &l));
             }
         }
     } else {
@@ -556,7 +559,7 @@ pub async fn list(
                 Some(r) => r.uuid,
                 None => l.id.to_string(),
             };
-            content.push(resource(&uuid, &l));
+            content.push(resource(&s, &uuid, &l));
         }
     }
     let n = content.len();

@@ -223,8 +223,10 @@ pub async fn get(
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches/{id}/finish", tag = "launches", operation_id = "launches_finish",
-    description = "Finishes a launch. A finished launch is finished again only by its creator or a caller with `cases:sync` \
-        (else 409 `launch_finished`).",
+    description = "Finishes a launch at once. A finished launch is finished again only by its creator or a caller with `cases:sync` \
+        (else 409 `launch_finished`). ReportPortal agents that reported into the launch settle after the finish: \
+        `rpSettling` counts those whose results are still being written, and the quality gate stays `pending`, \
+        analysis and merges wait, until they are written. With `status: interrupted` they are written at once.",
     request_body(content = FinishLaunch, description = "optional"),
     params(("key" = String, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = Launch), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),

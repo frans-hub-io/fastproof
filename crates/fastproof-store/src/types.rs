@@ -165,6 +165,15 @@ pub struct Launch {
     /// The launch this one was merged into: it is hidden from lists and takes no more results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_into: Option<Uuid>,
+    /// ReportPortal launches of agents that reported into this launch whose results are still
+    /// being written. A finished launch with a count above 0 still gets results: its quality
+    /// gate stays `pending`, and analysis and merges wait, until they are written (at most the
+    /// finish grace plus the error wait).
+    #[serde(default)]
+    pub rp_settling: i64,
+    /// The latest finish request or call of those launches: the wait for them is bounded from it.
+    #[serde(skip)]
+    pub rp_activity_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub project_id: Uuid,
     #[serde(skip)]

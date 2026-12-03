@@ -1,7 +1,8 @@
 //! Settling and emitting (design §6): finished tests wait `FASTPROOF_RP_SETTLE_MS` for late
 //! log lines and files, then go to the native ingest as one attempt each (direct: persisted;
 //! Kafka: produced to `ingest.results`). Finishing launches end when no test is open, or
-//! after the grace period with the open ones interrupted. Pending items whose parent never
+//! after the grace period with the open ones interrupted; in Kafka mode also only once the
+//! writer stored the results they produced (at most [`PERSIST_WAIT`]). Pending items whose parent never
 //! came become roots. Issues of callers with `results:triage` are applied as triage once
 //! their result exists. A replica's watcher does this every 500 ms; claims with leases let
 //! replicas share the work.
@@ -29,6 +30,9 @@ use crate::state::AppState;
 const CLAIM: i64 = 200;
 /// How long a claim holds before another replica may take the work.
 const LEASE_MS: i64 = 30_000;
+/// Kafka mode: how long a finishing launch waits at most for the writer to store the results
+/// it produced (the writer may refuse one; such a result never appears).
+const PERSIST_WAIT: Duration = Duration::from_secs(30);
 /// A triage whose result does not appear within this long is given up.
 const TRIAGE_GIVE_UP_SECS: f64 = 600.0;
 
@@ -290,7 +294,18 @@ async fn finish_round(s: &AppState) -> anyhow::Result<()> {
                 emit_items(s, rows, true).await?;
             }
         }
-        if s.store.rp_open_items(f.launch_id).await? > 0 {
+        if s.store.rp_open_items(f.launch_id).await? > 0
+            || (s.kafka_gateway()
+                && s.store
+                    .rp_unpersisted(
+                        f.project_id,
+                        f.launch_id,
+                        &f.uuid,
+                        PERSIST_WAIT.as_millis() as i64,
+                    )
+                    .await?
+                    > 0)
+        {
             s.store.rp_release_finishing(f.project_id, &f.uuid).await?;
             continue;
         }
@@ -307,7 +322,10 @@ async fn finish_round(s: &AppState) -> anyhow::Result<()> {
                 .await?;
             tracing::info!(project = %f.project_key, launch = %f.launch_id, status, "ReportPortal launch finished");
         }
-        s.store.rp_mark_done(f.project_id, &f.uuid).await?;
+        if !s.store.rp_mark_done(f.project_id, &f.uuid).await? {
+            s.store.rp_release_finishing(f.project_id, &f.uuid).await?;
+            continue;
+        }
         s.rp.launches.remove(&(f.project_id, f.uuid.clone()));
     }
     Ok(())
@@ -471,8 +489,10 @@ pub async fn watcher(s: AppState, stop: CancellationToken) {
     }
 }
 
-/// Cluster-wide jobs: idle launches finish as interrupted, the working set of launches done a
-/// day ago goes, and the item gauges are set.
+/// Cluster-wide jobs: idle launches finish as interrupted (a launch that joined a finished
+/// FastProof launch after its finish is idle after the finish grace without calls, at least
+/// 15 s), the working
+/// set of launches done a day ago goes, and the item gauges are set.
 pub fn register_jobs(sch: &mut Scheduler) -> anyhow::Result<()> {
     sch.register("rp.maintain", "1m", |s: AppState| async move {
         if !s.cfg.rp.enabled {
@@ -480,7 +500,10 @@ pub fn register_jobs(sch: &mut Scheduler) -> anyhow::Result<()> {
         }
         let idle = s
             .store
-            .rp_expire_idle(s.cfg.rp.idle_timeout.as_secs() as i64)
+            .rp_expire_idle(
+                s.cfg.rp.idle_timeout.as_secs() as i64,
+                s.cfg.rp.finished_idle().as_secs() as i64,
+            )
             .await?;
         if idle > 0 {
             tracing::warn!(
@@ -488,6 +511,13 @@ pub fn register_jobs(sch: &mut Scheduler) -> anyhow::Result<()> {
                 "idle ReportPortal launches finish as interrupted"
             );
             metrics::counter!("fastproof_rp_idle_launches_total").increment(idle);
+        }
+        let reopened = s.store.rp_reopen_unfinished().await?;
+        if reopened > 0 {
+            tracing::warn!(
+                launches = reopened,
+                "ReportPortal launches marked done while an item started are open again"
+            );
         }
         for _ in 0..20 {
             if s.store

@@ -598,8 +598,12 @@ async fn recordings_match_their_snapshots_kafka() {
         return;
     };
     let prefix = format!("fptest{:08x}.", rand::random::<u32>());
+    // A longer settle time than `FAST`: through Kafka the replay of a recording can take more
+    // than 200 ms between a test's finish and its file (testng-v2-async), which a real agent
+    // sends within the 2 s default.
     snapshots_for(
         &[
+            ("FASTPROOF_RP_SETTLE_MS", "1000"),
             ("FASTPROOF_INGEST_MODE", "kafka"),
             ("FASTPROOF_KAFKA_BROKERS", &brokers),
             ("FASTPROOF_KAFKA_TOPIC_PREFIX", &prefix),

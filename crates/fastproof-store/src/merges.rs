@@ -309,6 +309,8 @@ pub struct MergeOptions {
     pub max_attempts: i64,
     /// Log bytes one launch may hold (`launch_log_bytes`), so the target stays within it.
     pub max_log_bytes: i64,
+    /// How long a source waits at most for the results of its ReportPortal agents.
+    pub rp_settle_bound: std::time::Duration,
 }
 
 impl Default for MergeOptions {
@@ -317,6 +319,7 @@ impl Default for MergeOptions {
             undo_window: chrono::Duration::hours(24),
             max_attempts: 200_000,
             max_log_bytes: 256 * 1024 * 1024,
+            rp_settle_bound: crate::rp::DEFAULT_SETTLE_BOUND,
         }
     }
 }
@@ -2275,6 +2278,21 @@ async fn check_busy_and_size(
             "launch_busy",
             "uploads of the launches to merge are still being processed",
             serde_json::json!({"launchIds": busy}),
+        ));
+    }
+    let settling: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select l.id from launches l where l.id = any($1) and {} order by l.id",
+        crate::rp::rp_settling_sql("l.id", "$2::double precision")
+    )))
+    .bind(&src_ids)
+    .bind(opts.rp_settle_bound.as_secs_f64())
+    .fetch_all(&mut *conn)
+    .await?;
+    if !settling.is_empty() {
+        return Err(conflict(
+            "launch_busy",
+            "results from ReportPortal agents are still being written",
+            serde_json::json!({"launchIds": settling}),
         ));
     }
     let srcs: Vec<Src> = sources.iter().map(Row0::src).collect();

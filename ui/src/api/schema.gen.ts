@@ -1412,7 +1412,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Merges launches (CI shards, re-runs) into a new launch or into one of them (`into`). A test run in several of them becomes one result with more attempts (the latest is the result, mixed outcomes are flaky in the run); counters, transitions, flakiness, defects and the series statistics are recomputed (the analysis may finish shortly after the answer: `analysing`). The other launches are hidden (`mergedInto`) and refuse further writes with 409 `launch_merged`; they come back on undo, possible until `undoUntil` (`FASTPROOF_MERGE_UNDO_HOURS`), and are deleted afterwards (a merge with `final` keeps them a couple of minutes for writes on their way). Repeating the same merge returns it (200) and copies what reached the launches since. Launches to merge must be finished with no upload in progress (409 `launch_running`, `launch_busy`); the target may run, but a finished target takes the merge only from its creator or a caller with `cases:sync` (409 `launch_finished`). Also 409 `launch_merged`, `launch_manual`, `launch_plan`, `merge_mixed` (debug or branch differ), `launch_rolled_up`, `merge_busy` (another merge or undo of the project runs); 413 `merge_too_large` (attempts or log bytes). `dryRun` answers counts (status `preview`) without merging and without locks. */
+        /** @description Merges launches (CI shards, re-runs) into a new launch or into one of them (`into`). A test run in several of them becomes one result with more attempts (the latest is the result, mixed outcomes are flaky in the run); counters, transitions, flakiness, defects and the series statistics are recomputed (the analysis may finish shortly after the answer: `analysing`). The other launches are hidden (`mergedInto`) and refuse further writes with 409 `launch_merged`; they come back on undo, possible until `undoUntil` (`FASTPROOF_MERGE_UNDO_HOURS`), and are deleted afterwards (a merge with `final` keeps them a couple of minutes for writes on their way). Repeating the same merge returns it (200) and copies what reached the launches since. Launches to merge must be finished with no upload in progress and no results of ReportPortal agents still being written (`rpSettling`) (409 `launch_running`, `launch_busy`); the target may run, but a finished target takes the merge only from its creator or a caller with `cases:sync` (409 `launch_finished`). Also 409 `launch_merged`, `launch_manual`, `launch_plan`, `merge_mixed` (debug or branch differ), `launch_rolled_up`, `merge_busy` (another merge or undo of the project runs); 413 `merge_too_large` (attempts or log bytes). `dryRun` answers counts (status `preview`) without merging and without locks. */
         post: operations["launches_merge"];
         delete?: never;
         options?: never;
@@ -1646,7 +1646,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Finishes a launch. A finished launch is finished again only by its creator or a caller with `cases:sync` (else 409 `launch_finished`). */
+        /** @description Finishes a launch at once. A finished launch is finished again only by its creator or a caller with `cases:sync` (else 409 `launch_finished`). ReportPortal agents that reported into the launch settle after the finish: `rpSettling` counts those whose results are still being written, and the quality gate stays `pending`, analysis and merges wait, until they are written. With `status: interrupted` they are written at once. */
         post: operations["launches_finish"];
         delete?: never;
         options?: never;
@@ -1661,7 +1661,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Evaluates the project's quality gates for the launch now. `pending` while the launch runs or has unprocessed uploads; `failed` when a rule of an enabled gate that applies to the launch branch does not hold. A rule holds when `actual op value`. */
+        /** @description Evaluates the project's quality gates for the launch now. `pending` while the launch runs, has unprocessed uploads, or has results of ReportPortal agents still being written (`rpSettling`, at most the ReportPortal finish grace plus the error wait after their last call or finish); `failed` when a rule of an enabled gate that applies to the launch branch does not hold. A rule holds when `actual op value`. */
         get: operations["integrations_gate"];
         put?: never;
         post?: never;
@@ -5841,6 +5841,14 @@ export interface components {
             name: string;
             /** Format: int64 */
             number: number;
+            /**
+             * Format: int64
+             * @description ReportPortal launches of agents that reported into this launch whose results are still
+             *     being written. A finished launch with a count above 0 still gets results: its quality
+             *     gate stays `pending`, and analysis and merges wait, until they are written (at most the
+             *     finish grace plus the error wait).
+             */
+            rpSettling?: number;
             /** Format: date-time */
             startedAt: string;
             /** @description `running`, `finished` or `interrupted`. */
@@ -6712,6 +6720,14 @@ export interface components {
                 name: string;
                 /** Format: int64 */
                 number: number;
+                /**
+                 * Format: int64
+                 * @description ReportPortal launches of agents that reported into this launch whose results are still
+                 *     being written. A finished launch with a count above 0 still gets results: its quality
+                 *     gate stays `pending`, and analysis and merges wait, until they are written (at most the
+                 *     finish grace plus the error wait).
+                 */
+                rpSettling?: number;
                 /** Format: date-time */
                 startedAt: string;
                 /** @description `running`, `finished` or `interrupted`. */

@@ -87,6 +87,24 @@ pub struct RpConfig {
     pub max_inflight: usize,
 }
 
+impl RpConfig {
+    /// How long a ReportPortal launch of an already finished FastProof launch (a shard that
+    /// joined after the native finish) may go without calls before it is closed: the finish
+    /// grace, at least 15 s (calls are noted every 5 s, so an active shard is never closed).
+    pub fn finished_idle(&self) -> Duration {
+        self.finish_grace.max(Duration::from_secs(15))
+    }
+
+    /// How long a finished launch waits at most for the results of the ReportPortal agents
+    /// that reported into it: finish grace (at least [`Self::finished_idle`]) + error wait +
+    /// settle time + 60 s (one run of `rp.maintain`). Its gate stays `pending` (and analysis and
+    /// merges wait) no longer than this after their last finish request or call, so a row that
+    /// never closes cannot hold them forever.
+    pub fn settle_bound(&self) -> Duration {
+        self.finished_idle() + self.error_wait + self.settle + Duration::from_secs(60)
+    }
+}
+
 impl Default for RpConfig {
     fn default() -> Self {
         Self {
@@ -327,6 +345,8 @@ pub struct LaunchInfo {
     pub contributors: Arc<Mutex<HashMap<String, Instant>>>,
     /// Whether this replica marked the launch held (a log-batching client wrote into it).
     pub held: Arc<AtomicBool>,
+    /// The launch was done when this replica read it: an item that starts in it opens it again.
+    pub done: bool,
 }
 
 impl LaunchInfo {
@@ -703,6 +723,7 @@ impl AppState {
             touched: Arc::new(Mutex::new(Instant::now() - Duration::from_secs(3600))),
             contributors: Arc::new(Mutex::new(HashMap::new())),
             held: Arc::new(AtomicBool::new(false)),
+            done: rl.as_ref().is_some_and(|r| r.done),
         };
         if rl.is_some() {
             self.rp.launches.put(key, info.clone());

@@ -487,6 +487,23 @@ report holds the FPQL list to < 500 ms. Cases are created at about 500 a second,
 less. The other counts stay at the 20,000-case scenario, since the targets for plans, runs, iterations and
 requirements are defined at that size.
 
+Reads at 200,000 cases (release build on a development VM shared with other work, PostgreSQL 18 on the same VM
+with `shared_buffers` 512 MB; the bench's read requests repeated against the kept project, 8 readers at once,
+FPQL with 4):
+
+| Operation (200,000 cases) | Target p95 | Measured p95 |
+|---|---|---|
+| List page (50) with 2 filters (folder with subfolders, custom field, tag) | < 200 ms | 18 to 19 ms |
+| List page (50) with an FPQL query of 4 to 6 conditions | < 500 ms | 19 ms |
+| `validate_query` with the count | < 200 ms | 156 to 161 ms |
+| Coverage page of 50 requirements, default scope | < 300 ms | 117 to 131 ms |
+| Coverage page of 50 requirements, plan scope | < 1 s | 123 to 130 ms |
+
+A count of a query that matches fewer than 10,000 cases reads every case of the project, so `validate_query`
+grows with the project: here about 130 ms of its time is one pass over 200,000 cases. It needs CPU and memory
+for PostgreSQL more than anything else; on a database limited to one CPU the same counts take several times
+longer.
+
 Measured with the release build on one development VM, the server limited to 4 CPUs and sharing the machine
 with PostgreSQL 18 and the bench; the server's peak memory was about 180 MiB. A step write locks only its run
 item, and a status change updates the launch counters by its own difference in one short update at the end

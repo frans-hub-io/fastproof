@@ -1460,3 +1460,293 @@ async fn saved_queries_follow_the_owner_key_and_exports_skip_the_trash() {
         .unwrap();
     assert!(src.numbers.is_empty(), "{:?}", src.numbers);
 }
+
+/// A subtree filter becomes the folders of the subtree, so the list of a small folder reads
+/// that folder through `cases_folder` instead of walking the project in number order; the
+/// cases matched stay the same, also when the subtrees hold too many folders to expand.
+#[tokio::test]
+async fn subtree_lists_read_the_folders_of_the_subtree() {
+    let Some((db, store)) = TestDb::migrated().await else {
+        return;
+    };
+    let s = seed(&store, &db.pool, "sub").await;
+    let pid = s.p.id;
+    // 300 folders three levels deep under "Tree", then 20 000 cases spread over them.
+    let tree = folder(&db.pool, pid, None, "Tree").await;
+    let mut level = vec![tree.clone()];
+    let mut all = vec![tree.clone()];
+    for depth in 0..3 {
+        let mut next = Vec::new();
+        for (k, parent) in level.iter().enumerate() {
+            for j in 0..[3, 10, 10][depth] {
+                let f = folder(
+                    &db.pool,
+                    pid,
+                    Some(parent.clone()),
+                    &format!("F{depth}-{k}-{j}"),
+                )
+                .await;
+                next.push(f);
+            }
+        }
+        all.extend(next.iter().cloned());
+        level = next;
+    }
+    exec(
+        &db.pool,
+        "insert into cases (id, project_id, number, name, status, origin, folder_id, body) \
+         select gen_random_uuid(), $1, 100 + g, 'Case ' || g, (array['draft','active','active'])[1 + g % 3], 'ui', \
+           f.ids[1 + g % cardinality(f.ids)], '{\"steps\": []}'::jsonb \
+         from generate_series(1, 20000) g, \
+           (select array_agg(id order by id) ids from case_folders where project_id = $1 and name <> 'Big') f",
+        pid,
+    )
+    .await;
+    // A subtree of more folders than the expansion takes.
+    let big = folder(&db.pool, pid, None, "Big").await;
+    exec(
+        &db.pool,
+        &format!(
+            "with x as (select gen_random_uuid() id, g from generate_series(1, {1}) g) \
+             insert into case_folders (id, project_id, parent_id, name, path_ids, depth) \
+             select x.id, $1, '{0}', 'Big ' || x.g, array['{0}'::uuid, x.id], 1 from x",
+            big.0,
+            tm::query::compile::MAX_SUBTREE_FOLDERS
+        ),
+        pid,
+    )
+    .await;
+    exec(
+        &db.pool,
+        &format!(
+            "update cases set folder_id = (select id from case_folders where parent_id = '{}' order by id limit 1) \
+             where project_id = $1 and number % 97 = 0",
+            big.0
+        ),
+        pid,
+    )
+    .await;
+    sqlx::query("analyze cases, case_folders")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    let leaf = all.last().unwrap().0;
+    let middle = all[1].0;
+    let reference = |root: Uuid, extra: &'static str| {
+        let pool = db.pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                "select number from cases where project_id = $1 and archived_at is null {extra} \
+                 and folder_id in (select id from case_folders where path_ids @> array[$2]) order by number"
+            )))
+            .bind(pid)
+            .bind(root)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let list = |f: CaseFilter, query: Option<String>| {
+        let store = store.clone();
+        async move {
+            let mut out = Vec::new();
+            let mut before = None;
+            loop {
+                let page = store
+                    .list_cases(
+                        pid,
+                        &CaseQuery {
+                            filter: f.clone(),
+                            query: query.clone(),
+                            before,
+                            limit: 500,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                out.extend(page.items.iter().map(|c| c.number));
+                match page.next {
+                    Some(n) => before = Some(n),
+                    None => break,
+                }
+            }
+            out
+        }
+    };
+    for root in [leaf, middle, tree.0, big.0] {
+        let want = reference(root, "and status = 'active'").await;
+        assert!(!want.is_empty());
+        let got = list(
+            CaseFilter {
+                folder_ids: Some(vec![root]),
+                recursive: Some(true),
+                statuses: Some(vec![CaseStatus::Active]),
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+        assert_eq!(got, want, "filter of {root}");
+        let got = list(
+            CaseFilter::default(),
+            Some(format!("folder in subtree(\"{root}\") and status = active")),
+        )
+        .await;
+        assert_eq!(got, want, "query of {root}");
+        let v = store
+            .validate_query(
+                pid,
+                QueryEntity::Cases,
+                &format!("folder = subtree(\"{root}\") and status = active"),
+                &who("alice"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            v.count,
+            Some(want.len().min(10_000) as i64),
+            "count of {root}"
+        );
+    }
+    let outside = list(
+        CaseFilter::default(),
+        Some(format!(
+            "not folder in [subtree(\"{middle}\"), \"{}\"]",
+            s.other
+        )),
+    )
+    .await;
+    let inside = reference(middle, "").await;
+    let (total, other): (i64, i64) = sqlx::query_as(
+        "select count(*), count(*) filter (where folder_id = $2) from cases \
+         where project_id = $1 and archived_at is null",
+    )
+    .bind(pid)
+    .bind(s.other)
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        outside.len() + inside.len() + other as usize,
+        total as usize
+    );
+    let inside: std::collections::HashSet<i64> = inside.into_iter().collect();
+    assert!(outside.iter().all(|n| !inside.contains(n)));
+
+    // The plan of a leaf's page: the folder index, not the number order of the project.
+    let plan = |root: Uuid| {
+        let pool = db.pool.clone();
+        let mut q = tm::query::from_filter(&CaseFilter {
+            folder_ids: Some(vec![root]),
+            recursive: Some(true),
+            statuses: Some(vec![CaseStatus::Active]),
+            ..Default::default()
+        });
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            tm::query::compile::expand_subtrees(&mut conn, pid, &mut q)
+                .await
+                .unwrap();
+            let mut qb = sqlx::QueryBuilder::new(
+                "explain (costs off) select c.id from cases c where c.project_id = ",
+            );
+            qb.push_bind(pid).push(" and c.archived_at is null");
+            tm::query::compile::push_query(&mut qb, pid, &q);
+            qb.push(" order by c.number limit 51");
+            let sql = qb.sql().as_str().to_string();
+            let plan: Vec<String> = qb
+                .build_query_scalar()
+                .persistent(false)
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+            (sql, plan.join("\n"))
+        }
+    };
+    let (sql, text) = plan(leaf).await;
+    assert!(!sql.contains("case_folders"), "{sql}");
+    assert!(text.contains("cases_folder"), "{text}");
+    assert!(!text.contains("cases_number_unique"), "{text}");
+    let (sql, _) = plan(big.0).await;
+    assert!(
+        sql.contains("case_folders"),
+        "a subtree of more than {} folders keeps the subquery: {sql}",
+        tm::query::compile::MAX_SUBTREE_FOLDERS
+    );
+}
+
+/// `hasParameters` reads the partial index `cases_parameters` instead of the body of every case
+/// the other conditions leave, and matches the same cases.
+#[tokio::test]
+async fn has_parameters_reads_the_partial_index() {
+    let Some((db, store)) = TestDb::migrated().await else {
+        return;
+    };
+    let s = seed(&store, &db.pool, "par").await;
+    let pid = s.p.id;
+    exec(
+        &db.pool,
+        "insert into cases (id, project_id, number, name, status, origin, body, tags) \
+         select gen_random_uuid(), $1, 100 + g, 'Case ' || g, 'active', 'ui', \
+           case when g % 40 = 0 then '{\"steps\": [], \"parameters\": {\"columns\": [\"a\"], \"rows\": []}}'::jsonb \
+             else '{\"steps\": []}'::jsonb end, \
+           case when g % 3 = 0 then array['smoke'] else array['api'] end \
+         from generate_series(1, 20000) g",
+        pid,
+    )
+    .await;
+    sqlx::query("analyze cases")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    for (q, sql) in [
+        (
+            "hasParameters = true and tag = smoke",
+            "body ? 'parameters' and tags @> '{smoke}'",
+        ),
+        (
+            "hasParameters = false and tag = smoke",
+            "not (body ? 'parameters') and tags @> '{smoke}'",
+        ),
+        (
+            "not hasParameters = true or number < 3",
+            "(not (body ? 'parameters') or number < 3)",
+        ),
+    ] {
+        let want: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select number from cases where project_id = $1 and archived_at is null and {sql} order by number"
+        )))
+        .bind(pid)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let v = store
+            .validate_query(pid, QueryEntity::Cases, q, &who("alice"))
+            .await
+            .unwrap();
+        assert_eq!(v.count, Some(want.len().min(10_000) as i64), "{q}");
+        let got = numbers(&store, pid, q, "alice").await.unwrap();
+        assert_eq!(got, want.into_iter().take(100).collect::<Vec<_>>(), "{q}");
+    }
+    let mut q =
+        tm::query::parse(QueryEntity::Cases, "hasParameters = false and tag = smoke").unwrap();
+    let mut conn = db.pool.acquire().await.unwrap();
+    tm::query::compile::resolve(&mut conn, pid, &mut q, &who("alice"))
+        .await
+        .unwrap();
+    let mut qb = sqlx::QueryBuilder::new(
+        "explain (costs off) select c.id from cases c where c.project_id = ",
+    );
+    qb.push_bind(pid).push(" and c.archived_at is null");
+    tm::query::compile::push_query(&mut qb, pid, &q);
+    qb.push(" order by c.number limit 51");
+    let plan: Vec<String> = qb
+        .build_query_scalar()
+        .persistent(false)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+    let text = plan.join("\n");
+    assert!(text.contains("cases_parameters"), "{text}");
+}

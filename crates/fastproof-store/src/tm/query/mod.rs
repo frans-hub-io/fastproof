@@ -386,6 +386,9 @@ impl Store {
             }
             Err(e) => return Err(e),
         }
+        if entity == QueryEntity::Cases {
+            compile::expand_subtrees(&mut tx, project_id, &mut q).await?;
+        }
         let mut qb: QueryBuilder<Postgres> = if entity == QueryEntity::Requirements {
             let mut qb = QueryBuilder::new(
                 "select count(*) from (select 1 from requirements r where r.project_id = ",
@@ -406,7 +409,12 @@ impl Store {
         qb.push(" limit ")
             .push_bind(QUERY_COUNT_CAP + 1)
             .push(") x");
-        let n: i64 = match qb.build_query_scalar().fetch_one(&mut *tx).await {
+        let n: i64 = match qb
+            .build_query_scalar()
+            .persistent(false)
+            .fetch_one(&mut *tx)
+            .await
+        {
             Ok(n) => n,
             Err(e) if is_timeout(&e) => return Ok(invalid(timeout_error(src))),
             Err(e) => return Err(e.into()),

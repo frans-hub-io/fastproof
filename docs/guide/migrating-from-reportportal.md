@@ -119,7 +119,7 @@ shard lands in one launch. Without it, each agent run that starts a launch makes
 | Retries (`retry`, `retryOf`, pytest-rerunfailures, Playwright retries) | Attempts of one result: a failed and a passed attempt make it flaky in the run |
 | `rerun: true` | Opens the caller's earlier launch with that name again; new items become new attempts |
 | `STOPPED`, `INTERRUPTED`, `CANCELLED` | Broken with message `interrupted` |
-| ERROR log lines of a test and its steps | The error message (first line of the last one) and trace of the result |
+| ERROR log lines of a test and its steps | The error message and trace of the result: the last ERROR line is the trace, and its first line the message; for a Python traceback (pytest's `E   ` lines, or `Traceback (most recent call last):`) the exception line instead (`RuntimeError: setup exploded`), and for a pytest skip its reason |
 | Files of log lines | Attachments of the result or step that wrote the line |
 | `issue` on finish (`pb001`, `ab001`, … from `GET settings`) | Triage with that defect type when the token has `results:triage`; otherwise a label `rp.issue` with the defect group. External issues become issue links |
 

@@ -21,6 +21,8 @@ pub const MAX_RETRIES: i32 = 3;
 pub const UPLOAD_WAIT_SECONDS: i64 = 15;
 /// Launches the first enable queues per project.
 pub const BACKFILL_PER_PROJECT: i64 = 20;
+/// Milliseconds between the due times of a project's backfill launches (newest first).
+pub const BACKFILL_STEP_MS: i64 = 10;
 /// Days after which open suggestions expire.
 pub const SUGGESTION_DAYS: i64 = 30;
 /// Days after which signals never matched to an attempt are deleted.
@@ -89,9 +91,10 @@ fn queue_row(r: QueueRow) -> AnalysisLaunchRow {
 impl Store {
     /// Reads `launch.finished` events after the `analysis` cursor (older than `settle`) and
     /// queues the launches (`reason finished`); a launch queued again (finished again, merged,
-    /// late results) goes back to `queued` with its reason kept. Launches held by another
-    /// transaction wait in the cursor's `pending` list. When the cursor is created (the first
-    /// enable), the newest finished launches of every project are queued as `backfill`.
+    /// late results) goes back to `queued` with its reason kept (a backfill row becomes
+    /// `finished`). Launches held by another transaction wait in the cursor's `pending` list.
+    /// When the cursor is created (the first enable), the newest finished launches of every
+    /// project are queued as `backfill`.
     /// `None` when another replica holds the cursor.
     pub async fn consume_analysis_launches(
         &self,
@@ -155,23 +158,31 @@ impl Store {
     }
 
     /// Queues the newest `per_project` finished launches of every project (`reason backfill`);
-    /// launches already in the queue are left as they are.
+    /// launches already in the queue are left as they are. The n-th newest launch of a project
+    /// is due [`BACKFILL_STEP_MS`] × (n − 1) after now, so the backfill takes the newest launch of
+    /// every project first, then the second newest, and so on: one project's 20 launches do not
+    /// hold the others back.
     pub async fn enqueue_recent_launches(&self, per_project: i64) -> anyhow::Result<u64> {
         Ok(sqlx::query(
-            "insert into analysis_launches (launch_id, project_id, reason) \
-             select id, project_id, 'backfill' from (select l.id, l.project_id, \
+            "insert into analysis_launches (launch_id, project_id, reason, due_at) \
+             select id, project_id, 'backfill', now() + make_interval(secs => (n - 1) * $2) \
+             from (select l.id, l.project_id, \
                row_number() over (partition by l.project_id order by l.created_at desc, l.id desc) as n \
                from launches l join projects p on p.id = l.project_id and p.deleted_at is null \
                where l.status = 'finished' and l.merged_into is null) x \
              where n <= $1 order by id on conflict (launch_id) do nothing",
         )
         .bind(per_project)
+        .bind(BACKFILL_STEP_MS as f64 / 1000.0)
         .execute(&self.pool)
         .await?
         .rows_affected())
     }
 
-    /// Claims the oldest due launch (or one whose worker died) for `lease`. A launch with
+    /// Claims a due launch (or one whose worker died) for `lease`: launches queued because they
+    /// finished or were recomputed first, oldest due first, and only then the backfill of the
+    /// first enable or an upgrade (in its own due order, see
+    /// [`Store::enqueue_recent_launches`]), so new launches never wait behind it. A launch with
     /// uploads still queued or processing, or with results of ReportPortal agents still being
     /// written (within [`Store::rp_settle_bound`]), is passed over and becomes due again in 15 s.
     pub async fn claim_analysis_launch(
@@ -198,7 +209,7 @@ impl Store {
                    and u.status in ('queued', 'processing')) or {} \
                  from analysis_launches a \
                  where (a.state = 'queued' and a.due_at <= now()) or (a.state = 'running' and a.lease_until < now()) \
-                 order by a.due_at, a.launch_id limit 1 for update of a skip locked",
+                 order by a.reason = 'backfill', a.due_at, a.launch_id limit 1 for update of a skip locked",
                 crate::rp::rp_settling_sql("a.launch_id", "$1::double precision")
             )))
             .bind(self.rp_settle_bound().as_secs_f64())

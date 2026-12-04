@@ -2718,6 +2718,10 @@ pub struct ReplicaLevel {
     pub version: String,
     pub started_at: DateTime<Utc>,
     pub seen_at: DateTime<Utc>,
+    /// The roles the replica runs (`api`, `ingest`, `writer`, `sink`, `scheduler`,
+    /// `analysis`); empty for replicas of 0.2.0-rc.1 and earlier.
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 /// `GET /api/v1/admin/replicas`: replicas seen within a day and whether new formats may be

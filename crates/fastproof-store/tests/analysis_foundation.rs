@@ -249,6 +249,7 @@ async fn upgrade_from_the_tm_level_keeps_data_and_queries() {
         applied,
         std::iter::once(920)
             .chain(1000..=1012)
+            .chain([1020])
             .collect::<Vec<i64>>()
     );
     fastproof_store::check_schema(&db.pool).await.unwrap();
@@ -1671,4 +1672,123 @@ async fn launches_and_tasks_that_stop_their_workers_are_failed_not_claimed_forev
         task.error.as_deref(),
         Some(fastproof_store::analysis::queue::TASK_WORKER_LOST)
     );
+}
+
+/// Upgrade test of 0.2.0-rc.1: after the upgrade the analysis role queued the newest 20 launches of
+/// every project as `backfill`, all due at once, and claimed the oldest due row first, so the
+/// launches finished after the upgrade waited 8 minutes behind 143 backfill launches. Now
+/// finished and recomputed launches are claimed before any backfill row, the backfill takes the
+/// newest launch of every project before the second newest of any, and a backfill launch that
+/// finishes again moves to the normal lane.
+#[tokio::test]
+async fn new_launches_are_analysed_before_the_backfill() {
+    let Some((db, store)) = TestDb::migrated().await else {
+        return;
+    };
+    let lease = Duration::from_secs(60);
+    let a = project(&store, "bfa").await;
+    let b = project(&store, "bfb").await;
+    let mut old_a = Vec::new();
+    for _ in 0..3 {
+        old_a.push(launch(&db, &a, "finished").await.0);
+    }
+    let mut old_b = Vec::new();
+    for _ in 0..2 {
+        old_b.push(launch(&db, &b, "finished").await.0);
+    }
+    let n = store
+        .consume_analysis_launches("analysis", Duration::ZERO, 500)
+        .await
+        .unwrap();
+    assert_eq!(n, Some(0));
+    for id in old_a.iter().chain(&old_b) {
+        let row = store.analysis_launch_row(*id).await.unwrap().unwrap();
+        assert_eq!(row.reason, QueueReason::Backfill);
+    }
+    let emit = |key: String, id: Uuid| {
+        let pool = db.pool.clone();
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            fastproof_store::events::emit(
+                &mut conn,
+                "launch.finished",
+                Some(&key),
+                json!({"id": id}),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    // Two launches finish after the upgrade, one of each project; one more is recomputed.
+    let new_b = launch(&db, &b, "finished").await.0;
+    let new_a = launch(&db, &a, "finished").await.0;
+    emit(b.key.clone(), new_b).await;
+    emit(a.key.clone(), new_a).await;
+    store
+        .consume_analysis_launches("analysis", Duration::ZERO, 500)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .enqueue_analysis_launch(a.id, old_a[0], QueueReason::Recompute, Duration::ZERO)
+            .await
+            .unwrap()
+    );
+    // The oldest backfill launch of `b` finishes again (a late merge): it leaves the backfill.
+    emit(b.key.clone(), old_b[0]).await;
+    store
+        .consume_analysis_launches("analysis", Duration::ZERO, 500)
+        .await
+        .unwrap();
+    let row = store.analysis_launch_row(old_b[0]).await.unwrap().unwrap();
+    assert_eq!(row.reason, QueueReason::Finished);
+    // Every backfill row is due by now.
+    sqlx::query("update analysis_launches set due_at = due_at - interval '1 minute'")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let mut order = Vec::new();
+    while let Some(c) = store.claim_analysis_launch("w", lease).await.unwrap() {
+        order.push(c.launch_id);
+        assert!(
+            store
+                .finish_analysis_launch(c.launch_id, "w", &LaunchSteps::default(), None)
+                .await
+                .unwrap()
+        );
+    }
+    assert_eq!(order.len(), 7, "{order:?}");
+    let first: std::collections::HashSet<Uuid> = order[..4].iter().copied().collect();
+    assert_eq!(
+        first,
+        [new_a, new_b, old_a[0], old_b[0]].into_iter().collect(),
+        "finished and recomputed launches first: {order:?}"
+    );
+    // Then the backfill, the newest launch of every project before the next one of any (by
+    // launch id alone the two launches of `a` would come first).
+    let newest: std::collections::HashSet<Uuid> = order[4..6].iter().copied().collect();
+    assert_eq!(
+        newest,
+        [old_a[2], old_b[1]].into_iter().collect(),
+        "{order:?}"
+    );
+    assert_eq!(order[6], old_a[1], "{order:?}");
+
+    // Roles of the replicas (the bench guard counts only those that serve the API).
+    store
+        .replica_heartbeat_roles("r-api", "0.3.0", &["api", "scheduler"])
+        .await
+        .unwrap();
+    store.replica_heartbeat("r-old", "0.3.0").await.unwrap();
+    let levels = store.replica_levels().await.unwrap();
+    let roles = |i: &str| {
+        levels
+            .iter()
+            .find(|r| r.instance == i)
+            .map(|r| r.roles.clone())
+            .unwrap()
+    };
+    assert_eq!(roles("r-api"), vec!["api".to_string(), "scheduler".into()]);
+    assert!(roles("r-old").is_empty());
 }

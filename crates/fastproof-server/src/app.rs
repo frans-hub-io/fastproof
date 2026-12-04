@@ -692,15 +692,27 @@ async fn start_inner(cfg: Config, pool: PgPool, boot: Boot) -> anyhow::Result<Ru
 /// How often every replica records its test-management level.
 pub const REPLICA_HEARTBEAT: Duration = Duration::from_secs(30);
 
-/// Per-replica task (every role): records this replica's test-management level every
+/// Per-replica task (every role): records this replica's test-management level and roles every
 /// [`REPLICA_HEARTBEAT`]; the first time the gate for new formats is seen open, queues the
 /// `last_status` backfill of every project that has none yet.
 async fn replica_level(s: AppState, stop: CancellationToken) {
     let mut backfilled = false;
+    let r = &s.cfg.roles;
+    let roles: Vec<&str> = [
+        (r.api, "api"),
+        (r.ingest, "ingest"),
+        (r.writer, "writer"),
+        (r.sink, "sink"),
+        (r.scheduler, "scheduler"),
+        (r.analysis, "analysis"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect();
     loop {
         if let Err(e) = s
             .store
-            .replica_heartbeat(&s.instance, env!("CARGO_PKG_VERSION"))
+            .replica_heartbeat_roles(&s.instance, env!("CARGO_PKG_VERSION"), &roles)
             .await
         {
             tracing::warn!(error = %format!("{e:#}"), "recording the replica level failed");

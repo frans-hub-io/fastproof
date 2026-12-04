@@ -18,7 +18,7 @@ function scopeSummary(s: CoverageScope, launches: number): string {
     case 'window':
       return `Newest results of the last ${String(s.days ?? 30)} days${s.branch ? `, branch ${s.branch}` : ''}${s.environment ? `, environment ${s.environment}` : ''} (${n})`;
     default:
-      return `Newest result of each case (${n})`;
+      return 'Newest result of each case';
   }
 }
 

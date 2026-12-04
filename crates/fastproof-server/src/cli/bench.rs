@@ -40,9 +40,10 @@ pub struct BenchGuard {
     /// command line, so a shell that points at production does not get loaded by accident.
     #[arg(long)]
     pub yes: bool,
-    /// Run even when the server has more than one running replica (`GET
-    /// /api/v1/admin/replicas`), or when the token may not read them. A shared deployment
-    /// with several replicas is most likely not a test server.
+    /// Run even when more than one running replica serves the API (`GET
+    /// /api/v1/admin/replicas`, replicas with the `api` role; pods of the other roles do not
+    /// count), or when the token may not read them. A shared deployment with several API
+    /// replicas is most likely not a test server.
     #[arg(long)]
     pub allow_multi_replica: bool,
 }
@@ -71,7 +72,7 @@ pub fn bench_url_env(cli: Option<String>, guard: &BenchGuard) -> anyhow::Result<
     bench_url(cli, std::env::var("FASTPROOF_URL").ok(), guard)
 }
 
-/// Refuses a server with more than one replica seen within the last two minutes, or whose
+/// Refuses a server with more than one API replica seen within the last two minutes, or whose
 /// replicas the token may not read (`settings:write`), unless `--allow-multi-replica`.
 pub async fn check_target(client: &Client, guard: &BenchGuard) -> anyhow::Result<()> {
     if guard.allow_multi_replica {
@@ -84,27 +85,39 @@ pub async fn check_target(client: &Client, guard: &BenchGuard) -> anyhow::Result
              single-replica test server. Use a token with settings:write, or pass --allow-multi-replica"
         )
     })?;
-    let now = chrono::Utc::now();
-    let live = v["replicas"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|r| r["seenAt"].as_str())
-                .filter_map(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                .filter(|t| {
-                    (now - t.with_timezone(&chrono::Utc)).num_seconds()
-                        <= fastproof_store::replica::SEEN_WINDOW_SECONDS
-                })
-                .count()
-        })
-        .unwrap_or(0);
+    let live = api_replicas(&v, chrono::Utc::now());
     if live > 1 {
         bail!(
-            "the server runs {live} replicas, so it is most likely a shared deployment, not a test \
-             server; pass --allow-multi-replica to run the bench against it anyway"
+            "the server runs {live} replicas that serve the API, so it is most likely a shared \
+             deployment, not a test server; pass --allow-multi-replica to run the bench against it anyway"
         );
     }
     Ok(())
+}
+
+/// Replicas of a `GET /api/v1/admin/replicas` answer seen within the last two minutes that
+/// serve the API: those with the `api` role, and those of builds that do not report roles.
+pub fn api_replicas(v: &Value, now: chrono::DateTime<chrono::Utc>) -> usize {
+    v["replicas"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|r| {
+                    r["seenAt"]
+                        .as_str()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .is_some_and(|t| {
+                            (now - t.with_timezone(&chrono::Utc)).num_seconds()
+                                <= fastproof_store::replica::SEEN_WINDOW_SECONDS
+                        })
+                })
+                .filter(|r| match r["roles"].as_array() {
+                    Some(roles) if !roles.is_empty() => roles.iter().any(|x| x == "api"),
+                    _ => true,
+                })
+                .count()
+        })
+        .unwrap_or(0)
 }
 
 /// Scenarios of `fastproof bench`.
@@ -513,6 +526,31 @@ pub async fn run(a: BenchArgs) -> anyhow::Result<BenchReport> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An upgrade test of 0.2.0-rc.1: with split roles (api 1, writer 1, ingest, sink, analysis)
+    /// the guard counted 5 replicas and always refused.
+    #[test]
+    fn only_api_replicas_count() {
+        let now = chrono::Utc::now();
+        let seen = now.to_rfc3339();
+        let old = (now - chrono::Duration::seconds(600)).to_rfc3339();
+        let v = json!({"replicas": [
+            {"instance": "api-1", "seenAt": seen, "roles": ["api"]},
+            {"instance": "w-1", "seenAt": seen, "roles": ["writer"]},
+            {"instance": "i-1", "seenAt": seen, "roles": ["ingest"]},
+            {"instance": "s-1", "seenAt": seen, "roles": ["sink", "scheduler"]},
+            {"instance": "a-1", "seenAt": seen, "roles": ["analysis"]},
+            {"instance": "api-gone", "seenAt": old, "roles": ["api"]},
+        ]});
+        assert_eq!(api_replicas(&v, now), 1);
+        let v = json!({"replicas": [
+            {"instance": "all-1", "seenAt": seen, "roles": ["api", "writer"]},
+            {"instance": "legacy", "seenAt": seen},
+            {"instance": "legacy-2", "seenAt": seen, "roles": []},
+        ]});
+        assert_eq!(api_replicas(&v, now), 3, "replicas without roles count");
+        assert_eq!(api_replicas(&json!({}), now), 0);
+    }
 
     #[test]
     fn plan_is_realistic() {

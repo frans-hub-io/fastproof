@@ -41,7 +41,7 @@
       "name": "tests/test_basic.py::TestNested::test_in_class_fail",
       "fullName": "tests/test_basic.py:TestNested.test_in_class_fail",
       "status": "failed",
-      "message": "self = <test_basic.TestNested object at 0xffff91d56cd0>",
+      "message": "KeyError: 'missing'",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic.py:TestNested"
@@ -53,7 +53,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "self = <test_basic.TestNested object at 0xffff91d56cd0>",
+          "error": "KeyError: 'missing'",
           "steps": [],
           "attachments": []
         }
@@ -89,7 +89,7 @@
       "name": "tests/test_basic.py::test_flaky",
       "fullName": "tests/test_basic.py:test_flaky",
       "status": "passed",
-      "message": "@pytest.mark.flaky(reruns=2)",
+      "message": "AssertionError: assert 1 >= 2",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -103,7 +103,7 @@
         {
           "no": 1,
           "status": "passed",
-          "error": "@pytest.mark.flaky(reruns=2)",
+          "error": "AssertionError: assert 1 >= 2",
           "steps": [],
           "attachments": []
         }
@@ -116,7 +116,7 @@
       "name": "tests/test_basic.py::test_known_defect",
       "fullName": "tests/test_basic.py:test_known_defect",
       "status": "failed",
-      "message": "@pytest.mark.issue(reason=\"tracked defect\", issue_id=\"PROJ-123\", issue_type=\"PB\")",
+      "message": "AssertionError: defect",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -133,7 +133,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "@pytest.mark.issue(reason=\"tracked defect\", issue_id=\"PROJ-123\", issue_type=\"PB\")",
+          "error": "AssertionError: defect",
           "steps": [],
           "attachments": []
         }
@@ -224,7 +224,7 @@
       "name": "tests/test_basic.py::test_param[5-5]",
       "fullName": "tests/test_basic.py:test_param",
       "status": "failed",
-      "message": "a = 5, b = 5",
+      "message": "ValueError: equal",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -239,7 +239,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "a = 5, b = 5",
+          "error": "ValueError: equal",
           "steps": [],
           "attachments": []
         }
@@ -252,7 +252,7 @@
       "name": "tests/test_basic.py::test_setup_error",
       "fullName": "tests/test_basic.py:test_setup_error",
       "status": "failed",
-      "message": "@pytest.fixture",
+      "message": "RuntimeError: setup exploded",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -264,7 +264,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "@pytest.fixture",
+          "error": "RuntimeError: setup exploded",
           "steps": [],
           "attachments": []
         }
@@ -277,7 +277,7 @@
       "name": "tests/test_basic.py::test_skipped",
       "fullName": "tests/test_basic.py:test_skipped",
       "status": "skipped",
-      "message": "('/home/runner/work/example/py/proj/tests/test_basic.py', 15, 'Skipped: not today')",
+      "message": "Skipped: not today",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -291,7 +291,7 @@
         {
           "no": 1,
           "status": "skipped",
-          "error": "('/home/runner/work/example/py/proj/tests/test_basic.py', 15, 'Skipped: not today')",
+          "error": "Skipped: not today",
           "steps": [],
           "attachments": []
         }
@@ -304,7 +304,7 @@
       "name": "tests/test_basic.py::test_teardown_error",
       "fullName": "tests/test_basic.py:test_teardown_error",
       "status": "failed",
-      "message": "@pytest.fixture",
+      "message": "RuntimeError: teardown exploded",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -316,7 +316,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "@pytest.fixture",
+          "error": "RuntimeError: teardown exploded",
           "steps": [],
           "attachments": []
         }
@@ -329,7 +329,7 @@
       "name": "tests/test_basic.py::test_xfail",
       "fullName": "tests/test_basic.py:test_xfail",
       "status": "skipped",
-      "message": "@pytest.mark.xfail(reason=\"known\")",
+      "message": "AssertionError: assert False",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_basic"
@@ -341,7 +341,7 @@
         {
           "no": 1,
           "status": "skipped",
-          "error": "@pytest.mark.xfail(reason=\"known\")",
+          "error": "AssertionError: assert False",
           "steps": [],
           "attachments": []
         }
@@ -384,7 +384,7 @@
       "name": "tests/test_logs.py::test_attachment_then_fail",
       "fullName": "tests/test_logs.py:test_attachment_then_fail",
       "status": "failed",
-      "message": "rp_logger = <RPLogger rp-recording (DEBUG)>",
+      "message": "AssertionError: failed after attachment",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_logs"
@@ -396,7 +396,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "rp_logger = <RPLogger rp-recording (DEBUG)>",
+          "error": "AssertionError: failed after attachment",
           "steps": [],
           "attachments": [
             "log.txt text 2048"
@@ -440,7 +440,7 @@
       "name": "tests/test_logs.py::test_multiline_trace",
       "fullName": "tests/test_logs.py:test_multiline_trace",
       "status": "failed",
-      "message": "def test_multiline_trace():",
+      "message": "RuntimeError: deep",
       "flakyInRun": false,
       "suitePath": [
         "tests/test_logs"
@@ -452,7 +452,7 @@
         {
           "no": 1,
           "status": "failed",
-          "error": "def test_multiline_trace():",
+          "error": "RuntimeError: deep",
           "steps": [],
           "attachments": []
         }

@@ -49,6 +49,7 @@ async fn bench_tm_runs_every_phase() {
         samples: 5,
         parallel: 4,
         read_parallel: 2,
+        heavy_parallel: 4,
         wait_timeout: 120,
         shared_steps: 12,
         shared_hot_cases: 8,
@@ -125,9 +126,9 @@ async fn bench_tm_runs_every_phase() {
     }
 }
 
-/// Review B-L5: the bench refuses a server with more than one running replica unless
+/// Review B-L5: the bench refuses a server with more than one running API replica unless
 /// `--allow-multi-replica`, and a token that may not read the replicas, before it writes
-/// anything.
+/// anything. Pods of the other roles do not count (upgrade test of 0.2.0-rc.1).
 #[tokio::test]
 async fn bench_tm_refuses_a_shared_server() {
     let Some(db) = TestDb::new().await else {
@@ -155,6 +156,38 @@ async fn bench_tm_refuses_a_shared_server() {
         v.extend_from_slice(extra);
         P::try_parse_from(v).unwrap().a
     };
+    // Pods of the other roles (split roles) do not count: only replicas that serve the API.
+    sqlx::query(
+        "insert into replica_levels (instance, tm_level, version, started_at, seen_at, analysis_level, roles) \
+         values ('w-1', 2, 'test', now(), now(), 1, '{writer}'), ('i-1', 2, 'test', now(), now(), 1, '{ingest}'), \
+           ('s-1', 2, 'test', now(), now(), 1, '{sink,scheduler}'), ('a-1', 2, 'test', now(), now(), 1, '{analysis}')",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let client = fastproof_server::cli::client::Client::new(&s.base, ADMIN_TOKEN).unwrap();
+    fastproof_server::cli::bench::check_target(&client, &Default::default())
+        .await
+        .unwrap();
+    let v: serde_json::Value = client
+        .send(
+            client
+                .request(reqwest::Method::GET, "api/v1/admin/replicas")
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let own = v["replicas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| !["w-1", "i-1", "s-1", "a-1"].contains(&r["instance"].as_str().unwrap()));
+    if let Some(own) = own {
+        assert!(
+            own["roles"].as_array().unwrap().iter().any(|r| r == "api"),
+            "{own}"
+        );
+    }
     sqlx::query(
         "insert into replica_levels (instance, tm_level, version, started_at, seen_at, analysis_level) \
          values ('other-a', 2, 'test', now(), now(), 1), ('other-b', 2, 'test', now(), now(), 1) \

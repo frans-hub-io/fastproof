@@ -7419,6 +7419,11 @@ export interface components {
              */
             analysisLevel: number;
             instance: string;
+            /**
+             * @description The roles the replica runs (`api`, `ingest`, `writer`, `sink`, `scheduler`,
+             *     `analysis`); empty for replicas of 0.2.0-rc.1 and earlier.
+             */
+            roles?: string[];
             /** Format: date-time */
             seenAt: string;
             /** Format: date-time */

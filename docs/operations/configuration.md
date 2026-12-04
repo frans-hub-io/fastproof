@@ -148,7 +148,9 @@ A search backend other than `postgres` needs the matching sink, because the sink
 
 The `analysis` role analyses finished launches in the background. It does nothing until
 `FASTPROOF_ANALYSIS=on`; `FASTPROOF_ROLES=all` includes it. Every variable is checked at start and an error names
-it.
+it. Launches that finished or were recomputed are analysed first, in the order they became due; the newest 20
+launches per project that turning analysis on queues (the backfill) come after them, the newest launch of every
+project first.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -297,7 +299,7 @@ and its maximum are listed in [Limits](limits.md#test-management). Two more deci
 written while replicas of an older version run: `FASTPROOF_TM_GATE` (`auto`, `open` or `closed`; `open` for an
 installation with one replica) and `FASTPROOF_TM_GATE_SETTLE_SECONDS` (default `600`); see
 [Upgrading](upgrading.md#test-management-gate-and-review). `GET /api/v1/admin/replicas` shows the
-levels of the running replicas and the state of the gate. Code sync and the backfill of cases run on the replicas with the
+levels and roles of the running replicas and the state of the gate. Code sync and the backfill of cases run on the replicas with the
 `scheduler` role (jobs `cases.sync` and `cases.backfill`). Import and export jobs start on the replica that
 received the request and are picked up by the job `cases.jobs` (also on `scheduler` replicas) when that replica
 is busy or stopped; their files are kept in the blob store under `tm-jobs/` until the job is over (exports: 24
@@ -474,7 +476,7 @@ lists every option.
 | `gate` | Print the quality gate of a launch; exit `0` passed, `1` failed, `2` error or still pending (`--wait 10m` waits while it is pending) |
 | `testplan` | Print an Allure `testplan.json` of chosen tests, so Allure adapters and the FastProof reporters run only those: the failed ones of a launch (`--from-launch <id> --status failed,broken`), the automated cases of a [test plan](../guide/manual-runs.md) (`--plan <id>`) or of a launch started from one (`--launch <externalId>`) |
 | `cases export`, `cases import` | Export test cases as CSV or NDJSON (`--format`, `--out`); import a file, as a dry run unless `--apply` is given (see [Importing test cases](../guide/importing-test-cases.md)) |
-| `bench` | Generate launches, results and log lines against a server and measure throughput and end-to-end lag (see [Scaling](scaling.md#benchmark)). Like `bench tm` and `bench analysis` it needs `--url` on the command line (`FASTPROOF_URL` only with `--yes`) and refuses a server with more than one running replica, or whose replicas the token may not read, unless `--allow-multi-replica` |
+| `bench` | Generate launches, results and log lines against a server and measure throughput and end-to-end lag (see [Scaling](scaling.md#benchmark)). Like `bench tm` and `bench analysis` it needs `--url` on the command line (`FASTPROOF_URL` only with `--yes`) and refuses a server with more than one running replica that serves the API (role `api`), or whose replicas the token may not read, unless `--allow-multi-replica` |
 | `bench tm` | Load test management (cases with shared steps and parameters, versions, code sync, reads, a plan launch run by virtual testers, export, a TestRail CSV import, requirements with links and coverage, FPQL, a launch with iterations, review) in a new project and print p50/p95/max per operation against the lab targets; the project is deleted afterwards unless `--keep` (see [Scaling](scaling.md#test-management)) |
 | `version` | Print the version |
 

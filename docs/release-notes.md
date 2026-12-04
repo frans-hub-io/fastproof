@@ -1,5 +1,40 @@
 # Release notes
 
+## Unreleased
+
+Read [Upgrading](operations/upgrading.md#unreleased) first: the release adds migration `1020`, and the error
+messages of ReportPortal pytest results change, which splits some unique errors once.
+
+- **Error messages of Python results from ReportPortal agents.** The pytest agent logs the pytest traceback as
+  the ERROR line, and its first line is source code (`def test_fail():`, `@pytest.fixture`, `self = <...>`), so
+  that line became the error message and the fingerprint: a setup error and a teardown error were one unique
+  error and one cluster. The message is now the exception line: the first line of the last block of pytest's
+  `E   ` lines, with the exception type put in front when pytest leaves it out (`AssertionError: assert 0 >= 2`,
+  as `allure-pytest` reports it); for a plain Python traceback (`Traceback (most recent call last):`) the line
+  after the last frame; for a skip, its reason (`Skipped: not today`). The whole text stays the trace. Messages
+  of the Java, JavaScript and Robot Framework agents do not change.
+- **New launches are analysed before the upgrade backfill.** When analysis is first turned on (or comes with an
+  upgrade), the newest 20 finished launches of every project are queued as `backfill`. They were all due at
+  once and the oldest was claimed first, so launches finished after the upgrade waited behind the whole
+  backfill (8 minutes behind 143 launches in an upgrade test; hours with hundreds of projects). Launches queued
+  because they finished or were recomputed are now claimed before any backfill row, the backfill takes the
+  newest launch of every project before the second newest of any, and a backfill launch that finishes again
+  (a merge, late results) moves to the normal lane.
+- **Replicas report their roles.** `GET /api/v1/admin/replicas` lists the roles of every replica (`roles`:
+  `api`, `ingest`, `writer`, `sink`, `scheduler`, `analysis`; empty for replicas of older versions). Migration
+  `1020` adds the column.
+- **The bench guard counts only API replicas.** `fastproof bench`, `bench tm` and `bench analysis` refused every
+  installation with `roles.split` (the chart's Kafka setup), because they counted the pods of every role. They
+  now refuse only when more than one replica that serves the API (role `api`, or a replica of an older version
+  that does not report roles) was seen in the last two minutes.
+- **`bench tm` stays within the heavy-query slots.** The plan coverage loop sent `--read-parallel` requests at
+  once, and a caller may run only 4 heavy queries (`FASTPROOF_HEAVY_QUERIES_PER_CALLER`), so with
+  `--read-parallel 8` most of them failed with `429`. The loop now sends at most `--heavy-parallel` requests at
+  once (default 4, or `FASTPROOF_HEAVY_QUERIES_PER_CALLER` when set where the bench runs) and sends a `429` again
+  after its `Retry-After` (up to 5 times); the report counts the retried requests.
+- **Coverage page.** The default scope no longer says "(0 launches)": it counts the last result of each case,
+  not launches.
+
 ## 0.2.0-rc.1
 
 Published as `docker.io/franshub/fastproof:0.2.0-rc.1` for `linux/amd64` and `linux/arm64`; Helm chart

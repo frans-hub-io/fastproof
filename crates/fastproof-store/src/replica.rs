@@ -114,10 +114,22 @@ impl Store {
     /// Records that this replica runs at [`TM_LEVEL`] and [`ANALYSIS_LEVEL`] (upsert by
     /// instance) and forgets rows not seen for a day.
     pub async fn replica_heartbeat(&self, instance: &str, version: &str) -> anyhow::Result<()> {
+        self.replica_heartbeat_roles(instance, version, &[]).await
+    }
+
+    /// [`Store::replica_heartbeat`] with the roles the replica runs (`api`, `writer`, ...).
+    pub async fn replica_heartbeat_roles(
+        &self,
+        instance: &str,
+        version: &str,
+        roles: &[&str],
+    ) -> anyhow::Result<()> {
+        let roles: Vec<String> = roles.iter().take(16).map(|r| crate::no_nul(r)).collect();
         sqlx::query(
-            "insert into replica_levels (instance, tm_level, version, analysis_level) values ($1, $2, $3, $4) \
+            "insert into replica_levels (instance, tm_level, version, analysis_level, roles) \
+             values ($1, $2, $3, $4, $5) \
              on conflict (instance) do update set tm_level = excluded.tm_level, version = excluded.version, \
-               analysis_level = excluded.analysis_level, \
+               analysis_level = excluded.analysis_level, roles = excluded.roles, \
                seen_at = now(), started_at = case when replica_levels.version = excluded.version \
                  then replica_levels.started_at else now() end",
         )
@@ -125,6 +137,7 @@ impl Store {
         .bind(TM_LEVEL)
         .bind(crate::no_nul(version))
         .bind(ANALYSIS_LEVEL)
+        .bind(&roles)
         .execute(&self.pool)
         .await?;
         sqlx::query("delete from replica_levels where seen_at < now() - make_interval(secs => $1)")
@@ -148,9 +161,17 @@ impl Store {
 
     /// Replicas seen within a day, newest first.
     pub async fn replica_levels(&self) -> anyhow::Result<Vec<ReplicaLevel>> {
-        type Row = (String, i32, String, DateTime<Utc>, DateTime<Utc>, i32);
+        type Row = (
+            String,
+            i32,
+            String,
+            DateTime<Utc>,
+            DateTime<Utc>,
+            i32,
+            Vec<String>,
+        );
         let rows: Vec<Row> = sqlx::query_as(
-            "select instance, tm_level, version, started_at, seen_at, analysis_level from replica_levels \
+            "select instance, tm_level, version, started_at, seen_at, analysis_level, roles from replica_levels \
              order by seen_at desc, instance limit 1000",
         )
         .fetch_all(&self.pool)
@@ -158,13 +179,16 @@ impl Store {
         Ok(rows
             .into_iter()
             .map(
-                |(instance, tm_level, version, started_at, seen_at, analysis_level)| ReplicaLevel {
-                    instance,
-                    tm_level,
-                    analysis_level,
-                    version,
-                    started_at,
-                    seen_at,
+                |(instance, tm_level, version, started_at, seen_at, analysis_level, roles)| {
+                    ReplicaLevel {
+                        instance,
+                        tm_level,
+                        analysis_level,
+                        version,
+                        started_at,
+                        seen_at,
+                        roles,
+                    }
                 },
             )
             .collect())

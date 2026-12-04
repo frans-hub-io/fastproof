@@ -38,20 +38,117 @@ pub struct ErrorText {
 }
 
 impl ErrorText {
-    /// The error of an ERROR line: the first non-empty line as the message (at most
-    /// [`MAX_ERROR_MESSAGE_BYTES`]), the whole text as the trace (at most
-    /// [`MAX_ERROR_TRACE_BYTES`]).
+    /// The error of an ERROR line: the whole text as the trace (at most
+    /// [`MAX_ERROR_TRACE_BYTES`]) and one line of it as the message (at most
+    /// [`MAX_ERROR_MESSAGE_BYTES`]): the exception line of a Python traceback (see
+    /// [`python_message`]), else the first non-empty line.
     pub fn of(text: &str) -> Self {
-        let first = text
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or_default();
+        let trace = cut(text, MAX_ERROR_TRACE_BYTES);
+        let message = python_message(&trace).unwrap_or_else(|| {
+            trace
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or_default()
+                .to_string()
+        });
         Self {
-            message: cut(first, MAX_ERROR_MESSAGE_BYTES),
-            trace: cut(text, MAX_ERROR_TRACE_BYTES),
+            message: cut(&message, MAX_ERROR_MESSAGE_BYTES),
+            trace,
         }
     }
+}
+
+/// A pytest failure marker line (`E   AssertionError: ...`): `E`, at least three spaces, text.
+fn pytest_e_line(line: &str) -> Option<&str> {
+    let rest = line.strip_prefix('E')?;
+    let text = rest.trim_start_matches(' ');
+    (rest.len() - text.len() >= 3 && !text.trim().is_empty()).then(|| text.trim_end())
+}
+
+/// The exception type of a pytest location line `tests/test_a.py:12: AssertionError`.
+fn pytest_location_type(line: &str) -> Option<&str> {
+    let (path, rest) = line.trim_end().split_once(".py:")?;
+    let (lineno, name) = rest.split_once(": ")?;
+    let ident = |s: &str| {
+        s.chars()
+            .next()
+            .is_some_and(|c| c.is_alphabetic() || c == '_')
+            && s.chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+    };
+    (!path.is_empty()
+        && !path.starts_with(char::is_whitespace)
+        && !lineno.is_empty()
+        && lineno.bytes().all(|b| b.is_ascii_digit())
+        && ident(name))
+    .then_some(name)
+}
+
+/// The message of a Python failure as test agents send it (`None` for any other text):
+/// - a pytest traceback (`--tb=long`/`short`, what the ReportPortal pytest agent logs): the
+///   first line of the last block of `E   ` lines, with the exception type of the location
+///   line below it put in front when pytest left it out (`assert x == 1` becomes
+///   `AssertionError: assert x == 1`, as `allure-pytest` reports it);
+/// - a pytest skip reason `('path.py', 15, 'Skipped: reason')`: `Skipped: reason`;
+/// - a plain Python traceback (`Traceback (most recent call last):`): the first unindented
+///   line after the last `File "..."` frame (`ValueError: bad`).
+pub fn python_message(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    if let Some(last) = lines.iter().rposition(|l| pytest_e_line(l).is_some()) {
+        let mut first = last;
+        while first > 0 && pytest_e_line(lines[first - 1]).is_some() {
+            first -= 1;
+        }
+        let marked = lines.iter().any(|l| {
+            l.starts_with('>')
+                || pytest_location_type(l).is_some()
+                || l.split_once(".py:")
+                    .is_some_and(|(_, r)| r.contains(": in "))
+        });
+        if marked {
+            let message = pytest_e_line(lines[first]).unwrap_or_default();
+            let typ = lines[last + 1..]
+                .iter()
+                .find_map(|l| pytest_location_type(l));
+            let head = message.split(':').next().unwrap_or_default();
+            return Some(match typ {
+                Some(t) if head != t && !head.ends_with(&format!(".{t}")) => {
+                    format!("{t}: {message}")
+                }
+                _ => message.to_string(),
+            });
+        }
+    }
+    let one: Vec<&str> = lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if let [only] = one.as_slice()
+        && let Some(inner) = only.strip_prefix("('").and_then(|s| s.strip_suffix("')"))
+        && let Some((left, reason)) = inner.rsplit_once(", '")
+        && let Some((path, lineno)) = left.split_once("', ")
+        && path.ends_with(".py")
+        && !lineno.is_empty()
+        && lineno.bytes().all(|b| b.is_ascii_digit())
+        && !reason.trim().is_empty()
+    {
+        return Some(reason.trim().to_string());
+    }
+    if lines
+        .iter()
+        .any(|l| l.trim_start() == "Traceback (most recent call last):")
+    {
+        let frame = lines
+            .iter()
+            .rposition(|l| l.trim_start().starts_with("File \""))?;
+        return lines[frame + 1..]
+            .iter()
+            .find(|l| !l.trim().is_empty() && !l.starts_with(char::is_whitespace))
+            .map(|l| l.trim().to_string());
+    }
+    None
 }
 
 /// A stored item, as assembly needs it.
@@ -609,6 +706,76 @@ mod tests {
             source_file("features/a.feature:12").as_deref(),
             Some("features/a.feature")
         );
+    }
+
+    #[test]
+    fn python_messages() {
+        let setup = "@pytest.fixture\n    def broken_setup():\n>       raise RuntimeError(\"setup exploded\")\n\
+            E       RuntimeError: setup exploded\n\ntests/conftest.py:21: RuntimeError";
+        let e = ErrorText::of(setup);
+        assert_eq!(e.message, "RuntimeError: setup exploded");
+        assert_eq!(e.trace, setup);
+        let teardown = "@pytest.fixture\n    def broken_teardown():\n        yield 1\n\
+            >       raise RuntimeError(\"teardown exploded\")\nE       RuntimeError: teardown exploded\n\n\
+            tests/conftest.py:27: RuntimeError";
+        assert_eq!(
+            ErrorText::of(teardown).message,
+            "RuntimeError: teardown exploded"
+        );
+        let assert = "def test_fail():\n>       assert 1 == 2, \"values differ\"\n\
+            E       AssertionError: values differ\nE       assert 1 == 2\n\ntests/test_basic.py:12: AssertionError";
+        assert_eq!(
+            ErrorText::of(assert).message,
+            "AssertionError: values differ"
+        );
+        let bare = "@pytest.mark.flaky(reruns=2)\n    def test_flaky():\n>       assert next(COUNTER) >= 2\n\
+            E       assert 0 >= 2\nE        +  where 0 = next(count(1))\n\ntests/test_basic.py:39: AssertionError";
+        assert_eq!(ErrorText::of(bare).message, "AssertionError: assert 0 >= 2");
+        let dict = "def test_d():\n>       assert {'a': 1} == {}\nE       assert {'a': 1} == {}\n\nt/test_d.py:3: AssertionError";
+        assert_eq!(
+            ErrorText::of(dict).message,
+            "AssertionError: assert {'a': 1} == {}"
+        );
+        let qualified = "def test_q():\n>       get()\nE   requests.exceptions.ConnectionError: refused\n\n\
+            t/test_q.py:3: ConnectionError";
+        assert_eq!(
+            ErrorText::of(qualified).message,
+            "requests.exceptions.ConnectionError: refused"
+        );
+        let chained = "def test_c():\n>       raise KeyError('a')\nE       KeyError: 'a'\n\nt/test_c.py:2: KeyError\n\n\
+            The above exception was the direct cause of the following exception:\n\n    def test_c():\n\
+            >       raise ValueError('b')\nE       ValueError: b\nE       second line\n\nt/test_c.py:4: ValueError";
+        assert_eq!(ErrorText::of(chained).message, "ValueError: b");
+        let short = "tests/test_basic.py:12: in test_fail\n    assert 1 == 2\nE   assert 1 == 2";
+        assert_eq!(ErrorText::of(short).message, "assert 1 == 2");
+        let crlf = "def test_x():\r\n>       x()\r\nE       OSError: gone\r\n\r\nt/test_x.py:2: OSError\r\n";
+        assert_eq!(ErrorText::of(crlf).message, "OSError: gone");
+        assert_eq!(
+            ErrorText::of("('/w/proj/tests/test_basic.py', 15, 'Skipped: not today')").message,
+            "Skipped: not today"
+        );
+        let native = "Traceback (most recent call last):\n  File \"/w/a.py\", line 3, in <module>\n    f()\n    ~^^\n\
+            ValueError: bad value\nsecond line";
+        assert_eq!(ErrorText::of(native).message, "ValueError: bad value");
+        for (text, first) in [
+            (
+                "java.lang.AssertionError: sum\n\tat example.CartTest.x(CartTest.java:48)",
+                "java.lang.AssertionError: sum",
+            ),
+            (
+                "Error: expect(received).toBe(expected)\n\nExpected: 5\nReceived: 4\n    at /w/a.spec.js:10:19",
+                "Error: expect(received).toBe(expected)",
+            ),
+            ("expected failure", "expected failure"),
+            ("E   not pytest: no marker", "E   not pytest: no marker"),
+            ("('a', 'b')", "('a', 'b')"),
+            (
+                "Traceback (most recent call last):",
+                "Traceback (most recent call last):",
+            ),
+        ] {
+            assert_eq!(ErrorText::of(text).message, first, "{text}");
+        }
     }
 
     #[test]

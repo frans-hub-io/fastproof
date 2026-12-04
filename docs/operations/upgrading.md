@@ -7,6 +7,40 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## Unreleased
+
+- **Migration `1020`.** Adds `replica_levels.roles` (the roles each replica runs, shown by
+  `GET /api/v1/admin/replicas`). Additive: replicas of the previous version keep writing their rows without it,
+  and they show an empty list until they are replaced.
+- **Unique errors of ReportPortal pytest results split once.** The error message of results from the
+  ReportPortal pytest agent (and of other agents that log a Python traceback as the ERROR line) is now the
+  exception line instead of the first line of the traceback, and the fingerprint follows the message. Results
+  stored before the upgrade keep their message and fingerprint; new results get new ones. So after the upgrade:
+  - errors that used to share a fingerprint because their tracebacks started with the same code line (for
+    example every failing `@pytest.fixture`, or every plain `Traceback (most recent call last):`) become separate
+    unique errors, which is the point of the change;
+  - each such error appears once as `new` in the first launch after the upgrade, while its old unique error
+    stops occurring and becomes `resolved` after `analysis.resolveAfterLaunches` launches. A gate rule on
+    `newErrors` counts them until the baseline branch has run once on this version: run the baseline branch
+    first, or expect one failing gate per branch. To keep the history in one place, merge the new error into
+    the old one on the error page (**Merge into another error**, or `PATCH /errors/{fingerprint}` with
+    `aliasOf`);
+  - triage suggestions learned from the old messages match the new ones less well until people triage them
+    again.
+  Results of the Java, JavaScript and Robot Framework agents and of every other format are not affected.
+- **Analysis order.** Launches that finish after the upgrade are analysed before the backfill of the newest 20
+  launches per project that turning analysis on queues. The backfill itself now runs round-robin over projects.
+  Nothing to do.
+- **Turning analysis on adds a pod.** With `roles.split: true`, `analysis.enabled: true` adds the
+  `<release>-fastproof-analysis` Deployment, whose pods count in the chart's PostgreSQL connection check. With
+  the bundled PostgreSQL (`max_connections` 120) and a large `database.maxConnections` the chart may then refuse
+  to render: lower `database.maxConnections` (for example from 16 to 15 with 7 pods), or raise
+  `max_connections` together with the memory limit, before the upgrade.
+- **Bench guard.** `fastproof bench`, `bench tm` and `bench analysis` now count only the replicas that serve the
+  API, so `--allow-multi-replica` is no longer needed for an installation with `roles.split` and one API
+  replica. `bench tm --heavy-parallel` (default 4) bounds the plan coverage requests sent at once; set it to the
+  server's `FASTPROOF_HEAVY_QUERIES_PER_CALLER` if you changed that.
+
 ## 0.2.0-rc.1: ReportPortal, test management and FastProof Analysis
 
 This is a release candidate of 0.2.0. It adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`. All are

@@ -347,9 +347,11 @@ create and delete projects, so they guard against running against the wrong serv
   `FASTPROOF_URL` only with `--yes`, so a shell that points at production for everyday CLI use does not get
   loaded by accident.
 - Before it writes anything, a bench reads `GET /api/v1/admin/replicas` and refuses a server with more than one
-  replica seen in the last two minutes: a deployment with several replicas is a shared one, not a bench server.
-  Reading the replicas needs a token with `settings:write` (an admin token); with another token, or to run
-  against several replicas on purpose, pass `--allow-multi-replica`.
+  replica that serves the API seen in the last two minutes: a deployment with several API replicas is a shared
+  one, not a bench server. Only replicas with the `api` role count (and replicas of versions before the roles
+  were reported), so the pods of the other roles of a `roles.split` installation do not. Reading the replicas
+  needs a token with `settings:write` (an admin token); with another token, or to run against several API
+  replicas on purpose, pass `--allow-multi-replica`.
 
 ### Analysis
 
@@ -482,7 +484,10 @@ FASTPROOF_TOKEN_FILE=admin-token \
   --samples 500 --parallel 32 --read-parallel 8 --no-export --wait-timeout 7200
 ```
 
-`--no-export` skips the NDJSON export, which stops at 50,000 cases (`maxExportCases`). With 200,000 cases the
+`--no-export` skips the NDJSON export, which stops at 50,000 cases (`maxExportCases`). Coverage of a plan is a
+heavy query, of which the server runs `FASTPROOF_HEAVY_QUERIES_PER_CALLER` (default 4) at once per caller: the
+bench sends at most `--heavy-parallel` (default 4, or that variable when it is set where the bench runs) of
+them at once whatever `--read-parallel` says, and sends one answered `429` again after its `Retry-After`. With 200,000 cases the
 report holds the FPQL list to < 500 ms. Cases are created at about 500 a second, so plan for an hour or
 less. The other counts stay at the 20,000-case scenario, since the targets for plans, runs, iterations and
 requirements are defined at that size.

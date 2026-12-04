@@ -114,6 +114,11 @@ pub struct TmBenchArgs {
     /// Requests sent at the same time by the read phase.
     #[arg(long, default_value_t = 4)]
     pub read_parallel: usize,
+    /// Heavy queries (coverage of a plan) the server runs at the same time for one caller
+    /// (`FASTPROOF_HEAVY_QUERIES_PER_CALLER` of the server, default 4): the bench sends at most
+    /// this many of them at once, and retries a `429` after its `Retry-After`.
+    #[arg(long, env = "FASTPROOF_HEAVY_QUERIES_PER_CALLER", default_value_t = 4)]
+    pub heavy_parallel: usize,
     /// Seconds to wait for uploads, code sync and imports.
     #[arg(long, default_value_t = 900)]
     pub wait_timeout: u64,
@@ -933,6 +938,7 @@ const OPS: &[(&str, &str, Option<f64>)] = &[
 struct RecInner {
     lat: BTreeMap<&'static str, Vec<f64>>,
     requests: u64,
+    retries: u64,
     errors: u64,
     first_errors: Vec<String>,
 }
@@ -949,6 +955,10 @@ impl Recorder {
 
     fn request(&self) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).requests += 1;
+    }
+
+    fn retry(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).retries += 1;
     }
 
     pub fn error(&self, msg: String) {
@@ -994,6 +1004,8 @@ pub struct TmBenchReport {
     /// Seconds per phase.
     pub phases: Vec<(String, f64)>,
     pub requests: u64,
+    /// Requests sent again after a `429` (heavy queries); counted in `requests` too.
+    pub retries: u64,
     pub errors: u64,
     pub first_errors: Vec<String>,
     pub cases_created: usize,
@@ -1072,11 +1084,13 @@ impl TmBenchReport {
             self.manual
         ));
         s.push_str(&format!(
-            "exported {} cases ({} bytes), imported {} cases; {} requests, {} errors, total {:.1} s{}\n",
+            "exported {} cases ({} bytes), imported {} cases; {} requests ({} retried after 429), {} errors, \
+             total {:.1} s{}\n",
             self.exported_cases,
             self.exported_bytes,
             self.imported_cases,
             self.requests,
+            self.retries,
             self.errors,
             self.total_seconds,
             if self.kept {
@@ -1164,15 +1178,42 @@ impl Api {
         what: &str,
         rb: RequestBuilder,
     ) -> Option<Reply> {
-        self.rec.request();
-        let t = Instant::now();
-        let resp = match rb.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                self.rec.error(format!("{what}: {e}"));
-                return None;
+        self.send_retrying(op, what, rb, 0).await
+    }
+
+    /// [`Api::send`] that sends a request answered `429` again after its `Retry-After` (at most
+    /// [`RETRY_AFTER_MAX`]), up to `retries` times; only the answered attempt is measured.
+    async fn send_retrying(
+        &self,
+        op: Option<&'static str>,
+        what: &str,
+        mut rb: RequestBuilder,
+        mut retries: u32,
+    ) -> Option<Reply> {
+        let resp = loop {
+            let again = if retries > 0 { rb.try_clone() } else { None };
+            self.rec.request();
+            let t = Instant::now();
+            let resp = match rb.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    self.rec.error(format!("{what}: {e}"));
+                    return None;
+                }
+            };
+            match again {
+                Some(next) if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS => {
+                    let wait = retry_after(resp.headers());
+                    drop(resp.bytes().await);
+                    self.rec.retry();
+                    tokio::time::sleep(wait).await;
+                    rb = next;
+                    retries -= 1;
+                }
+                _ => break (resp, t),
             }
         };
+        let (resp, t) = resp;
         let status = resp.status();
         let etag = resp
             .headers()
@@ -1202,10 +1243,30 @@ impl Api {
         self.send(Some(op), op, rb).await
     }
 
+    /// [`Api::timed`] for a heavy query: a `429` of the caller's heavy slots is retried.
+    async fn timed_heavy(&self, op: &'static str, rb: RequestBuilder) -> Option<Reply> {
+        self.send_retrying(Some(op), op, rb, HEAVY_RETRIES).await
+    }
+
     async fn get(&self, what: &str, path: &str) -> Option<Value> {
         let rb = self.rb(Method::GET, path).ok()?;
         self.send(None, what, rb).await.map(|r| r.body)
     }
+}
+
+/// Retries of a heavy query answered `429`.
+const HEAVY_RETRIES: u32 = 5;
+/// The longest `Retry-After` the bench waits for.
+const RETRY_AFTER_MAX: Duration = Duration::from_secs(10);
+
+/// The wait a `Retry-After` header in seconds asks for: 1 s when it is missing or not a
+/// number, at most [`RETRY_AFTER_MAX`].
+fn retry_after(h: &reqwest::header::HeaderMap) -> Duration {
+    h.get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map_or(Duration::from_secs(1), Duration::from_secs)
+        .min(RETRY_AFTER_MAX)
 }
 
 fn enc(s: &str) -> String {
@@ -1228,6 +1289,9 @@ fn ms_since(t: Instant) -> f64 {
 pub fn validate(a: &TmBenchArgs) -> anyhow::Result<()> {
     if a.cases == 0 || a.parallel == 0 || a.testers == 0 || a.read_parallel == 0 {
         bail!("--cases, --parallel, --read-parallel and --testers must be positive");
+    }
+    if a.heavy_parallel == 0 || a.heavy_parallel > 100 {
+        bail!("--heavy-parallel 1..=100 (FASTPROOF_HEAVY_QUERIES_PER_CALLER of the server)");
     }
     if a.automated + a.run_cases > a.cases {
         bail!("--automated plus --run-cases must not exceed --cases");
@@ -1331,6 +1395,7 @@ pub async fn run(a: TmBenchArgs) -> anyhow::Result<TmBenchReport> {
     report.load_end = loadavg();
     let g = api.rec.0.lock().unwrap_or_else(|e| e.into_inner());
     report.requests = g.requests;
+    report.retries = g.retries;
     report.errors = g.errors;
     report.first_errors = g.first_errors.clone();
     report.total_seconds = started.elapsed().as_secs_f64();
@@ -2112,10 +2177,10 @@ async fn night2(
                 Method::GET,
                 &format!("{base}/coverage?planId={plan_id}&limit=50"),
             ) {
-                api.timed("coverage.plan", rb).await;
+                api.timed_heavy("coverage.plan", rb).await;
             }
         })
-        .buffer_unordered(a.read_parallel)
+        .buffer_unordered(a.read_parallel.min(a.heavy_parallel))
         .collect::<Vec<()>>()
         .await;
 
@@ -2610,6 +2675,82 @@ mod tests {
         P::try_parse_from(["x", "--url", "http://localhost:1"])
             .unwrap()
             .a
+    }
+
+    /// An upgrade test of 0.2.0-rc.1: 16 of the 20 plan coverage requests failed with `429` because
+    /// the bench sent 8 at once against 4 heavy slots per caller. Now a `429` is sent again
+    /// after its `Retry-After`, a bounded number of times.
+    #[tokio::test]
+    async fn heavy_queries_are_retried_after_429() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = Arc::new(AtomicUsize::new(0));
+        let refuse = Arc::new(AtomicUsize::new(2));
+        let app = axum::Router::new().route(
+            "/q",
+            axum::routing::get({
+                let (calls, refuse) = (calls.clone(), refuse.clone());
+                move || async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let left = refuse.load(Ordering::SeqCst);
+                    if left > 0 {
+                        refuse.store(left - 1, Ordering::SeqCst);
+                        return (
+                            axum::http::StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::RETRY_AFTER, "0")],
+                            "{}",
+                        );
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        "{\"ok\":true}",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let api = Api {
+            client: Client::new(&format!("http://{addr}"), "t").unwrap(),
+            rec: Arc::new(Recorder::default()),
+        };
+        let r = api
+            .timed_heavy("coverage.plan", api.rb(Method::GET, "q").unwrap())
+            .await
+            .unwrap();
+        assert_eq!(r.body["ok"], true);
+        {
+            let g = api.rec.0.lock().unwrap();
+            assert_eq!((g.requests, g.retries, g.errors), (3, 2, 0));
+            assert_eq!(g.lat["coverage.plan"].len(), 1);
+        }
+        refuse.store(100, Ordering::SeqCst);
+        calls.store(0, Ordering::SeqCst);
+        assert!(
+            api.timed_heavy("coverage.plan", api.rb(Method::GET, "q").unwrap())
+                .await
+                .is_none()
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1 + HEAVY_RETRIES as usize);
+        assert_eq!(api.rec.0.lock().unwrap().errors, 1);
+        refuse.store(1, Ordering::SeqCst);
+        assert!(
+            api.timed("plain", api.rb(Method::GET, "q").unwrap())
+                .await
+                .is_none(),
+            "other requests are not retried"
+        );
+        let mut h = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after(&h), Duration::from_secs(1));
+        h.insert(reqwest::header::RETRY_AFTER, "2".parse().unwrap());
+        assert_eq!(retry_after(&h), Duration::from_secs(2));
+        h.insert(reqwest::header::RETRY_AFTER, "3600".parse().unwrap());
+        assert_eq!(retry_after(&h), RETRY_AFTER_MAX);
+        let mut a = args();
+        assert_eq!(a.heavy_parallel, 4);
+        a.heavy_parallel = 0;
+        assert!(validate(&a).is_err());
     }
 
     #[test]

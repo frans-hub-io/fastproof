@@ -174,7 +174,9 @@ pub enum FinishedTarget {
     /// A gate evaluation (`launch_gates`); a launch already queued stays as it is.
     Gates,
     /// The analysis queue (`analysis_launches`); a launch queued before goes back to
-    /// `queued` with its reason kept (or runs again after a run in progress).
+    /// `queued` with its reason kept, except that a backfill row becomes `finished` (the
+    /// launch has new data, so it is not left behind the backfill), or runs again after a run
+    /// in progress.
     Analysis,
 }
 
@@ -190,6 +192,8 @@ impl FinishedTarget {
                 "insert into analysis_launches (launch_id, project_id) \
                  select l, p from unnest($1::uuid[], $2::uuid[]) as t(l, p) \
                  on conflict (launch_id) do update set \
+                   reason = case when analysis_launches.reason = 'backfill' then 'finished' \
+                     else analysis_launches.reason end, \
                    state = case when analysis_launches.state = 'running' then 'running' else 'queued' end, \
                    due_at = now(), \
                    attempts = case when analysis_launches.state = 'running' then analysis_launches.attempts else 0 end, \

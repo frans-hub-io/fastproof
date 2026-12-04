@@ -25,8 +25,16 @@ Highlights since 0.1.0:
 - **Security hardening.** Per-feature egress control, signed images with SBOM and provenance, and a reviewed
   threat surface for ingestion and the API.
 
-Changes since 0.2.0-rc.2: none except packaging (the release workflow retries the signature check of the
-published images). Read [Upgrading](operations/upgrading.md#020-first-stable-release) when you come from an
+Changes since 0.2.0-rc.2:
+
+- **pytest reporter and Allure enhancer together.** With both `pytest-fastproof` and `fastproof-allure-pytest`
+  installed, the `fastproof_trace` fixture and `fastproof.trace()` could come from different plugins depending on
+  the order pytest loaded them, so a test comparing them failed. Both now share one trace context. A failed or
+  broken result now always carries a message (the exception type, or the phase that failed, when there is no text).
+  Update both reporter packages; no server change.
+- The release workflow retries the signature check of the published images.
+
+Read [Upgrading](operations/upgrading.md#020-first-stable-release) when you come from an
 earlier version.
 
 ## 0.2.0-rc.2

@@ -1,5 +1,34 @@
 # Release notes
 
+## 0.2.0
+
+Published as `docker.io/franshub/fastproof:0.2.0` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.0. The first stable release of FastProof.
+
+FastProof is a self-hosted platform for test reports and test management. It stores the results of your test
+runs, shows them live while a run is in progress, and keeps the cases, plans, runs and requirements that the
+results belong to, in one place and on your own infrastructure. It takes Allure results and ReportPortal agents
+as they are, and it has an API and an MCP server for AI agents.
+
+Highlights since 0.1.0:
+
+- **Reports.** Allure results and ReportPortal agents report into projects; launches, trends, history,
+  flakiness, attachments and gates for CI.
+- **Live streaming.** Results appear while the run is going, over Kafka for large installations.
+- **Storage.** PostgreSQL with optional ClickHouse for analytics and OpenSearch for search.
+- **Test management.** Cases with parameters and shared steps, plans, runs, requirements and coverage, review
+  of cases, and FPQL, a query language over all of it.
+- **ReportPortal compatibility.** The official ReportPortal agents report to FastProof without changes.
+- **Own reporters.** For JavaScript (Jest, Vitest, Playwright, Cypress), Python (pytest), JVM and .NET.
+- **FastProof Analysis.** Unique errors, clustering of failures and automatic triage across launches.
+- **MCP for AI agents.** Read and manage reports and test management data from an AI assistant.
+- **Security hardening.** Per-feature egress control, signed images with SBOM and provenance, and a reviewed
+  threat surface for ingestion and the API.
+
+Changes since 0.2.0-rc.2: none except packaging (the release workflow retries the signature check of the
+published images). Read [Upgrading](operations/upgrading.md#020-first-stable-release) when you come from an
+earlier version.
+
 ## 0.2.0-rc.2
 
 Published as `docker.io/franshub/fastproof:0.2.0-rc.2` for `linux/amd64` and `linux/arm64`; Helm chart

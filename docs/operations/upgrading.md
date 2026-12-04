@@ -7,6 +7,13 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## 0.2.0: first stable release
+
+0.2.0 adds no migrations and no steps to 0.2.0-rc.2: upgrade by replacing the image (or the chart's
+`image.tag`). From 0.2.0-rc.1, apply the [0.2.0-rc.2 section](#020-rc2-writer-aware-gates-and-pytest-error-messages).
+From 0.2.0-dev2, apply the [0.2.0-rc.1](#020-rc1-reportportal-test-management-and-fastproof-analysis) and
+0.2.0-rc.2 sections both: their migrations run in order when the new version starts.
+
 ## 0.2.0-rc.2: writer-aware gates and pytest error messages
 
 This is a release candidate of 0.2.0. It adds migrations `0802`, `1020` and `1200`. All are additive and run while

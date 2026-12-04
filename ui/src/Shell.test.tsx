@@ -12,6 +12,6 @@ describe('shell', () => {
         </Shell>
       </Providers>,
     );
-    expect(await screen.findByTestId('server-version')).toHaveTextContent('FastProof 0.2.0-rc.2');
+    expect(await screen.findByTestId('server-version')).toHaveTextContent('FastProof 0.2.0');
   });
 });

@@ -46,7 +46,7 @@ def check_launch(server, key, threads):
     odd = {n: v for n, v in seen.items() if expected.get(n, expected.get(n.split("[")[0], "passed")) != v[0]}
     for n in odd:
         last = server.detail(key, res[n]["id"])["attempts"][-1]
-        odd[n] = (*odd[n], json.dumps({k: last.get(k) for k in ("message", "trace")})[:400])
+        odd[n] = (*odd[n], json.dumps(last.get("error"))[:600])
     assert (c["total"], c["passed"], c["failed"], c["broken"], c["skipped"], c["flaky"]) == (9, 5, 1, 1, 2, 1), f"unexpected: {odd}"
     assert sum(r["attemptCount"] for r in res.values()) == 10
     flaky = server.detail(key, res["test_flaky_passes_on_rerun"]["id"])
@@ -55,6 +55,9 @@ def check_launch(server, key, threads):
     for r in res.values():
         d = server.detail(key, r["id"])
         assert SECRET not in json.dumps(d)
+        for a in d["attempts"]:
+            if a["status"] in ("failed", "broken"):
+                assert (a.get("error") or {}).get("message"), (r["name"], a)
         assert {lb["value"] for lb in d["labels"] if lb["name"] == "thread"} <= threads
         for a in d["attempts"]:
             assert a.get("traceId"), r["name"]

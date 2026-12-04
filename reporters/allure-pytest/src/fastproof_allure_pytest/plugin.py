@@ -27,7 +27,8 @@ import pytest
 import allure_commons
 from pytest_fastproof.client import Client, cut
 from pytest_fastproof.config import Config
-from pytest_fastproof.plugin import _resolve
+from pytest_fastproof.plugin import _resolve, add_trace_source
+from pytest_fastproof.plugin import current_trace as shared_trace
 from pytest_fastproof.trace import TraceContext
 
 from .mapping import to_report
@@ -42,6 +43,9 @@ _current: Optional["Attempt"] = None
 
 def current_trace() -> Optional[TraceContext]:
     return _current.trace if _current is not None else None
+
+
+add_trace_source(current_trace)
 
 
 def _now_ms() -> int:
@@ -431,5 +435,7 @@ def pytest_configure(config: pytest.Config) -> None:
 
 @pytest.fixture
 def fastproof_trace() -> TraceContext:
-    """Trace context of the current attempt (``traceparent``, ``baggage``, ``headers()``, ``env()``)."""
-    return _current.trace if _current is not None else TraceContext.new("", "", 0)
+    """Trace context of the current attempt (``traceparent``, ``baggage``, ``headers()``, ``env()``). pytest-fastproof
+    defines the same fixture and pytest keeps the one of the plugin it loaded last, so both resolve the
+    attempt the same way: with or without ``--alluredir`` and in any plugin order."""
+    return shared_trace() or TraceContext.new("", "", 0)

@@ -20,6 +20,6 @@ __all__ = ["trace", "TraceContext", "__version__"]
 
 def trace() -> Optional[TraceContext]:
     """Trace context of the current attempt, or ``None`` outside a test or with reporting off."""
-    from .plugin import current_trace
+    from pytest_fastproof.plugin import current_trace
 
     return current_trace()

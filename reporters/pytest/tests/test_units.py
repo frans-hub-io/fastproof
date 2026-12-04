@@ -6,7 +6,8 @@ import pytest
 from pytest_fastproof.ci import detect_ci
 from pytest_fastproof.config import resolve_config
 from pytest_fastproof.mask import MASK, Masker
-from pytest_fastproof.plugin import attempt_status, result_id
+from pytest_fastproof import plugin as fp_plugin
+from pytest_fastproof.plugin import attempt_status, failure_message, result_id
 from pytest_fastproof.spool import SpoolSession
 from pytest_fastproof.testplan import TestPlan, allure_full_name, load_test_plan, strip_params
 from pytest_fastproof.trace import TraceContext, format_baggage, parse_traceparent
@@ -75,9 +76,11 @@ def test_config_resolution(tmp_path):
 
 
 class Rep:
-    def __init__(self, when, outcome, message=None, wasxfail=None):
+    def __init__(self, when, outcome, message=None, wasxfail=None, exc=None):
         self.when = when
         self.outcome = outcome
+        if exc is not None:
+            self.fastproof = {"exceptionType": exc}
         if message is not None:
             self.longrepr = (None, None, message) if outcome == "skipped" else message
         if wasxfail is not None:
@@ -97,6 +100,24 @@ def test_attempt_status():
     assert attempt_status({"???": Rep("???", "failed", "worker crashed")})[0] == "broken"
     assert attempt_status({})[0] == "unknown"
     assert result_id("r", "a::b", 1) != result_id("r", "a::b", 0)
+
+
+def test_a_failure_always_has_a_message():
+    assert failure_message(Rep("call", "failed", "assert 1 == 2")) == "assert 1 == 2"
+    assert failure_message(Rep("call", "failed", "", exc="KeyError")) == "KeyError (no message)"
+    assert failure_message(Rep("teardown", "failed")) == "the teardown phase failed without an error message"
+    assert attempt_status({"call": Rep("call", "failed", "", exc="AssertionError")})[0] == "failed"
+    assert attempt_status({"call": Rep("call", "failed", "", exc="KeyError")})[0] == "broken"
+
+
+def test_trace_comes_from_the_plugin_that_runs_the_attempt(monkeypatch):
+    other = TraceContext.new("L", "t", 0)
+    monkeypatch.setattr(fp_plugin, "_executor", None)
+    monkeypatch.setattr(fp_plugin, "_trace_sources", [])
+    assert fp_plugin.current_trace() is None
+    fp_plugin.add_trace_source(lambda: None)
+    fp_plugin.add_trace_source(lambda: other)
+    assert fp_plugin.current_trace() is other
 
 
 def test_spool_budget_keeps_room_for_failures(tmp_path):

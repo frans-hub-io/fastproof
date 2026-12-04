@@ -13,7 +13,7 @@ import shutil
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 import pytest
 
@@ -243,6 +243,30 @@ def _current() -> Optional[Attempt]:
     return _executor.current if _executor is not None else None
 
 
+_trace_sources: List[Callable[[], Optional[TraceContext]]] = []
+
+
+def add_trace_source(source: Callable[[], Optional[TraceContext]]) -> None:
+    """Lets a companion plugin that runs the attempts itself (the Allure enhancer) supply their trace context.
+    Both plugins define ``fastproof_trace`` and pytest uses the one it registered last, which follows the
+    order of the installed distributions; both fixtures resolve through ``current_trace()``, so the order
+    does not matter."""
+    if source not in _trace_sources:
+        _trace_sources.append(source)
+
+
+def current_trace() -> Optional[TraceContext]:
+    """Trace context of the running attempt, whichever plugin runs it; ``None`` outside a test."""
+    att = _current()
+    if att is not None:
+        return att.trace
+    for source in _trace_sources:
+        t = source()
+        if t is not None:
+            return t
+    return None
+
+
 class OpenAttempt:
     def __init__(self, nodeid: str, attempt: int, rid: str, location: Any) -> None:
         self.nodeid = nodeid
@@ -269,6 +293,23 @@ def _is_assertion(message: str) -> bool:
     return message.startswith(("assert ", "AssertionError", "Failed:", "[XPASS(strict)]")) or message == "assert"
 
 
+def _exception_type(rep: Any) -> str:
+    meta = getattr(rep, "fastproof", None)
+    return str(meta.get("exceptionType") or "") if isinstance(meta, dict) else ""
+
+
+def failure_message(rep: Any) -> str:
+    """Why a phase failed; never empty, so a failed or broken result always says something."""
+    msg = _crash_message(rep)
+    if msg.strip():
+        return msg
+    exc = _exception_type(rep)
+    if exc:
+        return f"{exc} (no message)"
+    phase = f"the {rep.when} phase" if rep.when in ("setup", "call", "teardown") else "the test"
+    return f"{phase} failed without an error message"
+
+
 def attempt_status(phases: Dict[str, Any]):
     """The status of one attempt and the report that explains it."""
     setup, call, teardown = phases.get("setup"), phases.get("call"), phases.get("teardown")
@@ -286,7 +327,8 @@ def attempt_status(phases: Dict[str, Any]):
         return "skipped", setup
     if call is not None:
         if failed(call):
-            return ("failed" if _is_assertion(_crash_message(call)) else "broken"), call
+            assertion = _is_assertion(_crash_message(call)) or _exception_type(call) in ("AssertionError", "Failed")
+            return ("failed" if assertion else "broken"), call
         if call.outcome == "skipped":
             return "skipped", call
     if failed(teardown):
@@ -383,12 +425,13 @@ class Reporter:
         if not r.get("source") and oa.location:
             r["source"] = {"file": oa.location[0], "line": (oa.location[1] or 0) + 1}
         if why is not None:
-            msg = _crash_message(why)
             if status == "skipped":
+                msg = _crash_message(why)
                 wasx = getattr(why, "wasxfail", None)
                 msg = f"xfail: {wasx}" if wasx is not None else msg.replace("Skipped: ", "", 1)
                 r["error"] = {"message": m.mask(cut(msg, 64 * 1024))}
             else:
+                msg = failure_message(why)
                 r["error"] = {
                     "message": m.mask(cut(msg, 64 * 1024)),
                     "trace": m.mask(cut(str(getattr(why, "longreprtext", "") or ""), MAX_OUTPUT)),
@@ -607,6 +650,8 @@ class FastProofPlugin:
         try:
             rep = outcome.get_result()
             rep.fastproof = self.executor.meta(item, self.executor.current, rep.when)
+            if call.excinfo is not None:
+                rep.fastproof["exceptionType"] = call.excinfo.typename
         except Exception as e:
             c = self.client or self.worker_client
             if c is not None:
@@ -678,8 +723,7 @@ def pytest_configure(config: pytest.Config) -> None:
 @pytest.fixture
 def fastproof_trace() -> TraceContext:
     """Trace context of the current attempt (``traceparent``, ``baggage``, ``headers()``, ``env()``)."""
-    att = _current()
-    return att.trace if att is not None else TraceContext.new("", "", 0)
+    return current_trace() or TraceContext.new("", "", 0)
 
 
 def current_attempt() -> Optional[Attempt]:

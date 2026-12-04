@@ -225,6 +225,29 @@ def test_hint_when_results_also_go_to_alluredir(pytester, env):
         res.stdout.fnmatch_lines(["*also written to --alluredir*FASTPROOF_ENABLED=false*"])
 
 
+
+def test_a_failure_without_any_text_still_says_why(pytester, env):
+    pytester.makeconftest(
+        "import pytest\n"
+        "\n"
+        "\n"
+        "@pytest.hookimpl(hookwrapper=True)\n"
+        "def pytest_runtest_makereport(item, call):\n"
+        "    outcome = yield\n"
+        "    rep = outcome.get_result()\n"
+        "    if rep.when == 'call' and item.name == 'test_with_id':\n"
+        "        rep.outcome, rep.longrepr = 'failed', None\n"
+    )
+    pytester.makepyfile(test_bare="def test_bare():\n    raise KeyError()\n")
+    with FakeServer(token=TOKEN) as fake:
+        env.setenv("FASTPROOF_URL", fake.url)
+        pytester.runpytest_inprocess("-p", "no:cacheprovider", "-k", "test_with_id or test_bare")
+        r = by_name(fake)
+        assert r["test_with_id"][0]["status"] == "broken"
+        assert r["test_with_id"][0]["error"]["message"] == "the call phase failed without an error message"
+        assert r["test_bare"][0]["status"] == "broken"
+        assert r["test_bare"][0]["error"]["message"] == "KeyError"
+
 DIRECT_SAMPLE = """
 import pytest_fastproof as fastproof
 

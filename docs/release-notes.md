@@ -1,10 +1,17 @@
 # Release notes
 
-## Unreleased
+## 0.2.0-rc.2
 
-Read [Upgrading](operations/upgrading.md#unreleased) first: the release adds migration `1020`, and the error
-messages of ReportPortal pytest results change, which splits some unique errors once.
+Published as `docker.io/franshub/fastproof:0.2.0-rc.2` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.0. This is a release candidate. Read [Upgrading](operations/upgrading.md#020-rc2-writer-aware-gates-and-pytest-error-messages)
+before you upgrade: the release adds migrations `0802`, `1020` and `1200`, and the error messages of ReportPortal
+pytest results change, which splits some unique errors once.
 
+### New
+
+- **Replicas report their roles.** `GET /api/v1/admin/replicas` lists the roles of every replica (`roles`:
+  `api`, `ingest`, `writer`, `sink`, `scheduler`, `analysis`; empty for replicas of older versions). Migration
+  `1020` adds the column.
 - **Error messages of Python results from ReportPortal agents.** The pytest agent logs the pytest traceback as
   the ERROR line, and its first line is source code (`def test_fail():`, `@pytest.fixture`, `self = <...>`), so
   that line became the error message and the fingerprint: a setup error and a teardown error were one unique
@@ -13,25 +20,12 @@ messages of ReportPortal pytest results change, which splits some unique errors 
   as `allure-pytest` reports it); for a plain Python traceback (`Traceback (most recent call last):`) the line
   after the last frame; for a skip, its reason (`Skipped: not today`). The whole text stays the trace. Messages
   of the Java, JavaScript and Robot Framework agents do not change.
-- **New launches are analysed before the upgrade backfill.** When analysis is first turned on (or comes with an
-  upgrade), the newest 20 finished launches of every project are queued as `backfill`. They were all due at
-  once and the oldest was claimed first, so launches finished after the upgrade waited behind the whole
-  backfill (8 minutes behind 143 launches in an upgrade test; hours with hundreds of projects). Launches queued
-  because they finished or were recomputed are now claimed before any backfill row, the backfill takes the
-  newest launch of every project before the second newest of any, and a backfill launch that finishes again
-  (a merge, late results) moves to the normal lane.
-- **Replicas report their roles.** `GET /api/v1/admin/replicas` lists the roles of every replica (`roles`:
-  `api`, `ingest`, `writer`, `sink`, `scheduler`, `analysis`; empty for replicas of older versions). Migration
-  `1020` adds the column.
-- **The bench guard counts only API replicas.** `fastproof bench`, `bench tm` and `bench analysis` refused every
-  installation with `roles.split` (the chart's Kafka setup), because they counted the pods of every role. They
-  now refuse only when more than one replica that serves the API (role `api`, or a replica of an older version
-  that does not report roles) was seen in the last two minutes.
-- **`bench tm` stays within the heavy-query slots.** The plan coverage loop sent `--read-parallel` requests at
-  once, and a caller may run only 4 heavy queries (`FASTPROOF_HEAVY_QUERIES_PER_CALLER`), so with
-  `--read-parallel 8` most of them failed with `429`. The loop now sends at most `--heavy-parallel` requests at
-  once (default 4, or `FASTPROOF_HEAVY_QUERIES_PER_CALLER` when set where the bench runs) and sends a `429` again
-  after its `Retry-After` (up to 5 times); the report counts the retried requests.
+- **Bench guard and `bench tm`.** `fastproof bench`, `bench tm` and `bench analysis` count only replicas that
+  serve the API (role `api`, or a replica of an older version that does not report roles) seen in the last two
+  minutes, so they no longer refuse installations with `roles.split` (the chart's Kafka setup). `bench tm` sends
+  at most `--heavy-parallel` plan coverage requests at once (default 4, or `FASTPROOF_HEAVY_QUERIES_PER_CALLER`
+  when set where the bench runs), so `--read-parallel 8` no longer ends in `429`s; a `429` is sent again after its
+  `Retry-After` (up to 5 times) and the report counts the retried requests.
 - **Coverage page.** The default scope no longer says "(0 launches)": it counts the last result of each case,
   not launches.
 
@@ -59,10 +53,19 @@ messages of ReportPortal pytest results change, which splits some unique errors 
   of every replica. Worse, once one record arrived while the consumer was down, the stale offset was valid again
   and the next start skipped that record (an upload stayed queued). The reset is now stored at once, an offset
   stored without the record before it (versions before 0.2.0-dev1 did not note it) gets that record noted at the
-  next start, so a topic created again later is still recognised, and the warning says whether the offset was past the
-  end of the log or before its start (retention). Nothing changes for consumers whose offsets are in the log.
+  next start, so a topic created again later is still recognised, and the warning says whether the offset was past
+  the end of the log or before its start (retention). Nothing changes for consumers whose offsets are in the log.
+- **New launches are analysed before the upgrade backfill.** When analysis is first turned on (or comes with an
+  upgrade), the newest 20 finished launches of every project are queued as `backfill`. They were all due at
+  once and the oldest was claimed first, so launches finished after the upgrade waited behind the whole
+  backfill (8 minutes behind 143 launches in an upgrade test; hours with hundreds of projects). Launches queued
+  because they finished or were recomputed are now claimed before any backfill row, the backfill takes the
+  newest launch of every project before the second newest of any, and a backfill launch that finishes again
+  (a merge, late results) moves to the normal lane.
 
-### Test management at 200,000 cases
+### Speed
+
+Test management at 200,000 cases:
 
 - **Case lists of a folder with its subfolders stay fast in large projects.** A list filtered by a folder and its
   subfolders (`folder=...&recursive=true`, or `folder in subtree(...)` in FPQL), sorted by number, walked the
@@ -76,9 +79,13 @@ messages of ReportPortal pytest results change, which splits some unique errors 
   time, and lists and counts with `hasParameters` and a custom field about a half to a sixth of it.
 - **Coverage in the default scope reads each case once.** The coverage page and its exports took the linked
   cases and then their last results in a second pass over the same cases; one pass now does both (p95 about a
-  quarter to a third lower with 25,000 links at 200,000 cases).
-- Migration `1200_perf_index_cases_parameters` builds the partial index `cases_parameters` concurrently; see
-  [Upgrading](operations/upgrading.md#unreleased-test-management-at-200000-cases).
+  quarter to a third lower with 25,000 links at 200,000 cases). Migration `1200_perf_index_cases_parameters`
+  builds the partial index `cases_parameters` concurrently.
+
+### Upgrading
+
+See [Upgrading](operations/upgrading.md#020-rc2-writer-aware-gates-and-pytest-error-messages). From 0.2.0-dev2,
+apply the 0.2.0-rc.1 and 0.2.0-rc.2 sections both.
 
 ## 0.2.0-rc.1
 

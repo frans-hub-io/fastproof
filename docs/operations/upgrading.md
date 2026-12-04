@@ -7,7 +7,14 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
-## Unreleased
+## 0.2.0-rc.2: writer-aware gates and pytest error messages
+
+This is a release candidate of 0.2.0. It adds migrations `0802`, `1020` and `1200`. All are additive and run while
+the previous version keeps serving. Upgrade from 0.2.0-rc.1; from 0.2.0-dev2 apply this section and the
+[0.2.0-rc.1 section](#020-rc1-reportportal-test-management-and-fastproof-analysis) both: the
+migrations of both run in order when the new version starts.
+
+### Replicas, analysis and the bench
 
 - **Migration `1020`.** Adds `replica_levels.roles` (the roles each replica runs, shown by
   `GET /api/v1/admin/replicas`). Additive: replicas of the previous version keep writing their rows without it,
@@ -43,6 +50,9 @@ This page lists what needs attention per release.
 
 ### Kafka-mode gates wait for the writers
 
+- **New field `Launch.writerPending`.** It counts the partitions that still hold accepted results the writers
+  have not stored, next to `rpSettling` for the results of ReportPortal agents. A client that waits for a launch
+  to settle should treat both as pending until they are 0; `fastproof gate --wait` and `launch finish` already do.
 - **Migration `0802`.** Adds the table `kafka_result_marks` (where the results of a launch were produced in Kafka
   mode, one row per launch and partition, pruned a day after the last produce by the `outbox.prune` job). It is
   additive and empty after the upgrade. Replicas of the previous version do not write it, so results they accept
@@ -55,6 +65,8 @@ This page lists what needs attention per release.
   a broker whose data was reset) logs the reset once more and stores the new position; later starts no longer
   reset.
 
+### Test management at 200,000 cases
+
 - **Migration `1200_perf_index_cases_parameters`.** It builds the partial index `cases_parameters` on
   `cases (project_id, id)` for the cases whose body holds parameters, with `CREATE INDEX CONCURRENTLY` in its own
   migration, so writes go on while it runs and the previous version keeps serving. The build reads every case
@@ -66,10 +78,11 @@ This page lists what needs attention per release.
 
 ## 0.2.0-rc.1: ReportPortal, test management and FastProof Analysis
 
-This is a release candidate of 0.2.0. It adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`. All are
+This is a release candidate of 0.2.0. Upgrading to a later release candidate from 0.2.0-dev2: apply this section and
+the ones above it. It adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`. All are
 additive and run while the previous version keeps serving; the indexes on existing tables are built concurrently in
 their own migrations or in the background by the `analysis.indexes` job. Upgrade from 0.2.0-dev2, one version at a
-time (0.2.0-dev3 was not released). The changes that need attention each have a section below: the ReportPortal
+time (0.2.0-dev3 was not released); to go on to a later release candidate, apply the sections above it too. The changes that need attention each have a section below: the ReportPortal
 endpoint, the test management gate and review, shared steps, parameters and requirements, import provenance and
 bench guards, FastProof Analysis, egress lists per feature, and the hardening of tokens, settings and the CLI.
 Two replica gates (test management and analysis) hold new data formats back with `409 upgrade_in_progress` until

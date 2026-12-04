@@ -34,7 +34,20 @@ def check_launch(server, key, threads):
     c = launch["counts"]
     res = by_name(server, key, launch["id"])
     seen = {n: (r["status"], [a["status"] for a in server.detail(key, r["id"])["attempts"]]) for n, r in res.items()}
-    assert (c["total"], c["passed"], c["failed"], c["broken"], c["skipped"], c["flaky"]) == (9, 5, 1, 1, 2, 1), seen
+    expected = {
+        "test_passes_with_logs_steps_and_attachments": "passed",
+        "test_fails_assertion": "failed",
+        "test_broken_by_exception": "broken",
+        "test_flaky_passes_on_rerun": "passed",
+        "test_skipped": "skipped",
+        "test_expected_failure": "skipped",
+        "test_traceparent_reaches_backend": "passed",
+    }
+    odd = {n: v for n, v in seen.items() if expected.get(n, expected.get(n.split("[")[0], "passed")) != v[0]}
+    for n in odd:
+        last = server.detail(key, res[n]["id"])["attempts"][-1]
+        odd[n] = (*odd[n], json.dumps({k: last.get(k) for k in ("message", "trace")})[:400])
+    assert (c["total"], c["passed"], c["failed"], c["broken"], c["skipped"], c["flaky"]) == (9, 5, 1, 1, 2, 1), f"unexpected: {odd}"
     assert sum(r["attemptCount"] for r in res.values()) == 10
     flaky = server.detail(key, res["test_flaky_passes_on_rerun"]["id"])
     assert [a["status"] for a in flaky["attempts"]] == ["failed", "passed"]

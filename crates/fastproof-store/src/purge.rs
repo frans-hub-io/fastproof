@@ -396,6 +396,8 @@ impl<'c> Purge<'c> {
             .await?;
         self.leaves(leaf("attempt_signals"), "launch_id", launches)
             .await?;
+        self.leaves(leaf("kafka_result_marks"), "launch_id", launches)
+            .await?;
         self.exec("delete from launches where id = any($1)".into(), launches)
             .await?;
         Ok(())

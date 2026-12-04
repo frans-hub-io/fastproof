@@ -286,9 +286,11 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/fastproof/.github/scripts/retry.sh" pip install -e . pytest-rerunfailures pytest-xdist
           pytest
-      - name: Allure pytest enhancer
+      - name: Allure pytest enhancer, install and tests
         working-directory: fastproof/reporters/allure-pytest
-        run: bash "$GITHUB_WORKSPACE/fastproof/.github/scripts/retry.sh" pip install -e . "allure-pytest==2.16.2"
+        run: |
+          bash "$GITHUB_WORKSPACE/fastproof/.github/scripts/retry.sh" pip install -e . "allure-pytest==2.16.2"
+          pytest
       - name: install the browser for the Playwright integration tests
         working-directory: fastproof/reporters/playwright
         run: npx playwright install --with-deps chromium

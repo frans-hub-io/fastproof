@@ -64,6 +64,6 @@ def step(name: str) -> Iterator[None]:
 
 def trace() -> Optional[TraceContext]:
     """Trace context of the current attempt, or ``None`` outside a test or with reporting off."""
-    ex = _executor()
-    att = ex.current if ex is not None else None
-    return att.trace if att is not None else None
+    from .plugin import current_trace
+
+    return current_trace()

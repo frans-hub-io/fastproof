@@ -1,5 +1,7 @@
+import importlib.metadata
 import json
 import os
+import shutil
 import socket
 
 import pytest
@@ -167,6 +169,43 @@ def test_without_alluredir_pytest_fastproof_reports_as_before(pytester, env):
         assert res.parseoutcomes()["passed"] == 1
         assert [r["id"][:3] for r in fake.finals()] == ["py-"]
 
+
+
+TRACE_SAMPLE = """
+import pytest_fastproof
+import fastproof_allure_pytest
+
+
+def test_trace(request, fastproof_trace):
+    defs = request._fixturemanager.getfixturedefs("fastproof_trace", request.node)
+    print("fixture-from", defs[-1].func.__module__)
+    assert pytest_fastproof.trace() is fastproof_trace
+    assert fastproof_allure_pytest.trace() is fastproof_trace
+"""
+
+
+@pytest.mark.parametrize("alluredir", [False, True])
+def test_fastproof_trace_is_the_attempt_in_any_plugin_order(pytester, env, tmp_path, alluredir):
+    # pytest keeps the fastproof_trace fixture of the plugin it registered last, and entry points load in
+    # the order of the installed distributions, which differs between machines (a directory listing). A copy
+    # of one plugin's dist-info on PYTHONPATH makes it load first; both orders must give the attempt's trace.
+    pytester.makepyfile(test_trace=TRACE_SAMPLE)
+    winners = set()
+    inherited = os.environ.get("PYTHONPATH", "")
+    for first in ("pytest-fastproof", "fastproof-allure-pytest"):
+        dist = importlib.metadata.distribution(first)
+        early = tmp_path / f"early-{first}"
+        shutil.copytree(dist._path, early / dist._path.name)
+        env.setenv("PYTHONPATH", os.pathsep.join(p for p in (str(early), inherited) if p))
+        with FakeServer(token=TOKEN) as fake:
+            env.setenv("FASTPROOF_URL", fake.url)
+            args = ["-p", "no:cacheprovider", "-s"] + (["--alluredir=allure-results"] if alluredir else [])
+            res = pytester.runpytest_subprocess(*args, "test_trace.py")
+            assert res.parseoutcomes() == {"passed": 1}, res.stdout.str()
+            winners |= {ln.split()[-1] for ln in res.stdout.lines if "fixture-from" in ln}
+            assert len(fake.launches) == 1
+            assert [r["status"] for r in fake.finals()] == ["passed"]
+    assert winners == {"pytest_fastproof.plugin", "fastproof_allure_pytest.plugin"}
 
 def test_server_down_spools(pytester, env, tmp_path):
     s = socket.socket()

@@ -72,8 +72,13 @@ test('steps, error diff and logs on the result page', async ({ page }) => {
 
 test('attachment viewers', async ({ page, context }) => {
   await openRichResult(page);
-  await page.getByRole('tab', { name: /Attachments/ }).click();
-  const item = (name: string | RegExp) => page.getByTestId('attachment-item').filter({ hasText: name });
+  const tab = page.getByRole('tab', { name: /Attachments/ });
+  await tab.click();
+  // The tab switch is a router transition: until it commits, the Steps panel stays on screen and its
+  // step attachments (step-screenshot.png) would match the names below.
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  const panel = page.getByRole('tabpanel', { name: /Attachments/ });
+  const item = (name: string | RegExp) => panel.getByTestId('attachment-item').filter({ hasText: name });
   const viewer = page.getByTestId('attachment-viewer');
 
   await item('screenshot.png').click();

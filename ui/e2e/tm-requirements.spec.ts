@@ -216,6 +216,7 @@ test('coverage drills down, switches scope in the URL and exports', async ({ pag
   await expect(page).toHaveURL(/scope=window/);
   await expect(page).toHaveURL(/days=14/);
   await expect(page.getByTestId('scope-summary')).toContainText('last 14 days');
+  await expect(page.getByRole('button', { name: 'Expand REQ-6' })).toHaveAttribute('aria-expanded', 'false');
   await expect(rowsC).toHaveCount(4);
 
   await page.getByTestId('scope-kind').getByText('Launches').click();

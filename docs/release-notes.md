@@ -35,6 +35,33 @@ messages of ReportPortal pytest results change, which splits some unique errors 
 - **Coverage page.** The default scope no longer says "(0 launches)": it counts the last result of each case,
   not launches.
 
+### Fixes
+
+- **Kafka mode: quality gates waited only until the results were in Kafka, not until they were stored.** With
+  `FASTPROOF_INGEST_MODE=kafka` the server answers `POST .../results`, marks an upload processed and takes live
+  results of reporters as soon as they are in Kafka, while the writers store them a moment later. A launch
+  finished in that window was evaluated on part of its results: `fastproof launch finish` followed by
+  `fastproof gate --wait` could exit `0` (`passed`) with a fraction of the results stored and the launch failing
+  seconds later, and the dispatcher stored that early verdict for notifications, merge request comments and
+  commit statuses. Only `fastproof upload --finish` avoided it. Results accepted and not stored yet are now a
+  pending source of their launch, like the results of ReportPortal agents: the new `Launch.writerPending` counts
+  the partitions that still hold some, and until it is 0 the gate stays `pending`, the stored verdict,
+  notifications and VCS statuses wait, analysis waits and merges answer `409 launch_busy`. The wait ends at the
+  latest `FASTPROOF_KAFKA_WRITER_WAIT_SECONDS` (default 300) after the last result of the launch was accepted;
+  an evaluation past it is logged and counted in `fastproof_kafka_writer_wait_overdue_total`.
+  `fastproof launch finish` waits for these results too (within `--timeout`) before it prints the counts, and
+  `fastproof gate --wait` with an older CLI gets the final verdict. Direct mode is unchanged. Adds migration
+  `0802` (table `kafka_result_marks`).
+- **Kafka mode: consumers reset their offsets at every start after the broker lost a partition's records.** A
+  consumer whose committed offset was no longer in the log reset to the earliest offset in memory but stored the
+  new position only with the next record, so a partition that got no record since (for example after the broker's
+  data was reset, or the bundled broker was replaced) logged "offset is beyond the end of the log" at every start
+  of every replica. Worse, once one record arrived while the consumer was down, the stale offset was valid again
+  and the next start skipped that record (an upload stayed queued). The reset is now stored at once, an offset
+  stored without the record before it (versions before 0.2.0-dev1 did not note it) gets that record noted at the
+  next start, so a topic created again later is still recognised, and the warning says whether the offset was past the
+  end of the log or before its start (retention). Nothing changes for consumers whose offsets are in the log.
+
 ## 0.2.0-rc.1
 
 Published as `docker.io/franshub/fastproof:0.2.0-rc.1` for `linux/amd64` and `linux/arm64`; Helm chart

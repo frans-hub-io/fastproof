@@ -510,7 +510,8 @@ async fn start_inner(cfg: Config, pool: PgPool, boot: Boot) -> anyhow::Result<Ru
     }
     let store = Store::new(pool.clone())
         .with_log_chunk_events(cfg.log_chunk_events)
-        .with_rp_settle_bound(cfg.rp.settle_bound());
+        .with_rp_settle_bound(cfg.rp.settle_bound())
+        .with_writer_wait(cfg.writer_wait());
     let pg = Arc::new(PgPlatformStore::new(pool.clone()));
     let platform = platform(&cfg, &store, pg.clone()).await?;
     let sessions = platform.oidc().map(|rt| {

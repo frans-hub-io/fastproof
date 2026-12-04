@@ -311,6 +311,8 @@ pub struct MergeOptions {
     pub max_log_bytes: i64,
     /// How long a source waits at most for the results of its ReportPortal agents.
     pub rp_settle_bound: std::time::Duration,
+    /// How long a source waits at most for the writer to store results accepted in Kafka mode.
+    pub writer_wait: std::time::Duration,
 }
 
 impl Default for MergeOptions {
@@ -320,6 +322,7 @@ impl Default for MergeOptions {
             max_attempts: 200_000,
             max_log_bytes: 256 * 1024 * 1024,
             rp_settle_bound: crate::rp::DEFAULT_SETTLE_BOUND,
+            writer_wait: crate::kafka_marks::DEFAULT_WRITER_WAIT,
         }
     }
 }
@@ -2293,6 +2296,21 @@ async fn check_busy_and_size(
             "launch_busy",
             "results from ReportPortal agents are still being written",
             serde_json::json!({"launchIds": settling}),
+        ));
+    }
+    let writing: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "select l.id from launches l where l.id = any($1) and {} order by l.id",
+        crate::kafka_marks::writer_pending_sql("l.id", "$2::double precision")
+    )))
+    .bind(&src_ids)
+    .bind(opts.writer_wait.as_secs_f64())
+    .fetch_all(&mut *conn)
+    .await?;
+    if !writing.is_empty() {
+        return Err(conflict(
+            "launch_busy",
+            "accepted results of the launches to merge are still being stored",
+            serde_json::json!({"launchIds": writing}),
         ));
     }
     let srcs: Vec<Src> = sources.iter().map(Row0::src).collect();

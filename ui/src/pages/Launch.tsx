@@ -17,7 +17,7 @@ import { LoadMore } from '../components/LoadMore';
 import { LogConsole } from '../components/LogConsole';
 import { PageHeader } from '../components/PageHeader';
 import { MergeBanner } from '../components/MergeLaunches';
-import { passRate, rpSettling } from '../lib/counts';
+import { passRate, resultsArriving } from '../lib/counts';
 import { QueryState } from '../components/QueryState';
 import { LaunchStatusBadge, StatusBadge, StatusBar, StatusDot } from '../components/Status';
 import { ciLabel, commitUrl, repoLabel } from '../lib/ci';
@@ -151,7 +151,7 @@ function Summary({ launch, counts, env }: { launch: Launch; counts?: Counts; env
               Results in {envName(env)}
             </Text>
           )}
-          {(launch.status === 'running' || rpSettling(launch)) && !env ? <LaunchProgress launch={launch} /> : <StatusBar counts={c} height={12} />}
+          {(launch.status === 'running' || resultsArriving(launch)) && !env ? <LaunchProgress launch={launch} /> : <StatusBar counts={c} height={12} />}
           <SimpleGrid cols={{ base: 4, md: 7 }} spacing="xs">
             <Stat label="Total" value={c.total} />
             {order.map((s) => (

@@ -125,7 +125,7 @@ async fn check(a: &GateArgs) -> anyhow::Result<i32> {
         if !pending || tokio::time::Instant::now() >= deadline {
             if pending {
                 eprintln!(
-                    "the gate is still pending (the launch runs, has unprocessed uploads, or ReportPortal results are still being written)"
+                    "the gate is still pending (the launch runs, has unprocessed uploads, ReportPortal results are still being written, or accepted results are not stored yet)"
                 );
             }
             return Ok(print(&label, &v));

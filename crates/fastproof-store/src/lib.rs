@@ -19,6 +19,7 @@ pub mod history;
 pub mod history_import;
 pub mod ingest;
 pub mod integrations;
+pub mod kafka_marks;
 pub mod launch_exports;
 pub mod launches;
 pub mod logs;
@@ -177,6 +178,9 @@ pub struct Store {
     /// How long analysis waits at most for the results of ReportPortal agents of a finished
     /// launch (see [`Launch::rp_settling`]).
     rp_settle_bound: std::time::Duration,
+    /// How long analysis waits at most for the writer to store results accepted in Kafka mode
+    /// (see [`Launch::writer_pending`]).
+    writer_wait: std::time::Duration,
 }
 
 impl Store {
@@ -190,6 +194,7 @@ impl Store {
             log_chunk_events: logs::LogChunkEvents::default(),
             tree_limits: (results::MAX_TREE_KEYS, results::MAX_TREE_NODES),
             rp_settle_bound: rp::DEFAULT_SETTLE_BOUND,
+            writer_wait: kafka_marks::DEFAULT_WRITER_WAIT,
         }
     }
 
@@ -203,6 +208,18 @@ impl Store {
     /// How long a finished launch waits at most for the results of its ReportPortal agents.
     pub fn rp_settle_bound(&self) -> std::time::Duration {
         self.rp_settle_bound
+    }
+
+    /// Sets how long analysis waits at most for the writer after the last result of a launch
+    /// was accepted in Kafka mode (default [`kafka_marks::DEFAULT_WRITER_WAIT`]).
+    pub fn with_writer_wait(mut self, d: std::time::Duration) -> Self {
+        self.writer_wait = d;
+        self
+    }
+
+    /// How long a launch waits at most for the writer after its last result was accepted.
+    pub fn writer_wait(&self) -> std::time::Duration {
+        self.writer_wait
     }
 
     /// Sets how stored log chunks are announced in the outbox (default one event per chunk).

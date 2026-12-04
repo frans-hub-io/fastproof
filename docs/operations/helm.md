@@ -112,7 +112,7 @@ snappy-java unpacks its native library; without one the broker answers produce r
 With topic creation on (`kafka.topics.create`, always on with the bundled broker) a FastProof topic that
 disappears while the pods run (deleted, or lost with a broker's data) is created again by the next producer or
 reader that misses it (counted in `fastproof_kafka_topic_recoveries_total{topic}`); consumers whose stored
-offset is past the end of the new topic read it from the start.
+offset is past the end of the new topic read it from the start and store that position at once.
 Without topic creation the pods report the missing topic and wait until you create it.
 
 The bundled OpenSearch keeps the official chart's fixed names (`fastproof-opensearch-node`, Secrets

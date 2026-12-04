@@ -30,7 +30,7 @@ use crate::config::{IngestMode, SearchBackendKind, SinkKind};
 use crate::state::AppState;
 
 /// Consumer group names (`31-streaming.md`).
-pub const GROUP_WRITER: &str = "fastproof-writer";
+pub const GROUP_WRITER: &str = fastproof_store::kafka_marks::WRITER_GROUP;
 pub const GROUP_INGEST: &str = "fastproof-ingest";
 pub const GROUP_RELAY: &str = "fastproof-outbox-relay";
 
@@ -68,7 +68,8 @@ fn unavailable(e: anyhow::Error) -> ApiError {
 }
 
 /// Produces validated results to `ingest.results` (keyed by launch and series key, see
-/// [`fastproof_stream::messages::result_key`]): `(index, result, series key)`.
+/// [`fastproof_stream::messages::result_key`]): `(index, result, series key)`. Where they went
+/// is noted for the launch ([`note_produced`]) before this returns.
 pub async fn produce_results(
     s: &AppState,
     launch: &LaunchRef,
@@ -102,13 +103,27 @@ pub async fn produce_results(
         });
     }
     let n = records.len() as u64;
-    kafka
-        .produce(&kafka.topic(TOPIC_RESULTS), records)
-        .await
-        .map_err(unavailable)?;
+    let topic = kafka.topic(TOPIC_RESULTS);
+    let positions = kafka.produce(&topic, records).await.map_err(unavailable)?;
+    note_produced(s, launch.id, &topic, &positions).await?;
     out.accepted = n;
     metrics::counter!("fastproof_results_ingested_total", "source" => "kafka-gateway").increment(n);
     Ok(out)
+}
+
+/// Notes where results of a launch were produced, so that the launch waits for the writer to
+/// store them (`kafka_result_marks`, see [`fastproof_store::kafka_marks`]): its gate stays
+/// `pending`, and analysis and merges wait, until the writer committed past them. Called after
+/// the produce and before the caller answers or marks its upload done.
+pub async fn note_produced(
+    s: &AppState,
+    launch_id: uuid::Uuid,
+    topic: &str,
+    positions: &fastproof_stream::kafka::Positions,
+) -> anyhow::Result<()> {
+    s.store
+        .note_produced_results(launch_id, topic, positions)
+        .await
 }
 
 /// Produces log lines to `ingest.logs` (keyed by launch and result id, see
@@ -131,6 +146,7 @@ pub async fn produce_logs(
     kafka
         .produce(&kafka.topic(TOPIC_LOGS), records)
         .await
+        .map(|_| ())
         .map_err(unavailable)
 }
 

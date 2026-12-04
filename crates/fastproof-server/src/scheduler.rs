@@ -362,6 +362,15 @@ pub fn standard_jobs() -> anyhow::Result<Scheduler> {
                 .prune_outbox(s.cfg.outbox_retention_days, 10_000)
                 .await?;
             if n < 10_000 {
+                break;
+            }
+        }
+        loop {
+            let n = s
+                .store
+                .prune_result_marks(Duration::from_secs(86_400), 10_000)
+                .await?;
+            if n < 10_000 {
                 return Ok(());
             }
         }

@@ -46,6 +46,23 @@ produced. Results of different tests of a launch can be stored in another order 
 results parsed from uploaded archives are stored together per upload. FastProof exports consumer lag on
 `/metrics`.
 
+The gateway answers once the records are in Kafka, so a launch can be finished while the writers are still
+storing its results. Whoever produces results of a launch (the gateway, the upload consumer, the ReportPortal
+endpoint) notes in PostgreSQL the offset after its last record on each partition, and the launch waits until
+the writers' committed offsets pass them: until then `Launch.writerPending` is above 0, the quality gate is
+`pending`, the stored verdict, notifications and VCS statuses wait, analysis waits and merges answer
+`409 launch_busy`. This works across replicas (every replica reads the same tables) and is bounded: after
+`FASTPROOF_KAFKA_WRITER_WAIT_SECONDS` (default 300) without a new result of the launch, it is evaluated with
+what is stored. Direct mode stores before it answers and is not affected.
+
+A consumer whose committed offset is no longer in the log resets to the earliest offset and stores that position
+at once, also when no record follows: when the offset is past the end of the log (the topic was created again,
+or the broker lost records it had acknowledged, for example after its data was reset) or before its start
+(records removed by retention before they were read). The reset is logged once and counted in
+`fastproof_kafka_offset_resets_total`. Records read again are stored once: results by their ids, log lines by
+their sequence numbers, uploads by their state, sink rows by their keys. Records removed by retention before
+they were read are lost, so keep the retention well above the longest writer outage you plan for.
+
 Launches that run the same tests are written at the same time by several writers (or ingest workers) without
 waiting on each other for long. Test cases and series that exist and need no change are only share-locked
 (nobody can delete them meanwhile, and nobody waits for them); the series statistics, which every launch of

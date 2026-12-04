@@ -174,6 +174,15 @@ pub struct Launch {
     /// The latest finish request or call of those launches: the wait for them is bounded from it.
     #[serde(skip)]
     pub rp_activity_at: Option<DateTime<Utc>>,
+    /// Kafka mode: partitions of `ingest.results` holding results of this launch that were
+    /// accepted but not stored by the writer yet. While it is above 0 the counts still grow:
+    /// the quality gate stays `pending`, and analysis and merges wait (at most
+    /// `FASTPROOF_KAFKA_WRITER_WAIT_SECONDS` after the last result was accepted).
+    #[serde(default)]
+    pub writer_pending: i64,
+    /// The latest produce of those results: the wait for the writer is bounded from it.
+    #[serde(skip)]
+    pub writer_activity_at: Option<DateTime<Utc>>,
     #[serde(skip)]
     pub project_id: Uuid,
     #[serde(skip)]

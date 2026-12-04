@@ -55,6 +55,7 @@ test('triage a cluster, then a single result with a mute', async ({ page }) => {
 
 test('a viewer sees triage results but no triage buttons', async ({ page }) => {
   await page.goto('/?mockRole=viewer');
+  await page.waitForFunction(() => window.localStorage.getItem('fastproof-mock-role') === 'viewer');
   await openRichLaunch(page);
   await page.getByRole('tab', { name: /Failures/ }).click();
   const cluster = page.getByTestId('cluster').first();

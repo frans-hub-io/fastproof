@@ -113,6 +113,7 @@ impl AppState {
             max_attempts: self.cfg.merge_max_attempts,
             max_log_bytes: self.cfg.log_limits.max_bytes_per_launch,
             rp_settle_bound: self.cfg.rp.settle_bound(),
+            writer_wait: self.cfg.writer_wait(),
         }
     }
 
@@ -163,7 +164,7 @@ async fn check_others(
         (`FASTPROOF_MERGE_UNDO_HOURS`), and are deleted afterwards (a merge with `final` keeps them a couple of \
         minutes for writes on their way). Repeating the same merge returns it (200) and copies what reached the \
         launches since. Launches to merge must be finished with no upload in progress and no results of \
-        ReportPortal agents still being written (`rpSettling`) (409 `launch_running`, `launch_busy`); the target may run, but a finished target takes the merge only from its creator or a \
+        ReportPortal agents still being written (`rpSettling`) or accepted results not stored yet (`writerPending`) (409 `launch_running`, `launch_busy`); the target may run, but a finished target takes the merge only from its creator or a \
         caller with `cases:sync` (409 `launch_finished`). Also 409 `launch_merged`, `launch_manual`, \
         `launch_plan`, `merge_mixed` (debug or branch differ), `launch_rolled_up`, `merge_busy` (another merge \
         or undo of the project runs); 413 `merge_too_large` (attempts or log bytes). `dryRun` answers counts \

@@ -193,13 +193,48 @@ pub fn evaluate(
     (status, results)
 }
 
+/// How long a finished launch waits at most for each of its pending sources.
+#[derive(Clone, Copy, Debug)]
+pub struct Waits {
+    /// ReportPortal agents ([`crate::rp::RpConfig::settle_bound`]).
+    pub rp: Duration,
+    /// The Kafka writer, after the last accepted result (`FASTPROOF_KAFKA_WRITER_WAIT_SECONDS`).
+    pub writer: Duration,
+}
+
+impl Waits {
+    pub fn of(cfg: &crate::Config) -> Self {
+        Self {
+            rp: cfg.rp.settle_bound(),
+            writer: cfg.writer_wait(),
+        }
+    }
+}
+
 /// A launch is pending while it runs, has uploads that are not processed, or (finished) has
-/// results of ReportPortal agents that reported into it still being written ([`rp_settling`]).
-/// These are the sources every consumer of a finished launch waits for: the gate API and
+/// results still on their way: of ReportPortal agents that reported into it ([`rp_settling`]),
+/// or accepted in Kafka mode and not stored by the writer yet ([`writer_pending`]). These are
+/// the sources every consumer of a finished launch waits for: the gate API and
 /// `fastproof gate --wait`, the dispatcher (stored verdict, notifications, VCS), and, through
 /// the same conditions in the store, the analysis claim and merges (`launch_busy`).
-pub fn is_pending(l: &Launch, rp_bound: Duration) -> bool {
-    l.status == "running" || l.uploads.queued + l.uploads.processing > 0 || rp_settling(l, rp_bound)
+pub fn is_pending(l: &Launch, waits: Waits) -> bool {
+    l.status == "running"
+        || l.uploads.queued + l.uploads.processing > 0
+        || rp_settling(l, waits.rp)
+        || writer_pending(l, waits.writer)
+}
+
+/// Whether results of the launch accepted in Kafka mode wait for the writer: a partition holds
+/// some that are not stored yet, and the last of them was accepted less than `bound` ago (a
+/// writer that never catches up, or a topic created again, cannot hold the launch longer).
+pub fn writer_pending(l: &Launch, bound: Duration) -> bool {
+    l.writer_pending > 0 && l.writer_activity_at.is_some_and(|at| within(at, bound))
+}
+
+/// Whether a finished launch still has accepted results the writer did not store within the
+/// bound: its gate is evaluated without waiting for them any longer.
+pub fn writer_overdue(l: &Launch, bound: Duration) -> bool {
+    l.status != "running" && l.writer_pending > 0 && !writer_pending(l, bound)
 }
 
 /// Whether a finished launch still waits for results of ReportPortal agents: a joined
@@ -300,7 +335,8 @@ pub async fn evaluate_launch(
 ) -> anyhow::Result<Evaluation> {
     let apply = applicable(gates, branch_of(launch));
     let counts = s.store.gate_counts(launch).await?;
-    let bound = s.cfg.rp.settle_bound();
+    let waits = Waits::of(&s.cfg);
+    let bound = waits.rp;
     // Logged and counted only in the hours after the finish: a row that never closes does
     // not make every later read of the gate log again.
     if rp_overdue(launch, bound)
@@ -312,13 +348,20 @@ pub async fn evaluate_launch(
             "ReportPortal launches of a finished launch are not done past the settle bound; the gate is evaluated without them");
         metrics::counter!("fastproof_rp_settle_overdue_total").increment(1);
     }
+    // Marks are counted for at most an hour after the last produce, so this logs for an hour
+    // at most too.
+    if writer_overdue(launch, waits.writer) {
+        tracing::warn!(project = %project.key, launch = %launch.id, partitions = launch.writer_pending,
+            "results of a finished launch accepted through Kafka are not stored past FASTPROOF_KAFKA_WRITER_WAIT_SECONDS; the gate is evaluated without them");
+        metrics::counter!("fastproof_kafka_writer_wait_overdue_total").increment(1);
+    }
     evaluate_with(
         s,
         project,
         launch,
         counts,
         &apply,
-        is_pending(launch, bound),
+        is_pending(launch, waits),
     )
     .await
 }
@@ -456,7 +499,7 @@ pub async fn simulate_within(
             sim.skipped += 1;
             continue;
         };
-        if !matches_any(&gate.branches, branch_of(l)) || is_pending(l, s.cfg.rp.settle_bound()) {
+        if !matches_any(&gate.branches, branch_of(l)) || is_pending(l, Waits::of(&s.cfg)) {
             sim.skipped += 1;
             continue;
         }

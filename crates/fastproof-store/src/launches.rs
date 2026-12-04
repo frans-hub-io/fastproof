@@ -53,7 +53,8 @@ pub const LAUNCH_SELECT: &str = "select l.id, l.project_id, l.number, l.name, l.
     m.total as manual_total, m.untested as manual_untested, m.in_progress as manual_in_progress, \
     m.passed as manual_passed, m.failed as manual_failed, m.blocked as manual_blocked, \
     m.skipped as manual_skipped, m.started_at as manual_started_at, m.finished_at as manual_finished_at, \
-    coalesce(rp.settling, 0) as rp_settling, rp.activity as rp_activity_at \
+    coalesce(rp.settling, 0) as rp_settling, rp.activity as rp_activity_at, \
+    coalesce(kw.pending, 0) as writer_pending, kw.activity as writer_activity_at \
     from launches l left join lateral (select count(*) filter (where status = 'queued') as queued, \
     count(*) filter (where status = 'processing') as processing, \
     count(*) filter (where status = 'failed') as failed from uploads where launch_id = l.id) u on true \
@@ -64,7 +65,12 @@ pub const LAUNCH_SELECT: &str = "select l.id, l.project_id, l.number, l.name, l.
     min(started_at) as started_at, max(finished_at) as finished_at \
     from run_items where launch_id = l.id and l.manual_state is not null) m on true \
     left join lateral (select count(*) as settling, max(coalesce(finish_requested_at, last_call_at)) as activity \
-    from rp_launches where launch_id = l.id and done_at is null) rp on true ";
+    from rp_launches where launch_id = l.id and done_at is null) rp on true \
+    left join lateral (select count(*) as pending, max(wm.produced_at) as activity \
+    from kafka_result_marks wm where wm.launch_id = l.id \
+    and wm.produced_at > now() - make_interval(secs => 3600) \
+    and wm.next_offset > coalesce((select wo.next_offset from kafka_offsets wo \
+    where wo.group_name = 'fastproof-writer' and wo.topic = wm.topic and wo.partition = wm.partition), 0)) kw on true ";
 
 fn json_opt<T: serde::de::DeserializeOwned>(
     r: &PgRow,
@@ -126,6 +132,8 @@ pub(crate) fn launch_row(r: &PgRow) -> Result<Launch, sqlx::Error> {
         merged_into: r.try_get("merged_into")?,
         rp_settling: r.try_get("rp_settling")?,
         rp_activity_at: r.try_get("rp_activity_at")?,
+        writer_pending: r.try_get("writer_pending")?,
+        writer_activity_at: r.try_get("writer_activity_at")?,
     })
 }
 

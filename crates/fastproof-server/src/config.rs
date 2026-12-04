@@ -659,6 +659,16 @@ impl<'a> Env<'a> {
 }
 
 impl Config {
+    /// How long a launch waits at most for the Kafka writer after its last accepted result
+    /// (`FASTPROOF_KAFKA_WRITER_WAIT_SECONDS`; the default without Kafka, where nothing waits).
+    pub fn writer_wait(&self) -> std::time::Duration {
+        self.kafka
+            .as_ref()
+            .map_or(fastproof_store::kafka_marks::DEFAULT_WRITER_WAIT, |k| {
+                k.writer_wait
+            })
+    }
+
     /// From the process environment.
     pub fn from_env() -> anyhow::Result<Self> {
         Self::from_lookup(&|k| std::env::var(k).ok())

@@ -303,6 +303,13 @@ pub struct Outgoing {
     pub value: Vec<u8>,
 }
 
+/// Where produced records went: per partition, the offset after the last record produced to it.
+pub type Positions = BTreeMap<i32, i64>;
+
+/// A failed send to one partition: the error, the records sent, the records left and the
+/// offset after the last record sent.
+type PartitionFailure = (anyhow::Error, usize, Vec<Record>, Option<i64>);
+
 /// A connected client.
 pub struct Kafka {
     client: Client,
@@ -649,10 +656,12 @@ impl Kafka {
     /// Produces records keyed by their key (murmur2), signed when a signer is set. Records of
     /// one key keep their order. Fails when a value exceeds `max_record_bytes`. With topic
     /// creation on, a topic that disappeared is created again and the records not yet sent go
-    /// to it (for up to [`MISSING_TOPIC_DEADLINE`]).
-    pub async fn produce(&self, topic: &str, records: Vec<Outgoing>) -> anyhow::Result<()> {
+    /// to it (for up to [`MISSING_TOPIC_DEADLINE`]). Returns where the records went: per
+    /// partition, the offset after the last record produced to it.
+    pub async fn produce(&self, topic: &str, records: Vec<Outgoing>) -> anyhow::Result<Positions> {
+        let mut positions = Positions::new();
         if records.is_empty() {
-            return Ok(());
+            return Ok(positions);
         }
         let now = chrono::Utc::now();
         let mut pending = Vec::with_capacity(records.len());
@@ -682,7 +691,7 @@ impl Kafka {
         let mut total = 0usize;
         let mut pause = Duration::from_millis(100);
         loop {
-            let (sent, failed) = self.produce_records(topic, pending).await;
+            let (sent, failed) = self.produce_records(topic, pending, &mut positions).await;
             total += sent;
             let Some((e, unsent)) = failed else {
                 break;
@@ -704,15 +713,17 @@ impl Kafka {
             .increment(total as u64);
         metrics::histogram!("fastproof_kafka_produce_seconds")
             .record(started.elapsed().as_secs_f64());
-        Ok(())
+        Ok(positions)
     }
 
     /// One round of [`Kafka::produce`]: the number of records sent and, on failure, the first
-    /// error (one that is not about a missing topic, if any) with the records not sent.
+    /// error (one that is not about a missing topic, if any) with the records not sent. Notes
+    /// in `positions` the offset after the last record sent to each partition.
     async fn produce_records(
         &self,
         topic: &str,
         records: Vec<Record>,
+        positions: &mut Positions,
     ) -> (usize, Option<(anyhow::Error, Vec<Record>)>) {
         let n = match self.partition_count(topic).await {
             Ok(n) => n,
@@ -724,15 +735,22 @@ impl Kafka {
             by_partition.entry(p).or_default().push(r);
         }
         let keep = self.cfg.create_topics;
-        let sends = by_partition
-            .into_iter()
-            .map(|(p, recs)| self.produce_partition(topic, p, recs, keep));
+        let sends = by_partition.into_iter().map(|(p, recs)| async move {
+            (p, self.produce_partition(topic, p, recs, keep).await)
+        });
         let mut sent = 0;
         let mut failed: Option<(anyhow::Error, Vec<Record>)> = None;
-        for r in futures::future::join_all(sends).await {
+        for (p, r) in futures::future::join_all(sends).await {
+            let next = match &r {
+                Ok((_, next)) | Err((_, _, _, next)) => *next,
+            };
+            if let Some(next) = next {
+                let e = positions.entry(p).or_insert(next);
+                *e = (*e).max(next);
+            }
             match r {
-                Ok(n) => sent += n,
-                Err((e, n, unsent)) => {
+                Ok((n, _)) => sent += n,
+                Err((e, n, unsent, _)) => {
                     sent += n;
                     match &mut failed {
                         None => failed = Some((e, unsent)),
@@ -749,21 +767,23 @@ impl Kafka {
         (sent, failed)
     }
 
-    /// Sends the records of one partition in batches of [`PRODUCE_BATCH_BYTES`]; on failure
-    /// returns the error, the records sent and the records left (the failed batch only when
-    /// `keep`, since rskafka takes it).
+    /// Sends the records of one partition in batches of [`PRODUCE_BATCH_BYTES`]; returns the
+    /// records sent and the offset after the last one, or on failure the error, the records
+    /// sent, the records left (the failed batch only when `keep`, since rskafka takes it) and
+    /// the offset after the last record sent.
     async fn produce_partition(
         &self,
         topic: &str,
         p: i32,
         recs: Vec<Record>,
         keep: bool,
-    ) -> Result<usize, (anyhow::Error, usize, Vec<Record>)> {
+    ) -> Result<(usize, Option<i64>), PartitionFailure> {
         let pc = match self.partition(topic, p).await {
             Ok(c) => c,
-            Err(e) => return Err((e, 0, recs)),
+            Err(e) => return Err((e, 0, recs, None)),
         };
         let mut sent = 0;
+        let mut next: Option<i64> = None;
         let mut rest = recs.into_iter().peekable();
         loop {
             let mut batch = Vec::new();
@@ -777,16 +797,23 @@ impl Kafka {
                 batch.extend(rest.next());
             }
             if batch.is_empty() {
-                return Ok(sent);
+                return Ok((sent, next));
             }
             let n = batch.len();
             let copy = keep.then(|| batch.clone());
-            if let Err(e) = pc.produce(batch, PRODUCE_COMPRESSION).await {
-                let e = anyhow::Error::new(e).context(format!("producing to {topic}/{p}"));
-                let e = self.on_error(topic, e).await;
-                let mut unsent = copy.unwrap_or_default();
-                unsent.extend(rest);
-                return Err((e, sent, unsent));
+            match pc.produce(batch, PRODUCE_COMPRESSION).await {
+                Ok(offsets) => {
+                    if let Some(last) = offsets.iter().max() {
+                        next = Some(next.unwrap_or(0).max(last + 1));
+                    }
+                }
+                Err(e) => {
+                    let e = anyhow::Error::new(e).context(format!("producing to {topic}/{p}"));
+                    let e = self.on_error(topic, e).await;
+                    let mut unsent = copy.unwrap_or_default();
+                    unsent.extend(rest);
+                    return Err((e, sent, unsent, next));
+                }
             }
             sent += n;
         }
@@ -832,21 +859,32 @@ impl Kafka {
             }) => {
                 let reset = async {
                     let earliest = pc.get_offset(OffsetAt::Earliest).await?;
-                    if offset > earliest {
+                    let end = pc.get_offset(OffsetAt::Latest).await?;
+                    if offset > end {
+                        tracing::warn!(
+                            topic,
+                            partition,
+                            offset,
+                            log_end = end,
+                            reset = earliest,
+                            "Kafka offset is beyond the end of the log (the topic was created again, or the broker lost records it had acknowledged); reading from the earliest offset"
+                        );
+                    } else if offset < earliest {
                         tracing::warn!(
                             topic,
                             partition,
                             offset,
                             reset = earliest,
-                            "Kafka offset is beyond the end of the log (topic created again or broker data lost); reading from the earliest offset"
+                            "Kafka offset is before the start of the log (records were removed by retention before they were read); reading from the earliest offset"
                         );
                     } else {
                         tracing::warn!(
                             topic,
                             partition,
                             offset,
+                            log_end = end,
                             reset = earliest,
-                            "Kafka offset out of range; resetting"
+                            "Kafka offset out of range; reading from the earliest offset"
                         );
                     }
                     let (records, hwm) = pc.fetch_records(earliest, bytes, max_wait_ms).await?;

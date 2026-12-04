@@ -530,8 +530,10 @@ pub fn pending_uploads(uploads: &[fastproof_store::Upload]) -> usize {
         .count()
 }
 
-/// Waits until no ReportPortal agent that reported into the finished launch `l` is still
-/// writing results (`rpSettling` 0) or `deadline` passes; returns the launch as it is then.
+/// Waits until no result of the finished launch `l` is still on its way, or `deadline`
+/// passes: no ReportPortal agent that reported into it is still writing results
+/// (`rpSettling` 0), and the server stored every result it accepted (`writerPending` 0, Kafka
+/// mode). Returns the launch as it is then.
 pub async fn wait_rp_settled(
     client: &Client,
     project: &str,
@@ -539,7 +541,7 @@ pub async fn wait_rp_settled(
     deadline: tokio::time::Instant,
 ) -> anyhow::Result<Launch> {
     let mut delay = Duration::from_millis(300);
-    while l.rp_settling > 0 && l.status != "running" {
+    while (l.rp_settling > 0 || l.writer_pending > 0) && l.status != "running" {
         let now = tokio::time::Instant::now();
         if now >= deadline {
             break;
@@ -551,12 +553,21 @@ pub async fn wait_rp_settled(
     Ok(l)
 }
 
-/// Says that results of ReportPortal agents of the launch are still being written.
+/// Says that results of the launch are still being written: of ReportPortal agents, or
+/// accepted by the server and not stored yet (Kafka mode).
 pub fn note_rp_settling(l: &Launch) {
-    if l.rp_settling > 0 && l.status != "running" {
+    if l.status == "running" {
+        return;
+    }
+    if l.rp_settling > 0 {
         eprintln!(
             "{} ReportPortal launches still settling; the counts change when they are done",
             l.rp_settling
+        );
+    }
+    if l.writer_pending > 0 {
+        eprintln!(
+            "the server is still storing accepted results; the counts change when they are stored"
         );
     }
 }

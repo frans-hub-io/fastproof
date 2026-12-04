@@ -195,6 +195,7 @@ Used only with `FASTPROOF_INGEST_MODE=kafka`.
 | `FASTPROOF_KAFKA_MAX_INFLIGHT_BYTES` | `67108864` (64 MiB), at least the fetch size | Record bytes one process holds across all partitions it consumes; fetches wait while it is spent. From `FASTPROOF_KAFKA_FETCH_MAX_BYTES` to 64 GiB |
 | `FASTPROOF_KAFKA_BATCH_MAX_RECORDS` | `1000` | Records handled and committed in one transaction, 1 to 100000 |
 | `FASTPROOF_KAFKA_BATCH_MAX_BYTES` | `1048576` (1 MiB) | Record bytes handled and committed in one transaction (a larger record goes alone), 16 KiB to 64 MiB |
+| `FASTPROOF_KAFKA_WRITER_WAIT_SECONDS` | `300` | How long a launch waits at most for the writers to store its accepted results, counted from the last one accepted: until then its quality gate stays `pending` and analysis and merges wait. 1 to 3600 |
 | `FASTPROOF_KAFKA_CONNECT_TIMEOUT_SECONDS` | `300` | How long start-up waits for Kafka (connection and topics) before it exits with an error; every attempt is logged. `0` tries once. 0 to 86400 |
 
 Consumer offsets and partition leases live in PostgreSQL, so Kafka needs only topic `Read`, `Describe` and

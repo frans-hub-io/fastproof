@@ -89,7 +89,14 @@ in every place a gate is used (the Gates page, `fastproof gate`, notifications a
 - The gate result of a launch is `pending` while the launch runs, has uploads that are not processed yet, or
   has results of [ReportPortal agents](migrating-from-reportportal.md#timing) that reported into it still being
   written after its finish (at most the ReportPortal finish grace plus the error wait).
-- When a launch is finished and its uploads are processed (or after 30 minutes of waiting for them), the
+- With [Kafka ingest](../operations/scaling.md#direct-or-kafka) the server answers `POST .../results`, marks an
+  upload processed and reports live results as soon as the results are in Kafka; the writers store them a moment
+  later (seconds, longer while they work through a backlog). Until every accepted result of the launch is stored
+  the gate stays `pending` too (`Launch.writerPending` is above 0), at most
+  `FASTPROOF_KAFKA_WRITER_WAIT_SECONDS` (default 300) after the last result was accepted. If the writers are
+  still behind then, the gate is evaluated with what is stored, and the server logs a warning and counts
+  `fastproof_kafka_writer_wait_overdue_total`.
+- When a launch is finished and nothing above is pending any more (or after 30 minutes of waiting), the
   server evaluates every enabled gate whose `branches` match the launch branch. The result is `failed` when
   any rule does not hold, otherwise `passed`. A branch without gates passes with no rule results.
 - The result is stored with the launch, sent to [notifications](notifications.md) and posted to the merge
@@ -180,8 +187,9 @@ one that takes longer than 20 seconds stops with 503 `timeout` (simulate fewer l
 
 `fastproof gate` checks the gate of the current launch and sets the exit code: `0` passed, `1` failed, `2`
 pending or an error. Run it after `fastproof launch finish` and always pass `--wait`: right after the finish the
-gate can still be pending (uploads in processing, results of ReportPortal agents still being written), and
-without `--wait` that exits `2`.
+gate can still be pending (uploads in processing, results of ReportPortal agents still being written, in Kafka
+mode results accepted but not stored yet), and without `--wait` that exits `2`. `fastproof launch finish` waits
+for those results itself (within its `--timeout`) before it prints the counts.
 
 ```sh
 fastproof launch finish

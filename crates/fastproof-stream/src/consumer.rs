@@ -90,12 +90,18 @@ impl<H: BatchHandler> PartitionRunner for KafkaConsumer<H> {
                             "the record before the stored offset changed (topic created again); reading from the earliest offset");
                     metrics::counter!("fastproof_kafka_offset_resets_total", "group" => ctx.group.clone(), "topic" => ctx.topic.clone())
                             .increment(1);
+                    // Stored at once: a stale offset left in place would be checked (and could
+                    // skip records of the new log) at every start until a record arrives.
+                    ctx.commit(earliest, None).await?;
                     earliest
                 } else {
                     o
                 }
             }
-            Some((o, None)) => o,
+            Some((o, None)) => {
+                self.note_record_before(&ctx, o).await;
+                o
+            }
             None => {
                 self.kafka
                     .offset(&ctx.topic, ctx.partition, self.start)
@@ -118,6 +124,15 @@ impl<H: BatchHandler> PartitionRunner for KafkaConsumer<H> {
                 from,
                 mut reservation,
             } = fetched;
+            if from != offset {
+                // The fetch reset an offset that was out of range. The new position is stored
+                // at once, also when no record follows: otherwise the stale offset stays
+                // committed, every start of a consumer resets again, and once the new log grows
+                // past it, a start reads from there and skips the records before it.
+                metrics::counter!("fastproof_kafka_offset_resets_total", "group" => ctx.group.clone(), "topic" => ctx.topic.clone())
+                    .increment(1);
+                ctx.commit(from, Some(hwm)).await?;
+            }
             offset = from;
             if records.is_empty() {
                 ctx.record_lag(hwm, offset);
@@ -151,6 +166,32 @@ impl<H: BatchHandler> PartitionRunner for KafkaConsumer<H> {
                 if stop.is_cancelled() {
                     return Ok(());
                 }
+            }
+        }
+    }
+}
+
+impl<H> KafkaConsumer<H> {
+    /// A stored offset without the record it follows (committed by a version that did not note
+    /// it, or the note failed): notes the record now in the log before it, so that the next
+    /// start can tell whether the topic was created again in between.
+    async fn note_record_before(&self, ctx: &PartitionCtx, next: i64) {
+        if next <= 0 {
+            return;
+        }
+        match self
+            .kafka
+            .record_timestamp_at(&ctx.topic, ctx.partition, next - 1)
+            .await
+        {
+            Ok(Some(ms)) => {
+                if let Err(e) = ctx.note_last_record(next - 1, ms).await {
+                    tracing::debug!(error = %format!("{e:#}"), "noting the last record failed");
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::debug!(error = %format!("{e:#}"), "reading the record before the stored offset failed")
             }
         }
     }

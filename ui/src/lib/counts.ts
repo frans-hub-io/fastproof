@@ -16,3 +16,13 @@ export function passRate(c: Counts): number {
 export function rpSettling(launch: Launch): boolean {
   return launch.status !== 'running' && (launch.rpSettling ?? 0) > 0;
 }
+
+/** A finished launch with results accepted through Kafka that are not stored yet (`writerPending`). */
+export function writerPending(launch: Launch): boolean {
+  return launch.status !== 'running' && (launch.writerPending ?? 0) > 0;
+}
+
+/** A finished launch whose counts still grow: results of ReportPortal agents or accepted results are on their way. */
+export function resultsArriving(launch: Launch): boolean {
+  return rpSettling(launch) || writerPending(launch);
+}

@@ -155,6 +155,10 @@ pub struct KafkaConfig {
     pub batch_max_bytes: usize,
     /// How long start-up waits for Kafka (`FASTPROOF_KAFKA_CONNECT_TIMEOUT_SECONDS`).
     pub connect_timeout: Duration,
+    /// How long a launch waits at most for the writer to store its accepted results, after the
+    /// last one was accepted (`FASTPROOF_KAFKA_WRITER_WAIT_SECONDS`): its quality gate stays
+    /// `pending`, and analysis and merges wait, until then.
+    pub writer_wait: Duration,
 }
 
 /// Default of `FASTPROOF_KAFKA_FETCH_MAX_BYTES` (raised to the maximum record size).
@@ -267,7 +271,16 @@ impl KafkaConfig {
         if connect_timeout > 86_400 {
             bail!("FASTPROOF_KAFKA_CONNECT_TIMEOUT_SECONDS: 0..=86400");
         }
+        let max_wait = fastproof_store::kafka_marks::MAX_WRITER_WAIT.as_secs();
+        let writer_wait: u64 = v.parse(
+            "FASTPROOF_KAFKA_WRITER_WAIT_SECONDS",
+            fastproof_store::kafka_marks::DEFAULT_WRITER_WAIT.as_secs(),
+        )?;
+        if !(1..=max_wait).contains(&writer_wait) {
+            bail!("FASTPROOF_KAFKA_WRITER_WAIT_SECONDS: 1..={max_wait}");
+        }
         Ok(Some(Self {
+            writer_wait: Duration::from_secs(writer_wait),
             fetch_max_bytes,
             max_inflight_bytes,
             batch_max_records,

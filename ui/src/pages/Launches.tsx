@@ -11,7 +11,7 @@ import { LoadMore } from '../components/LoadMore';
 import { MergeLaunchesModal } from '../components/MergeLaunches';
 import { MAX_MERGE_LAUNCHES } from '../api/merges';
 import { PageHeader } from '../components/PageHeader';
-import { passRate, rpSettling } from '../lib/counts';
+import { passRate, resultsArriving, rpSettling, writerPending } from '../lib/counts';
 import { QueryState } from '../components/QueryState';
 import { CountsInline, LaunchStatusBadge, StatusBar } from '../components/Status';
 import { formatDuration, formatRelative, shortSha } from '../lib/format';
@@ -32,14 +32,15 @@ export function LiveBadge({ state }: { state: LiveState }) {
 
 export function LaunchProgress({ launch }: { launch: Launch }) {
   const pending = launch.uploads.queued + launch.uploads.processing;
-  const settling = rpSettling(launch);
+  const settling = resultsArriving(launch);
   return (
     <Stack gap={4}>
       <StatusBar counts={launch.counts} height={10} live />
       <Text size="xs" c="dimmed" data-testid="launch-progress">
         {settling ? 'Finished' : 'Running'} · {launch.counts.total} results so far
         {pending > 0 ? ` · ${String(pending)} upload${pending === 1 ? '' : 's'} in progress` : ''}
-        {settling ? ' · results from ReportPortal agents still arriving' : ''}
+        {rpSettling(launch) ? ' · results from ReportPortal agents still arriving' : ''}
+        {writerPending(launch) ? ' · results still being stored' : ''}
       </Text>
     </Stack>
   );
@@ -153,7 +154,7 @@ function LaunchRow({
           </Group>
         </Stack>
         <Stack gap={6} justify="center">
-          {launch.status === 'running' || rpSettling(launch) ? (
+          {launch.status === 'running' || resultsArriving(launch) ? (
             <LaunchProgress launch={launch} />
           ) : (
             <>

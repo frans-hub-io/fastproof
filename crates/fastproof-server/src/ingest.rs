@@ -401,12 +401,9 @@ async fn emit_chunk(
         }
         records.push(fastproof_stream::kafka::Outgoing { key, value });
     }
-    kafka
-        .produce(
-            &kafka.topic(fastproof_stream::kafka::TOPIC_RESULTS),
-            records,
-        )
-        .await?;
+    let topic = kafka.topic(fastproof_stream::kafka::TOPIC_RESULTS);
+    let positions = kafka.produce(&topic, records).await?;
+    crate::stream::note_produced(s, launch.id, &topic, &positions).await?;
     if !direct.is_empty() {
         metrics::counter!("fastproof_kafka_oversized_results_total").increment(direct.len() as u64);
         s.store

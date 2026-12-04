@@ -7,6 +7,20 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## Unreleased: Kafka-mode gates wait for the writers
+
+- **Migration `0802`.** Adds the table `kafka_result_marks` (where the results of a launch were produced in Kafka
+  mode, one row per launch and partition, pruned a day after the last produce by the `outbox.prune` job). It is
+  additive and empty after the upgrade. Replicas of the previous version do not write it, so results they accept
+  during the rollout are not waited for; finish launches after the rollout to get the wait.
+- **Gates wait for the writers.** In Kafka mode a finished launch stays `pending` until the writers stored every
+  result accepted for it, at most `FASTPROOF_KAFKA_WRITER_WAIT_SECONDS` (default 300) after the last one. See
+  [quality gates](../guide/quality-gates.md#when-gates-are-evaluated). `fastproof gate` without `--wait` can
+  exit `2` in that window.
+- **Stale consumer offsets.** At the first start a consumer whose stored offset is not in the log (left from
+  a broker whose data was reset) logs the reset once more and stores the new position; later starts no longer
+  reset.
+
 ## 0.2.0-rc.1: ReportPortal, test management and FastProof Analysis
 
 This is a release candidate of 0.2.0. It adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`. All are

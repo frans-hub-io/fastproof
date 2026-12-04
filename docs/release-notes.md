@@ -62,6 +62,24 @@ messages of ReportPortal pytest results change, which splits some unique errors 
   next start, so a topic created again later is still recognised, and the warning says whether the offset was past the
   end of the log or before its start (retention). Nothing changes for consumers whose offsets are in the log.
 
+### Test management at 200,000 cases
+
+- **Case lists of a folder with its subfolders stay fast in large projects.** A list filtered by a folder and its
+  subfolders (`folder=...&recursive=true`, or `folder in subtree(...)` in FPQL), sorted by number, walked the
+  whole project in number order when the folder held few cases: on a project of 200,000 cases a page took about
+  200 ms on a development machine and close to two seconds on a database with one CPU. The list now looks up the
+  folders of the subtree first (up to 1,000 of them) and lets PostgreSQL choose between the folder index and the
+  number order with them in hand; the same page takes about 10 to 20 ms. The cases listed do not change.
+- **Faster FPQL counts and lists.** `tag ~ text` no longer unnests the tags of every case, and `hasParameters`
+  reads a new partial index instead of the stored body of every case the other conditions leave. At 200,000
+  cases, query validation with the count (`POST /query/validate`) of a query with `tag ~` takes about 30 % less
+  time, and lists and counts with `hasParameters` and a custom field about a half to a sixth of it.
+- **Coverage in the default scope reads each case once.** The coverage page and its exports took the linked
+  cases and then their last results in a second pass over the same cases; one pass now does both (p95 about a
+  quarter to a third lower with 25,000 links at 200,000 cases).
+- Migration `1200_perf_index_cases_parameters` builds the partial index `cases_parameters` concurrently; see
+  [Upgrading](operations/upgrading.md#unreleased-test-management-at-200000-cases).
+
 ## 0.2.0-rc.1
 
 Published as `docker.io/franshub/fastproof:0.2.0-rc.1` for `linux/amd64` and `linux/arm64`; Helm chart

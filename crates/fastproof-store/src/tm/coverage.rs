@@ -472,8 +472,14 @@ pub async fn coverage_of(
         return Ok(Vec::new());
     }
     let ids: Vec<Uuid> = roots.iter().map(|r| r.id).collect();
-    let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "select distinct x.root, l.case_id from unnest($2::uuid[]) as x(root) \
+    // The last result of each case comes with the pair: the default scope needs no second
+    // lookup of every case.
+    type Pair = (Uuid, Uuid, Option<String>, Option<DateTime<Utc>>);
+    let pairs: Vec<Pair> = sqlx::query_as(
+        "select distinct x.root, l.case_id, \
+           case when c.project_id = $1 then c.last_status end, \
+           case when c.project_id = $1 then c.last_status_at end \
+         from unnest($2::uuid[]) as x(root) \
          join requirements d on d.project_id = $1 and d.archived_at is null and d.path_ids @> array[x.root] \
          join requirement_links l on l.requirement_id = d.id and l.status = 'active' \
          join cases c on c.id = l.case_id and c.archived_at is null",
@@ -484,13 +490,20 @@ pub async fn coverage_of(
     .await?;
     let mut by_root: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     let mut cases: Vec<Uuid> = Vec::with_capacity(pairs.len());
-    for (root, case) in pairs {
+    let mut last: HashMap<Uuid, (Outcome, DateTime<Utc>)> = HashMap::new();
+    for (root, case, status, at) in pairs {
         by_root.entry(root).or_default().push(case);
         cases.push(case);
+        if let (Some(status), Some(at)) = (status, at) {
+            last.insert(case, (outcome(&status), at));
+        }
     }
     cases.sort();
     cases.dedup();
-    let outcomes = case_outcomes(conn, project_id, scope, &cases).await?;
+    let outcomes = match scope {
+        Resolved::Default => last,
+        _ => case_outcomes(conn, project_id, scope, &cases).await?,
+    };
     Ok(roots
         .iter()
         .map(|r| {

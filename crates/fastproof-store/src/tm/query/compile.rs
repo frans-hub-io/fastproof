@@ -5,6 +5,7 @@
 //! Every condition is two-valued (nullable columns are guarded), so `not` and `!=` match
 //! exactly the cases the positive form does not.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -355,6 +356,105 @@ impl<'a> Resolver<'a> {
     }
 }
 
+/// Folders that [`expand_subtrees`] puts in place of `subtree(...)` values, at most.
+pub const MAX_SUBTREE_FOLDERS: usize = 1000;
+
+/// Replaces each `subtree(...)` folder of a resolved case query by the folders of that subtree
+/// (as exact folders), so that a statement planned with its values sees which folders a
+/// subtree means. Behind a subquery the planner cannot tell a leaf folder of a few cases from
+/// half the project, and a case list sorted by number then walks the whole project to fill a
+/// page. The query keeps the subqueries when its subtrees hold more than
+/// [`MAX_SUBTREE_FOLDERS`] folders. The cases matched do not change.
+pub async fn expand_subtrees(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    q: &mut Query,
+) -> sqlx::Result<()> {
+    let mut roots = Vec::new();
+    if let Some(root) = &q.root {
+        subtree_roots(root, &mut roots);
+    }
+    if roots.is_empty() {
+        return Ok(());
+    }
+    roots.sort();
+    roots.dedup();
+    let rows: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
+        "select id, path_ids from case_folders where project_id = $1 and path_ids && $2 limit $3",
+    )
+    .bind(project_id)
+    .bind(&roots)
+    .bind(MAX_SUBTREE_FOLDERS as i64 + 1)
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows.len() > MAX_SUBTREE_FOLDERS {
+        return Ok(());
+    }
+    let mut folders: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+    for (id, path) in rows {
+        for p in path {
+            if roots.binary_search(&p).is_ok() {
+                folders.entry(p).or_default().push(id);
+            }
+        }
+    }
+    if let Some(root) = q.root.as_mut() {
+        replace_subtrees(root, &folders);
+    }
+    Ok(())
+}
+
+fn subtree_roots(e: &Expr, out: &mut Vec<Uuid>) {
+    match e {
+        Expr::And(xs) | Expr::Or(xs) => xs.iter().for_each(|x| subtree_roots(x, out)),
+        Expr::Not(x) => subtree_roots(x, out),
+        Expr::Cond(c) => {
+            for v in &c.values {
+                match &v.v {
+                    Val::Folder { id, subtree: true } if c.attr.name == "folder" => out.push(*id),
+                    Val::Saved(inner) => subtree_roots(inner, out),
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn replace_subtrees(e: &mut Expr, folders: &HashMap<Uuid, Vec<Uuid>>) {
+    match e {
+        Expr::And(xs) | Expr::Or(xs) => xs.iter_mut().for_each(|x| replace_subtrees(x, folders)),
+        Expr::Not(x) => replace_subtrees(x, folders),
+        Expr::Cond(c) => {
+            if c.attr.name == "folder" {
+                c.values = std::mem::take(&mut c.values)
+                    .into_iter()
+                    .flat_map(|v| match v.v {
+                        Val::Folder { id, subtree: true } => folders
+                            .get(&id)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|f| Value {
+                                v: Val::Folder {
+                                    id: *f,
+                                    subtree: false,
+                                },
+                                span: v.span,
+                            })
+                            .collect(),
+                        _ => vec![v],
+                    })
+                    .collect();
+            }
+            for v in &mut c.values {
+                if let Val::Saved(inner) = &mut v.v {
+                    replace_subtrees(inner, folders);
+                }
+            }
+        }
+    }
+}
+
 /// Appends ` and (<query>)` for a resolved query on cases aliased `c` (nothing for an empty
 /// query).
 pub fn push_query(qb: &mut QueryBuilder<Postgres>, project_id: Uuid, q: &Query) {
@@ -541,11 +641,20 @@ fn push_case_cond(qb: &mut QueryBuilder<Postgres>, project_id: Uuid, c: &Cond) {
                 _ => push_any(qb, col, true, texts(c)),
             }
         }
-        "automated" | "aiUnreviewed" | "hasParameters" | "archived" => {
+        "hasParameters" => {
+            // Through the partial index `cases_parameters`: testing `c.body` reads the whole
+            // body (most often out of line) of every case the other conditions leave.
+            if !matches!(first, Some(Val::Bool(true))) {
+                qb.push("not ");
+            }
+            qb.push("exists (select 1 from cases pc where pc.id = c.id and pc.project_id = ")
+                .push_bind(project_id)
+                .push(" and pc.body ? 'parameters')");
+        }
+        "automated" | "aiUnreviewed" | "archived" => {
             let sql = match c.attr.name {
                 "automated" => "c.automated",
                 "aiUnreviewed" => "c.ai_unreviewed",
-                "hasParameters" => "c.body ? 'parameters'",
                 _ => "c.archived_at is not null",
             };
             if matches!(first, Some(Val::Bool(true))) {
@@ -590,9 +699,21 @@ fn push_case_cond(qb: &mut QueryBuilder<Postgres>, project_id: Uuid, c: &Cond) {
                 qb.push("cardinality(c.tags) = 0");
             }
             Op::Contains => {
-                qb.push("exists (select 1 from unnest(c.tags) t(v) where t.v ilike ")
-                    .push_bind(contains_pattern(c))
-                    .push(")");
+                // A text without the separator occurs in the joined tags exactly when it
+                // occurs in one tag, and matching the joined tags is cheaper than unnesting
+                // the tags of every row. `coalesce` keeps the planner's neutral estimate of
+                // the `exists` form: a pattern estimate would be far too low for common tags
+                // and turn a page sorted by number into a scan of the whole project.
+                let pattern = contains_pattern(c);
+                if pattern.contains('\n') {
+                    qb.push("exists (select 1 from unnest(c.tags) t(v) where t.v ilike ")
+                        .push_bind(pattern)
+                        .push(")");
+                } else {
+                    qb.push("coalesce(array_to_string(c.tags, E'\\n') ilike ")
+                        .push_bind(pattern)
+                        .push(", false)");
+                }
             }
             Op::In => {
                 let t: Vec<String> = texts(c).iter().map(|t| t.trim().to_string()).collect();

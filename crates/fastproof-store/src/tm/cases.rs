@@ -1953,7 +1953,7 @@ impl Store {
         let mut conn = self.pool.begin().await?;
         check_filter_folders(&mut conn, project_id, &q.filter).await?;
         let src = q.query.as_deref().filter(|s| !s.trim().is_empty());
-        let fpql = match src {
+        let mut fpql = match src {
             Some(src) => {
                 super::query::set_timeout(&mut conn).await?;
                 let ctx = super::query::QueryCtx::caller(&q.me, &q.owner);
@@ -1964,6 +1964,11 @@ impl Store {
             }
             None => None,
         };
+        let mut filter = super::query::from_filter(&q.filter);
+        super::query::compile::expand_subtrees(&mut conn, project_id, &mut filter).await?;
+        if let Some(f) = fpql.as_mut() {
+            super::query::compile::expand_subtrees(&mut conn, project_id, f).await?;
+        }
         let mut qb: QueryBuilder<Postgres> = QueryBuilder::new(SUMMARY_SELECT);
         qb.push("where c.project_id = ").push_bind(project_id);
         if q.archived {
@@ -1971,7 +1976,7 @@ impl Store {
         } else if !fpql.as_ref().is_some_and(|f| f.mentions("archived")) {
             qb.push(" and c.archived_at is null");
         }
-        push_filter(&mut qb, project_id, &q.filter);
+        super::query::compile::push_query(&mut qb, project_id, &filter);
         if let Some(f) = &fpql {
             super::query::compile::push_query(&mut qb, project_id, f);
         }
@@ -2016,8 +2021,12 @@ impl Store {
             }
         }
         qb.push(" limit ").push_bind(q.limit + 1);
+        // Planned with its values every time (not a cached generic plan): whether walking the
+        // project in number order or reading the matching cases and sorting them is cheaper
+        // depends on how many cases the values match.
         let rows = qb
             .build()
+            .persistent(false)
             .fetch_all(&mut *conn)
             .await
             .map_err(super::query::run_error(src.unwrap_or("")))?;

@@ -55,6 +55,15 @@ This page lists what needs attention per release.
   a broker whose data was reset) logs the reset once more and stores the new position; later starts no longer
   reset.
 
+- **Migration `1200_perf_index_cases_parameters`.** It builds the partial index `cases_parameters` on
+  `cases (project_id, id)` for the cases whose body holds parameters, with `CREATE INDEX CONCURRENTLY` in its own
+  migration, so writes go on while it runs and the previous version keeps serving. The build reads every case
+  once (also the stored bodies), so on a database with hundreds of thousands of cases it takes seconds to a
+  minute; the index itself holds only the parameterized cases and stays small. An interrupted build leaves an
+  invalid index that the `analysis.indexes` job rebuilds. Until the index exists, FPQL queries with
+  `hasParameters` work as before, only slower.
+- Nothing else needs attention: the other changes of this release are in how queries are written.
+
 ## 0.2.0-rc.1: ReportPortal, test management and FastProof Analysis
 
 This is a release candidate of 0.2.0. It adds migrations `0830`, `0900` to `0912`, `0920` and `1000` to `1012`. All are

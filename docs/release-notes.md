@@ -78,7 +78,7 @@ messages of ReportPortal pytest results change, which splits some unique errors 
   cases and then their last results in a second pass over the same cases; one pass now does both (p95 about a
   quarter to a third lower with 25,000 links at 200,000 cases).
 - Migration `1200_perf_index_cases_parameters` builds the partial index `cases_parameters` concurrently; see
-  [Upgrading](operations/upgrading.md#unreleased-test-management-at-200000-cases).
+  [Upgrading](operations/upgrading.md#unreleased).
 
 ## 0.2.0-rc.1
 

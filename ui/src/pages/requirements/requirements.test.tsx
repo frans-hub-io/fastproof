@@ -94,6 +94,20 @@ describe('Coverage page', () => {
     await waitFor(() => expect(screen.getAllByTestId('coverage-row')).toHaveLength(6));
   });
 
+  it('collapses the whole tree when another scope is applied', async () => {
+    const user = userEvent.setup();
+    renderApp('/p/web-shop/coverage');
+    await screen.findAllByTestId('coverage-row');
+    await user.click(screen.getByRole('button', { name: 'Expand REQ-6' }));
+    await user.click(await screen.findByRole('button', { name: 'Expand REQ-7' }));
+    await waitFor(() => expect(screen.getAllByTestId('coverage-row')).toHaveLength(7));
+    await user.click(screen.getByText('Window'));
+    await user.click(screen.getByTestId('scope-apply'));
+    expect(await screen.findByText(/last 30 days/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByTestId('coverage-row')).toHaveLength(4));
+    expect(screen.getByRole('button', { name: 'Expand REQ-6' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('asks for a plan before it counts one', async () => {
     renderApp('/p/web-shop/coverage?scope=plan');
     expect(await screen.findByText('Choose what to count, then press Apply.')).toBeInTheDocument();

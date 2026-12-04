@@ -27,6 +27,7 @@ export default function Coverage() {
   const project = useProject(key);
   const [params, setParams] = useSearchParams();
   const scope = useMemo(() => scopeFromParams(params), [params]);
+  const scopeKey = new URLSearchParams(scopeToParams(scope)).toString();
   const first = useCoverage(key, scope, null);
   const launches = first.data?.pages[0]?.scope.launches ?? 0;
   useRequirementEvents(key);
@@ -66,7 +67,9 @@ export default function Coverage() {
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                <CoverageBranch project={key} scope={scope} parent={null} depth={0} />
+                {/* A new scope starts from a collapsed tree: without the key the top level would keep its
+                    expanded rows while the deeper levels, unmounted during the reload, would lose theirs. */}
+                <CoverageBranch key={scopeKey} project={key} scope={scope} parent={null} depth={0} />
               </Table.Tbody>
             </Table>
           </Table.ScrollContainer>

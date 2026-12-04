@@ -175,6 +175,8 @@ Turned on with `FASTPROOF_ANALYSIS=on` (Helm `analysis.enabled`); see [Analysis]
 
 ### Fixes and speed
 
+- The requirements coverage tree starts collapsed again whenever you change the scope; before, top-level rows
+  stayed expanded while deeper ones collapsed.
 - Ingest, merges, gates and Analysis no longer block each other: gates and Analysis read only finished
   launches from the outbox, and code sync no longer waits for ingest.
 - The `/rp` endpoint and the reporters send a result batch already on the wire before a short run ends.

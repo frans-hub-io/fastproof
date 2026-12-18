@@ -40,7 +40,7 @@ What changed in the document, by operation:
 
 Security: dependency updates. `serde_json` 1.0.154 is replaced by 1.0.157, which fixes RUSTSEC-2026-0649,
 RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (JSON parsing of untrusted input), and `serde` 1.0.229 (yanked) by 1.0.230.
-No other dependency changes.
+`lettre` 0.11.24 is replaced by 0.11.26 (with `email-encoding` 0.4.3 to 0.4.4), which fixes RUSTSEC-2026-0665 to RUSTSEC-2026-0669 in the SMTP client. No other dependency changes.
 
 Read [Upgrading](operations/upgrading.md#021-openapi-document-matches-the-wire) before you regenerate a client.
 

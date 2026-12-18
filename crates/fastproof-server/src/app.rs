@@ -149,6 +149,9 @@ pub fn api_router() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .split_for_parts();
     api::type_project_settings(&mut doc);
     api::admin::document_platform(&mut doc);
+    api::wire::document_outside(&mut doc);
+    api::wire::split_write_schemas(&mut doc);
+    api::wire::describe_responses(&mut doc);
     (router, doc)
 }
 

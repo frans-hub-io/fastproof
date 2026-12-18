@@ -42,6 +42,7 @@ pub mod suggestions;
 pub mod trackers;
 pub mod uploads;
 pub mod version;
+pub mod wire;
 
 use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::request::Parts;

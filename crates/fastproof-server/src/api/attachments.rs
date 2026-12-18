@@ -76,7 +76,8 @@ pub fn inline_safe(ct: &str) -> bool {
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches/{id}/attachments", tag = "attachments", operation_id = "attachments_upload",
     params(("key" = String, Path), ("id" = Uuid, Path),
         ("X-FastProof-Attachment-Name" = Option<String>, Header, description = "file name")),
-    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    request_body(description = "the raw file (any content type; it is kept with the file)",
+        content((inline(super::wire::Binary) = "application/octet-stream"), (inline(super::wire::Binary) = "*/*"))),
     responses((status = 201, body = AttachmentCreated), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
         (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn upload(

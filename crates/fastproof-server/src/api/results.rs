@@ -271,7 +271,9 @@ pub async fn prepare_reports(
     params(("key" = String, Path), ("id" = Uuid, Path)),
     description = "Adds results to a launch. A caller without `cases:sync` makes the launch untrusted for code sync, \
         and may add to a finished launch only if it created it (else 409 `launch_finished`).",
-    request_body(content = ReportResult, description = "One ReportResult, a JSON array of them, or NDJSON (application/x-ndjson), see schemas/fastproof-report-v1.json"),
+    request_body(description = "One ReportResult, a JSON array of them (`application/json`), or NDJSON with one ReportResult per line (`application/x-ndjson`, `application/ndjson` or `application/jsonl`), see schemas/fastproof-report-v1.json",
+        content((super::wire::ResultsBody = "application/json"), (inline(super::wire::Ndjson) = "application/x-ndjson"),
+            (inline(super::wire::Ndjson) = "application/ndjson"), (inline(super::wire::Ndjson) = "application/jsonl"))),
     responses((status = 202, body = IngestSummary), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody), (status = 409, body = ErrorBody), (status = 413, body = ErrorBody),
         (status = 415, body = ErrorBody)))]

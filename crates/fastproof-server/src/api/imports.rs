@@ -77,7 +77,7 @@ fn from_format(f: Format) -> ImportFormat {
     description = "Reads the first 5 MB of a file (multipart field `file`) and answers the detected format, the header, \
         the first 20 rows, the suggested column mapping and the steps layout. Nothing is stored.",
     params(("key" = String, Path), PreviewQuery),
-    request_body(content = Vec<u8>, content_type = "multipart/form-data", description = "field `file`"),
+    request_body(content = inline(super::wire::ImportPreviewForm), content_type = "multipart/form-data", description = "part `file`"),
     responses((status = 200, body = ImportPreview), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody), (status = 429, body = ErrorBody)))]
 pub async fn preview_import(
@@ -174,7 +174,8 @@ async fn check_folder(s: &AppState, project_id: Uuid, f: Option<Uuid>) -> ApiRes
         `maxImportZipBytes`), or JSON `TestOpsImport` (beta: the token is stored as a project secret at once and never \
         returned, logged or audited; the host must be allowed by `FASTPROOF_EGRESS_ALLOW_IMPORTS`, or by `FASTPROOF_EGRESS_ALLOW` when that is not set). One import per project at a time.",
     params(("key" = String, Path)),
-    request_body(content = TestOpsImport, description = "or multipart/form-data: `file`, `options`, `attachments`"),
+    request_body(description = "JSON `TestOpsImport`, or multipart/form-data with `file`, `options` and optionally `attachments`",
+        content((TestOpsImport = "application/json"), (inline(super::wire::ImportForm) = "multipart/form-data"))),
     responses((status = 202, body = TmJob), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody, description = "target folder"), (status = 409, body = ErrorBody, description = "`import_busy`"),
         (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)))]

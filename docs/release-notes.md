@@ -1,5 +1,20 @@
 # Release notes
 
+## Unreleased
+
+- **The OpenAPI document matches the wire.** A gateway or WAF that validates requests against
+  `openapi.json` no longer sees valid traffic as a violation. Raw bodies (report uploads and
+  attachments) are `type: string, format: binary` instead of an array of integers, and accept any
+  content type (`application/octet-stream` and `*/*`); the multipart bodies of report uploads,
+  imports (`/imports`, `/imports/preview`) and history imports declare their parts. Results accept one
+  object or an array as JSON, and results and logs accept NDJSON (`application/x-ndjson`,
+  `application/ndjson`, `application/jsonl`). The request bodies of cases, case fields and shared steps no longer require
+  the fields the server fills in (`CaseStep.id`, `FieldOption.archived`, ...): they use the new
+  `CaseBodyWrite`, `CaseStepWrite`, `CaseLinkWrite` and `FieldOptionWrite`. `GET /api/v1/me` may be called
+  without a token (it answers 401), and `/auth/config`, `/healthz` and the ReportPortal endpoint
+  `/rp/api/...` are described. Every response has a `description`, so the document validates as OpenAPI 3.1.
+  The server does not change.
+
 ## 0.2.0
 
 Published as `docker.io/franshub/fastproof:0.2.0` for `linux/amd64` and `linux/arm64`; Helm chart

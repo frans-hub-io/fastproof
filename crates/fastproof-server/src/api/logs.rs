@@ -101,7 +101,9 @@ pub fn validate(l: &mut LogLine, max_line: usize) -> Result<(), String> {
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches/{id}/logs", tag = "logs", operation_id = "logs_ingest",
     params(("key" = String, Path), ("id" = Uuid, Path)),
-    request_body(content = Vec<LogLine>, description = "A JSON array of lines or NDJSON (application/x-ndjson), one line per object"),
+    request_body(description = "A JSON array of lines (`application/json`) or NDJSON with one line per object (`application/x-ndjson`, `application/ndjson` or `application/jsonl`)",
+        content((Vec<LogLine> = "application/json"), (inline(super::wire::Ndjson) = "application/x-ndjson"),
+            (inline(super::wire::Ndjson) = "application/ndjson"), (inline(super::wire::Ndjson) = "application/jsonl"))),
     responses((status = 202, body = LogIngestSummary), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody), (status = 413, body = ErrorBody), (status = 415, body = ErrorBody),
         (status = 503, body = ErrorBody)))]

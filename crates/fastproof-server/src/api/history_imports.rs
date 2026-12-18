@@ -95,7 +95,7 @@ fn label(name: &str, v: Option<&str>) -> ApiResult<Option<String>> {
         in `history.json`. One import per project at a time; 20 per project per day. A second import of the same files \
         adds nothing. Reports older than the project's retention window are left out. Needs `settings:write`.",
     params(("key" = String, Path), ImportQuery),
-    request_body(content = Vec<u8>, content_type = "multipart/form-data", description = "fields `history`, `historyTrend`, `durationTrend`, `categoriesTrend`, `retryTrend`"),
+    request_body(content = inline(super::wire::HistoryImportForm), content_type = "multipart/form-data", description = "parts `history`, `historyTrend`, `durationTrend`, `categoriesTrend`, `retryTrend`"),
     responses((status = 202, body = HistoryImport), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody), (status = 409, body = ErrorBody), (status = 413, body = ErrorBody)))]
 pub async fn create_import(

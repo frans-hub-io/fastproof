@@ -837,7 +837,8 @@ pub async fn list_test_identities(
         `attachments` or as `![alt](attachment:<id>)` in Markdown.",
     params(("key" = String, Path), ("n" = i64, Path),
         ("X-FastProof-Attachment-Name" = Option<String>, Header, description = "file name")),
-    request_body(content = Vec<u8>, content_type = "application/octet-stream"),
+    request_body(description = "the raw file (any content type; it is kept with the file)",
+        content((inline(super::wire::Binary) = "application/octet-stream"), (inline(super::wire::Binary) = "*/*"))),
     responses((status = 201, body = AttachmentRef), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
         (status = 409, body = ErrorBody, description = "`limit_reached` (maxCaseAttachments)"),
         (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)))]

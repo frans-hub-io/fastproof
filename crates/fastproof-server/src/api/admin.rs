@@ -299,6 +299,8 @@ pub struct TokensQueryDoc {
 }
 
 #[utoipa::path(get, path = "/api/v1/me", tag = "admin", operation_id = "platform_me",
+    description = "Who the caller is. The UI asks it before sign-in, so a request without a token is allowed and answers 401.",
+    security((), ("bearer" = [])),
     responses((status = 200, body = Me), (status = 401, body = ErrorBody)))]
 #[allow(dead_code)]
 fn me_doc() {}

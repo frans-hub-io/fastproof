@@ -7,6 +7,23 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## 0.2.1: OpenAPI document matches the wire
+
+0.2.1 adds no migrations and changes no server behaviour: upgrade by replacing the image (or the chart's
+`image.tag`), from 0.2.0 or from a 0.2.0 release candidate (apply the sections of the releases in between).
+What changes is `openapi.json`, which now describes the bodies the server really accepts.
+
+- **Generated clients.** Regenerate them from the new document. The generated types change for the raw file
+  bodies (uploads and attachments: a binary body instead of an array of integers), for the multipart bodies of
+  imports, import previews and history imports (objects with named parts), for the results body (one result or
+  an array) and for the request bodies of cases, shared steps and case fields (`CaseBodyWrite`,
+  `CaseStepWrite`, `CaseLinkWrite`, `FieldOptionWrite`: the fields the server fills in are optional). Names
+  of operations (`operationId`) and response types are unchanged, so code that only reads does not change.
+- **Gateways and WAFs.** Reload the document in the gateway or WAF that validates requests against
+  `openapi.json`; with the 0.2.0 document, binary and multipart uploads, NDJSON bodies, `GET /api/v1/me`
+  without a token and the ReportPortal endpoints under `/rp/api/` were reported as violations.
+- **Nothing to do** for the CLI, the reporters and the UI: they talk to the server as before.
+
 ## 0.2.0: first stable release
 
 0.2.0 adds no migrations and no steps to 0.2.0-rc.2: upgrade by replacing the image (or the chart's

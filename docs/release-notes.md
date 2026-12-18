@@ -1,19 +1,48 @@
 # Release notes
 
-## Unreleased
+## 0.2.1
 
-- **The OpenAPI document matches the wire.** A gateway or WAF that validates requests against
-  `openapi.json` no longer sees valid traffic as a violation. Raw bodies (report uploads and
-  attachments) are `type: string, format: binary` instead of an array of integers, and accept any
-  content type (`application/octet-stream` and `*/*`); the multipart bodies of report uploads,
-  imports (`/imports`, `/imports/preview`) and history imports declare their parts. Results accept one
-  object or an array as JSON, and results and logs accept NDJSON (`application/x-ndjson`,
-  `application/ndjson`, `application/jsonl`). The request bodies of cases, case fields and shared steps no longer require
-  the fields the server fills in (`CaseStep.id`, `FieldOption.archived`, ...): they use the new
-  `CaseBodyWrite`, `CaseStepWrite`, `CaseLinkWrite` and `FieldOptionWrite`. `GET /api/v1/me` may be called
-  without a token (it answers 401), and `/auth/config`, `/healthz` and the ReportPortal endpoint
-  `/rp/api/...` are described. Every response has a `description`, so the document validates as OpenAPI 3.1.
-  The server does not change.
+Published as `docker.io/franshub/fastproof:0.2.1` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.1.
+
+This release corrects the published OpenAPI document (`openapi.json`, also in the API reference on this site)
+so that it describes what the server accepts and returns. **The server does not change**: no migrations, no new
+behaviour, and requests that worked on 0.2.0 work the same. The API itself is the same; only its description is.
+A gateway or WAF that validates requests against `openapi.json` no longer sees valid traffic as a violation (a
+WAF that replayed real traffic against the corrected document reported no violations caused by the document, down
+from about ninety).
+
+What changed in the document, by operation:
+
+- **Raw bodies.** `POST .../launches/{id}/uploads`, `POST .../launches/{id}/attachments`,
+  `POST .../cases/{n}/attachments` and `POST .../run-items/{itemId}/attachments` take the file as the raw body.
+  It was described as an array of integers; it is now `type: string, format: binary`, and it is accepted with any
+  content type (`application/octet-stream` and `*/*`).
+- **Multipart bodies.** `POST .../launches/{id}/uploads` also accepts `multipart/form-data` with a `file` part.
+  `POST .../imports` accepts `multipart/form-data` with `file`, `options` (an `ImportOptions` JSON part) and an
+  optional `attachments` zip, next to its JSON body. `POST .../imports/preview` (part `file`) and
+  `POST .../history-imports` (parts `history`, `historyTrend`, `durationTrend`, `categoriesTrend`,
+  `retryTrend`) were described as an array of integers; they are now objects with those parts.
+- **Results and logs.** `POST .../launches/{id}/results` takes one `ReportResult` or an array of them as JSON (the
+  new schema `ResultsBody`), and `POST .../launches/{id}/results` and `.../logs` take NDJSON as
+  `application/x-ndjson`, `application/ndjson` or `application/jsonl`.
+- **Writing cases.** `POST` and `PUT .../cases`, `POST` and `PUT .../shared-steps`, and `POST` and `PATCH
+  .../case-fields` no longer require the fields the server fills in (`CaseStep.id`, `CaseLink.name` and `type`,
+  `FieldOption.archived`, and empty lists such as `steps` and `links`). Their request bodies use the new schemas
+  `CaseBodyWrite`, `CaseStepWrite`, `CaseLinkWrite` and `FieldOptionWrite`; responses keep `CaseBody`,
+  `CaseStep`, `CaseLink` and `FieldOption`.
+- **Authentication.** `GET /api/v1/me` may be called without a token (it answers 401), which the UI does before
+  sign-in; it is described with `security: [{}, {bearer}]`.
+- **New operations in the document.** `GET /auth/config` (`auth_config`), `GET /healthz` (`healthz`) and the
+  ReportPortal endpoints under `/rp/api/...` (`rp_*`, 17 operations with their `Rp*` schemas), which the server
+  already served. Existing `operationId` values are unchanged, and no operation or schema was removed.
+- Every response has a `description`, so the document validates as OpenAPI 3.1.
+
+Security: dependency updates. `serde_json` 1.0.154 is replaced by 1.0.157, which fixes RUSTSEC-2026-0649,
+RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (JSON parsing of untrusted input), and `serde` 1.0.229 (yanked) by 1.0.230.
+No other dependency changes.
+
+Read [Upgrading](operations/upgrading.md#021-openapi-document-matches-the-wire) before you regenerate a client.
 
 ## 0.2.0
 

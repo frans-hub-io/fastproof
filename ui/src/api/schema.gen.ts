@@ -16090,8 +16090,8 @@ export interface operations {
                     attachments?: string | null;
                     /** Format: binary */
                     file: string;
-                    /** @description JSON text of an `ImportOptions`. */
-                    options: string;
+                    /** @description An `ImportOptions` sent as a JSON part. */
+                    options: components["schemas"]["ImportOptions"];
                 };
             };
         };
@@ -26410,8 +26410,10 @@ export interface operations {
             content: {
                 "application/json": components["schemas"]["RpLogBody"];
                 "multipart/form-data": {
-                    /** @description JSON text of an array of `RpSaveLog`. */
-                    json_request_part: string;
+                    /** @description A JSON array of at most 1000 `RpSaveLog`, sent as a JSON part. */
+                    json_request_part: components["schemas"]["RpSaveLog"][];
+                } & {
+                    [key: string]: string;
                 };
             };
         };

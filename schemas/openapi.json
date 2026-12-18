@@ -8505,12 +8505,16 @@
                     "format": "binary"
                   },
                   "options": {
-                    "type": "string",
-                    "description": "JSON text of an `ImportOptions`.",
-                    "contentMediaType": "application/json"
+                    "$ref": "#/components/schemas/ImportOptions",
+                    "description": "An `ImportOptions` sent as a JSON part."
                   }
                 },
                 "additionalProperties": false
+              },
+              "encoding": {
+                "options": {
+                  "contentType": "application/json"
+                }
               }
             }
           },
@@ -23797,10 +23801,21 @@
                 ],
                 "properties": {
                   "json_request_part": {
-                    "type": "string",
-                    "description": "JSON text of an array of `RpSaveLog`.",
-                    "contentMediaType": "application/json"
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/RpSaveLog"
+                    },
+                    "description": "A JSON array of at most 1000 `RpSaveLog`, sent as a JSON part."
                   }
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "encoding": {
+                "json_request_part": {
+                  "contentType": "application/json"
                 }
               }
             }

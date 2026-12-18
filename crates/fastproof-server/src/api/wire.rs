@@ -7,6 +7,7 @@ use utoipa::ToSchema;
 
 use super::ErrorBody;
 use fastproof_model::ReportResult;
+use fastproof_store::tm::ImportOptions;
 
 /// Raw bytes.
 #[derive(ToSchema)]
@@ -49,8 +50,8 @@ pub struct ImportPreviewForm {
 pub struct ImportForm {
     #[schema(value_type = String, format = Binary)]
     file: Vec<u8>,
-    /// JSON text of an `ImportOptions`.
-    #[schema(content_media_type = "application/json")]
+    /// An `ImportOptions` sent as a JSON part.
+    #[schema(value_type = ImportOptions)]
     options: String,
     /// A zip whose files the cases reference by name.
     #[schema(value_type = Option<String>, format = Binary)]
@@ -337,8 +338,8 @@ impl ToSchema for RpLogBody {}
 #[derive(ToSchema)]
 #[allow(dead_code)]
 pub struct RpLogBatchForm {
-    /// JSON text of an array of `RpSaveLog`.
-    #[schema(content_media_type = "application/json")]
+    /// A JSON array of at most 1000 `RpSaveLog`, sent as a JSON part.
+    #[schema(value_type = Vec<RpSaveLog>)]
     json_request_part: String,
 }
 
@@ -609,7 +610,8 @@ fn rp_log_entry_doc() {}
     params(("v" = RpVersion, Path), ("project" = String, Path, description = "a project key or an alias from the project's `rp.aliases`")),
     request_body(content(
         (RpLogBody = "application/json"),
-        (inline(RpLogBatchForm) = "multipart/form-data"))),
+        (inline(RpLogBatchForm) = "multipart/form-data",
+            encoding(("json_request_part" = (content_type = "application/json")))))),
     responses((status = 201, body = RpLogAnswer),
         (status = 400, body = RpError), (status = 401, body = RpError), (status = 403, body = RpError),
         (status = 404, body = RpError), (status = 409, body = RpError), (status = 413, body = RpError),
@@ -659,6 +661,39 @@ pub struct OutsideDoc;
 pub fn document_outside(doc: &mut utoipa::openapi::OpenApi) {
     use utoipa::OpenApi;
     doc.merge(OutsideDoc::openapi());
+    binary_log_batch_files(doc);
+}
+
+/// The other parts of a multipart log batch are the files, under any name.
+fn binary_log_batch_files(doc: &mut utoipa::openapi::OpenApi) {
+    use utoipa::openapi::schema::{
+        AdditionalProperties, KnownFormat, ObjectBuilder, SchemaFormat, SchemaType, Type,
+    };
+    use utoipa::openapi::{RefOr, Schema};
+    let Some(RefOr::T(Schema::Object(form))) = doc
+        .paths
+        .paths
+        .get_mut("/rp/api/{v}/{project}/log")
+        .and_then(|i| i.post.as_mut())
+        .and_then(|op| op.request_body.as_mut())
+        .and_then(|b| match b {
+            RefOr::T(b) => b.content.get_mut("multipart/form-data"),
+            RefOr::Ref(_) => None,
+        })
+        .and_then(|c| match c {
+            RefOr::T(c) => c.schema.as_mut(),
+            RefOr::Ref(_) => None,
+        })
+    else {
+        return;
+    };
+    let file = ObjectBuilder::new()
+        .schema_type(SchemaType::Type(Type::String))
+        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary)))
+        .build();
+    form.additional_properties = Some(Box::new(AdditionalProperties::RefOr(RefOr::T(
+        Schema::Object(file),
+    ))));
 }
 
 /// Schemas the write requests use in place of the response schemas that guarantee fields the

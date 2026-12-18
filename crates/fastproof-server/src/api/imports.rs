@@ -175,7 +175,8 @@ async fn check_folder(s: &AppState, project_id: Uuid, f: Option<Uuid>) -> ApiRes
         returned, logged or audited; the host must be allowed by `FASTPROOF_EGRESS_ALLOW_IMPORTS`, or by `FASTPROOF_EGRESS_ALLOW` when that is not set). One import per project at a time.",
     params(("key" = String, Path)),
     request_body(description = "JSON `TestOpsImport`, or multipart/form-data with `file`, `options` and optionally `attachments`",
-        content((TestOpsImport = "application/json"), (inline(super::wire::ImportForm) = "multipart/form-data"))),
+        content((TestOpsImport = "application/json"), (inline(super::wire::ImportForm) = "multipart/form-data",
+            encoding(("options" = (content_type = "application/json")))))),
     responses((status = 202, body = TmJob), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
         (status = 404, body = ErrorBody, description = "target folder"), (status = 409, body = ErrorBody, description = "`import_busy`"),
         (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)))]

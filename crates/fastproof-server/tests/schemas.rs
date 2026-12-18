@@ -244,6 +244,13 @@ fn import_bodies_declare_multipart_parts() {
     assert_eq!(create["required"], serde_json::json!(["file", "options"]));
     assert_eq!(create["properties"]["file"]["format"], "binary");
     assert_eq!(create["additionalProperties"], false);
+    assert_eq!(
+        create["properties"]["options"]["$ref"],
+        "#/components/schemas/ImportOptions"
+    );
+    let encoding = &doc["paths"]["/api/v1/projects/{key}/imports"]["post"]["requestBody"]["content"]
+        ["multipart/form-data"]["encoding"];
+    assert_eq!(encoding["options"]["contentType"], "application/json");
     let history = part("/api/v1/projects/{key}/history-imports");
     assert_eq!(history["required"], serde_json::json!(["history"]));
     for name in [
@@ -359,6 +366,15 @@ fn routes_outside_the_api_are_documented() {
         .filter(|p| p.starts_with("/rp/"))
         .collect();
     assert_eq!(rp.len(), 15, "{rp:?}");
+    let batch = &doc["paths"]["/rp/api/{v}/{project}/log"]["post"]["requestBody"]["content"]["multipart/form-data"];
+    let part = &batch["schema"]["properties"]["json_request_part"];
+    assert_eq!(part["type"], "array");
+    assert_eq!(part["items"]["$ref"], "#/components/schemas/RpSaveLog");
+    assert_eq!(batch["schema"]["additionalProperties"]["format"], "binary");
+    assert_eq!(
+        batch["encoding"]["json_request_part"]["contentType"],
+        "application/json"
+    );
     let launch_finish = &doc["paths"]["/rp/api/{v}/{project}/launch/{lid}/finish"]["put"];
     assert_eq!(
         launch_finish["requestBody"]["required"],

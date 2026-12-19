@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="shop" tests="5" failures="1" errors="0" skipped="1" time="2.41">
+  <testsuite name="checkout" tests="3" failures="1" errors="0" skipped="0" time="1.87" timestamp="2026-12-01T10:00:00Z" hostname="ci-runner">
+    <testcase classname="shop.checkout.CartTest" name="adds an item to the cart" time="0.31"/>
+    <testcase classname="shop.checkout.CartTest" name="applies a discount code" time="0.42"/>
+    <testcase classname="shop.checkout.PaymentTest" name="pays with a saved card" time="1.14">
+      <failure message="expected status 200 but was 502" type="AssertionError">AssertionError: expected status 200 but was 502
+    at PaymentTest.paysWithSavedCard (PaymentTest.java:42)</failure>
+      <system-out>POST https://shop.example.com/api/payments -&gt; 502</system-out>
+    </testcase>
+  </testsuite>
+  <testsuite name="search" tests="2" failures="0" errors="0" skipped="1" time="0.54" timestamp="2026-12-01T10:00:02Z" hostname="ci-runner">
+    <testcase classname="shop.search.SearchTest" name="finds a product by name" time="0.54"/>
+    <testcase classname="shop.search.SearchTest" name="suggests while typing" time="0">
+      <skipped message="feature flag is off"/>
+    </testcase>
+  </testsuite>
+</testsuites>

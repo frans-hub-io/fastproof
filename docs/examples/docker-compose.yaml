@@ -47,6 +47,8 @@ services:
       FASTPROOF_S3_BUCKET: fastproof
       FASTPROOF_S3_ACCESS_KEY: ${S3_ACCESS_KEY}
       FASTPROOF_S3_SECRET_KEY: ${S3_SECRET_KEY}
+      FASTPROOF_DIRECT_UPLOAD_ALLOW_HTTP: "true"
+      FASTPROOF_MEDIA_URL_KEY: ${MEDIA_URL_KEY:?set MEDIA_URL_KEY in .env}
       FASTPROOF_ADMIN_TOKENS_FILE: /run/secrets/admin-tokens
       FASTPROOF_LOG_FORMAT: text
     secrets:

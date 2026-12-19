@@ -57,6 +57,15 @@ curl -fsS http://localhost:9090/readyz
 `/readyz` answers 200 once PostgreSQL is reachable, the schema is at the expected version and the blob store
 is writable. Open <http://localhost:8080/> for the UI.
 
+Two warnings in `docker logs fastproof` are expected with this setup:
+
+- `PostgreSQL is not reachable yet; waiting` while the database container is still starting; FastProof retries
+  for up to five minutes.
+- `FASTPROOF_MEDIA_URL_KEY is not set`: media URLs (videos, traces) are signed with a key of this process, so
+  they stop working when it restarts and work only on the replica that issued them. That is fine for one
+  container; for anything longer-lived set the variable (at least 16 characters, the same on every replica), as
+  Option 2 does. See [Configuration](../operations/configuration.md#media-url-signing-keys).
+
 ## Sign in to the UI
 
 Without single sign-on, the UI opens a sign-in page: paste the admin token printed above under **Use an API
@@ -71,7 +80,14 @@ tab are not available (they need a browser session); download those files instea
 ## Option 2: Docker Compose with PostgreSQL and Garage
 
 [Garage](https://garagehq.deuxfleurs.fr/) is a small S3-compatible server. With it, attachments live in a
-bucket exactly as they would in production. Download the two example files next to `admin-tokens`:
+bucket exactly as they would in production. If Option 1 is still running, remove it first: both bind
+`127.0.0.1:8080` and `127.0.0.1:9090`.
+
+```sh
+docker rm -f fastproof fastproof-db
+```
+
+Download the two example files next to `admin-tokens`:
 
 - [docker-compose.yaml](../examples/docker-compose.yaml)
 - [garage.toml](../examples/garage.toml)
@@ -83,6 +99,7 @@ cat > .env <<EOF
 GARAGE_RPC_SECRET=$(openssl rand -hex 32)
 S3_ACCESS_KEY=GK$(openssl rand -hex 12)
 S3_SECRET_KEY=$(openssl rand -hex 32)
+MEDIA_URL_KEY=$(openssl rand -hex 32)
 EOF
 docker compose up -d
 docker compose logs -f fastproof
@@ -90,6 +107,14 @@ docker compose logs -f fastproof
 
 Garage creates the access key and the `fastproof` bucket on its first start (`--single-node
 --default-bucket`). Garage is AGPL-3.0 licensed; FastProof only talks to it over the S3 API.
+
+The example turns on [direct uploads](direct-uploads.md) over plain http
+(`FASTPROOF_DIRECT_UPLOAD_ALLOW_HTTP: "true"`): large attachments go from the CLI straight to Garage at
+`http://garage:3900`, an address only containers on the Compose network reach. Clients that cannot reach it send
+attachments through the server instead, without any setting. In production, give the bucket an https endpoint
+(`FASTPROOF_S3_PUBLIC_ENDPOINT`) and drop `FASTPROOF_DIRECT_UPLOAD_ALLOW_HTTP`; with neither, FastProof logs
+`direct uploads are off: upload URLs would use http` once and sends every attachment through the server. The
+only warning to expect at start is `PostgreSQL is not reachable yet` while the database starts.
 
 ## Create a project
 
@@ -105,16 +130,44 @@ curl -fsS -X POST http://localhost:8080/api/v1/projects \
 
 ## Upload the first report
 
-The `fastproof` binary is also the CLI. Without installing anything, run it from the same image. Here it
-uploads an `allure-results` directory from the current directory:
+The `fastproof` binary is also the CLI. Without installing anything, run it from the same image, on the Docker
+network of the server, so that it reaches the server by its name. No reports at hand? Download the sample
+[junit.xml](../examples/junit.xml) (five tests of a made-up shop: three pass, one fails, one is skipped) into
+the current directory.
 
-```sh
-docker run --rm --network host \
-  -e FASTPROOF_URL=http://localhost:8080 \
-  -e FASTPROOF_TOKEN -e FASTPROOF_PROJECT=web \
-  -v "$PWD:/work:ro" -w /work \
-  docker.io/franshub/fastproof:0.2.1 upload allure-results
+=== "Option 1 (docker run)"
+
+    ```sh
+    docker run --rm --network fastproof \
+      -e FASTPROOF_URL=http://fastproof:8080 \
+      -e FASTPROOF_TOKEN -e FASTPROOF_PROJECT=web \
+      -v "$PWD:/work:ro" -w /work \
+      docker.io/franshub/fastproof:0.2.1 upload junit.xml
+    ```
+
+=== "Option 2 (Docker Compose)"
+
+    ```sh
+    docker run --rm --network fastproof_default \
+      -e FASTPROOF_URL=http://fastproof:8080 \
+      -e FASTPROOF_TOKEN -e FASTPROOF_PROJECT=web \
+      -v "$PWD:/work:ro" -w /work \
+      docker.io/franshub/fastproof:0.2.1 upload junit.xml
+    ```
+
+    `fastproof_default` is the network Docker Compose creates for the project `fastproof`.
+
+The summary ends with the launch:
+
+```text
+launch #1 web 2026-12-01 10:00 [finished]: 5 results, 3 passed, 1 failed, 0 broken, 1 skipped, 0 flaky
 ```
+
+Replace `junit.xml` with `allure-results` (or any other report file or directory) to upload your own reports.
+Do not use `--network host` with `FASTPROOF_URL=http://localhost:8080`: on Docker Desktop for Mac and Windows
+the host network is the one of Docker's virtual machine, not of your computer, so the CLI does not reach the
+server that way. A CLI outside Docker (see [Install the CLI](#install-the-cli)) uses
+`FASTPROOF_URL=http://localhost:8080`.
 
 The CLI creates a launch, uploads the directory as one archive, waits until the server has processed it,
 finishes the launch and prints a summary. With an external id (`FASTPROOF_LAUNCH`, `--launch`, or the id
@@ -129,7 +182,7 @@ the counts are not final when that runs out.
 Any report format works the same way: a `junit.xml` file, a CTRF `ctrf-report.json`, a Playwright
 `results.json` or a directory of them. See [Report formats](formats.md).
 
-!!! tip "No reports at hand?"
+!!! tip "Reports of your own tests"
     Run any test suite with the Allure adapter of your framework (for example `allure-pytest` with
     `pytest --alluredir=allure-results`) or with a JUnit reporter, then upload the output.
 

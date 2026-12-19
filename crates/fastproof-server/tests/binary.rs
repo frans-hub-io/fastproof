@@ -49,6 +49,10 @@ async fn migrate_needs_only_the_database_and_serve_starts() {
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(log.contains("sslmode") && log.contains("prefer"), "{log}");
     assert!(!log.contains(&db.url), "the URL is not logged");
+    assert!(
+        !log.contains('\u{1b}'),
+        "text logs to a pipe carry no colour codes: {log}"
+    );
 
     let out = Command::new(bin).arg("version").output().unwrap();
     assert_eq!(

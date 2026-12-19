@@ -6,6 +6,9 @@
   this site, so the Swagger UI at `/api/docs` (linked from the sign-in page) loads before sign-in instead of
   failing with `401`. The Swagger UI no longer calls the external validator, which the page's content security
   policy blocked. See [API](reference/api.md).
+- **Plain text logs in containers.** With `FASTPROOF_LOG_FORMAT=text`, log lines carry colour codes only when
+  stdout is a terminal, so `docker logs`, `kubectl logs` and log collectors get plain text. `NO_COLOR` turns
+  colours off on a terminal too.
 
 ## 0.2.1
 

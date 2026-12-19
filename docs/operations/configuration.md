@@ -450,7 +450,7 @@ read, and the server logs a warning about them.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FASTPROOF_LOG_FORMAT` | `json` | `json` or `text` |
+| `FASTPROOF_LOG_FORMAT` | `json` | `json` or `text`. Text logs are coloured only when stdout is a terminal; `NO_COLOR` turns colours off there too |
 | `RUST_LOG` | `info` | Log filter, for example `info,fastproof=debug` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | Send traces over OTLP; the standard `OTEL_EXPORTER_OTLP_*` and `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` variables apply |
 

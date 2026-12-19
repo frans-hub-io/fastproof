@@ -111,4 +111,5 @@ and live logs) keeps the codes, and the UI renders them as colours.
 ## What is not read yet
 
 Cucumber JSON and messages, JUnit Open Test Reporting, TRX, xUnit v2 and OpenTelemetry test spans are planned.
-The ReportPortal agent protocol is on the [roadmap](../roadmap.md).
+ReportPortal agents report through the [ReportPortal endpoint](migrating-from-reportportal.md). See the
+[roadmap](../roadmap.md).

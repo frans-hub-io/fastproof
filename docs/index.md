@@ -71,7 +71,8 @@ S3-compatible bucket or a directory.
 
 -   :material-access-point:{ .fp-card__icon } **[Reporters](guide/reporters.md)**
 
-    Playwright and pytest reporters with live results, live logs and an offline spool.
+    Playwright, pytest, Vitest, Jest, Cypress, .NET, JUnit 5 and TestNG reporters with live results, live
+    logs and an offline spool.
 
 -   :material-text-box-search-outline:{ .fp-card__icon } **[Live logs](guide/live-logs.md)**
 
@@ -153,7 +154,7 @@ S3-compatible bucket or a directory.
 
 -   :material-map-outline:{ .fp-card__icon } **[Roadmap](roadmap.md)**
 
-    ReportPortal agent compatibility, more reporters, requirements coverage, FastProof Analysis.
+    What is not there yet: more report formats, more reporters, the TestOps API import out of beta.
 
 </div>
 

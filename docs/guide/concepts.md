@@ -24,6 +24,19 @@ reports into the same launch.
 
 Launches marked `debug` (local runs, experiments) are kept apart from the history and statistics.
 
+### Launch duration
+
+The duration of a launch ("took ..." in the UI, `durationMs` in the API) is the time the tests ran: from the
+earliest start to the latest end of its automated results, as the reports and reporters give them. It is not the
+time between starting and finishing the launch, which also holds the setup of the job, the build, the upload and
+waiting for other jobs. Only when a launch has no result times yet, it is the time from its start to its finish.
+
+So a ReportPortal agent that opens a launch, spends two seconds in fixtures and then runs tests of a few
+milliseconds shows a launch of a few milliseconds, although its `startTime` and `endTime` are seconds apart.
+Shards and jobs that ran in parallel count once: the duration runs from the first test of any of them to the last.
+Manual results of a combined launch do not stretch it. The launch page shows the start time of the launch next
+to the duration; the API also returns `startedAt` and `finishedAt`.
+
 ## Uploads and shards
 
 A launch receives any number of **uploads**. Each upload is one archive (zip, tar, tar.gz), one file or one

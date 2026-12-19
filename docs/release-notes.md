@@ -19,6 +19,8 @@
   traces or output) was cut in the middle of its JSON; now long texts are cut first, then long lists, and the
   answer says `"truncated": true`. Every tool argument has a description in `tools/list`, and the `launches`
   argument of `simulate_gate` declares its range 1 to 200. See [MCP server](guide/mcp-copilot.md).
+- **GitHub releases.** Each release tag gets a GitHub release with its section of these notes, the image digest
+  and a link to [Verify the image](operations/security.md#verify-the-image).
 
 ## 0.2.1
 

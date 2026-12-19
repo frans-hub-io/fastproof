@@ -128,6 +128,8 @@ jobs:
     needs: [version, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
     permissions:
       contents: read
       id-token: write
@@ -181,11 +183,13 @@ jobs:
           fi
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
       - name: sign the image index (keyless, GitHub OIDC)
+        id: sign
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
           digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           cosign sign --yes "$IMAGE@$digest"
           for attempt in 1 2 3 4 5 6; do
             if cosign verify "$IMAGE@$digest" \
@@ -197,3 +201,48 @@ jobs:
           done
           echo "::error::the signature of $IMAGE@$digest cannot be verified"
           exit 1
+
+  github-release:
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: notes
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            python3 .github/scripts/release-notes.py "$VERSION"
+            echo
+            echo "## Artifacts"
+            echo
+            echo "- Image: \`$IMAGE:$VERSION\` for \`linux/amd64\` and \`linux/arm64\`, index digest \`$DIGEST\`, signed keyless with cosign, with SBOM and provenance attestations"
+            echo "- Helm chart: \`deploy/helm/fastproof\` at the tag \`v$VERSION\`"
+            echo
+            echo "How to verify the image: https://fastproof.franshub.io/operations/security/#verify-the-image"
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--verify-tag --title "FastProof $VERSION" --notes-file "$RUNNER_TEMP/notes.md")
+          if [ "$PRERELEASE" = true ]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "FastProof $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" "${flags[@]}"
+          fi

@@ -3,7 +3,7 @@
     {
       "type": "promptString",
       "id": "fastproof-token",
-      "description": "FastProof API token (viewer to read, editor to triage)",
+      "description": "FastProof API token (viewer to read, agent to triage and draft)",
       "password": true
     }
   ],

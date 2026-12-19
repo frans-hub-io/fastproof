@@ -85,7 +85,7 @@ curl -H "Authorization: Bearer $TOKEN" \
 
 Every answer carries `window {backend, from, to, partial, reason?}`. These reads are heavy queries and share
 the per-caller limit of other heavy reads (429 with `Retry-After` when exceeded). The MCP tool `failure_analytics`
-(see [MCP and GitHub Copilot](mcp-copilot.md#analysis-tools)) reads the failure view through the same code, with
+(see [MCP server](mcp-copilot.md#analysis-tools)) reads the failure view through the same code, with
 the same permission and heavy limit; the other views are REST only.
 
 ## What ClickHouse keeps for Analysis

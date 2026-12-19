@@ -1,11 +1,38 @@
-# MCP and GitHub Copilot
+# MCP server
 
 FastProof serves the [Model Context Protocol](https://modelcontextprotocol.io/) at `/mcp`, so a coding agent
-in your editor (GitHub Copilot in VS Code, or any MCP client) can read launches, failures, logs and history,
-and, when allowed, triage failures, draft rules and draft test cases. The agent runs on your machine with your token; FastProof
-itself calls no AI service.
+in your editor (GitHub Copilot in VS Code, Claude Code, Cursor or any other MCP client) can read launches,
+failures, logs and history, and, when its token allows, triage failures, draft rules and draft test cases. The
+agent runs on your machine with your token; FastProof itself calls no AI service.
 
-## Connect VS Code
+## The endpoint
+
+| | |
+|---|---|
+| URL | `https://<FastProof host>/mcp` on the main port, for example `https://fastproof.example.com/mcp` or `http://localhost:8080/mcp` |
+| Transport | Streamable HTTP, stateless (no session id), JSON responses; `POST` only (`GET` answers `405`) |
+| Authentication | The API's: `Authorization: Bearer` with a managed `fp_` token, a static token or an OIDC access token. Without a valid one the endpoint answers `401` with `WWW-Authenticate: Bearer`, before any MCP message is read |
+| Request body | At most 256 KiB (`413` above) |
+| Headers | `Content-Type: application/json` and `Accept: application/json, text/event-stream`, as the protocol requires (`406` without both) |
+| Server | `serverInfo` `fastproof` with the server version; capabilities: tools |
+
+There is no setting to turn the endpoint off: it grants nothing beyond what the same token can do through the
+API, and every tool checks the token's permission in the project's scope, exactly like the API.
+
+## Connect a client
+
+Create a token for the agent first, with the smallest role that fits (`viewer` to investigate, `agent` to
+triage and draft, see [Agent tokens](#agent-tokens)), scoped to the projects it works on and with an expiry:
+
+```sh
+curl -fsS -X POST https://fastproof.example.com/api/v1/tokens -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "copilot-web", "role": "agent", "scopes": ["web"], "expiresInDays": 30}'
+```
+
+The answer holds the token once, in `token`.
+
+### VS Code and GitHub Copilot
 
 Put this file at `.vscode/mcp.json` in your repository (VS Code asks for the token once and keeps it in its
 secret storage):
@@ -32,8 +59,75 @@ secret storage):
 }
 ```
 
-Replace the URL with your server's. The endpoint uses the streamable HTTP transport without sessions and
-accepts the same bearer tokens as the API; there is no separate sign-in.
+### Claude Code
+
+```sh
+claude mcp add --transport http fastproof https://fastproof.example.com/mcp \
+  --header "Authorization: Bearer $FASTPROOF_TOKEN"
+```
+
+or, shared with the team in `.mcp.json` at the repository root (the variable is read from each user's
+environment):
+
+```json
+{
+  "mcpServers": {
+    "fastproof": {
+      "type": "http",
+      "url": "https://fastproof.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${FASTPROOF_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+### Cursor
+
+`.cursor/mcp.json` in the project (or `~/.cursor/mcp.json` for all projects):
+
+```json
+{
+  "mcpServers": {
+    "fastproof": {
+      "url": "https://fastproof.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:FASTPROOF_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+### Any other client
+
+Any client that speaks streamable HTTP and can send an `Authorization` header works. Because the endpoint is
+stateless, a single request is enough; a quick check with curl:
+
+```sh
+curl -fsS https://fastproof.example.com/mcp \
+  -H "Authorization: Bearer $FASTPROOF_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'
+
+curl -fsS https://fastproof.example.com/mcp \
+  -H "Authorization: Bearer $FASTPROOF_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+       "params": {"name": "list_launches", "arguments": {"project": "web", "limit": 1}}}'
+```
+
+The second call answers with the launches as JSON text in `result.content[0].text`:
+
+```json
+{"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text",
+  "text": "{\"untrustedContent\":true,\"items\":[{\"id\":\"0198a1c2-…\",\"number\":6,\"name\":\"nightly\",\"status\":\"finished\",…}]}"}],
+  "isError": false}}
+```
+
+Replace the URL with your server's in every example. Clients that follow the protocol send `initialize` first;
+the server answers it, but needs no session afterwards.
 
 ## Ready-made agent and prompts
 
@@ -43,7 +137,7 @@ folders start with a dot, so they are not part of this site):
 
 | File | What it is |
 |---|---|
-| [`.vscode/mcp.json`](https://github.com/frans-hub-io/fastproof/blob/main/docs/examples/copilot/.vscode/mcp.json) | The server entry above |
+| [`.vscode/mcp.json`](https://github.com/frans-hub-io/fastproof/blob/main/docs/examples/copilot/.vscode/mcp.json) | The VS Code server entry above |
 | [`.github/agents/fastproof-triage.agent.md`](https://github.com/frans-hub-io/fastproof/blob/main/docs/examples/copilot/.github/agents/fastproof-triage.agent.md) | A triage agent: finds the launch, works through the failure clusters, investigates one sample per cluster, proposes decisions and waits for your confirmation before it writes anything |
 | [`.github/agents/fastproof-cases.agent.md`](https://github.com/frans-hub-io/fastproof/blob/main/docs/examples/copilot/.github/agents/fastproof-cases.agent.md) | A test case agent: turns a failure or a Playwright trace into a draft manual regression case, fills steps from the trace, and proposes changes to existing cases for people to accept |
 | [`.github/prompts/fastproof-triage.prompt.md`](https://github.com/frans-hub-io/fastproof/blob/main/docs/examples/copilot/.github/prompts/fastproof-triage.prompt.md) | `/fastproof-triage project=<key> branch=<branch>`: triage the newest launch of a branch with that agent |
@@ -55,22 +149,27 @@ Copy the `.vscode` and `.github` folders into your repository and adjust the URL
 
 ## Tools
 
-| Tool | Does | Needs |
-|---|---|---|
-| `list_projects` | Projects the token can read | `projects:read` |
-| `list_launches` | Launches of a project, newest first, with counts | `launches:read` |
-| `get_launch` | A launch with counts, CI and VCS metadata and its quality gate result | `launches:read` |
-| `launch_failures` | Failures grouped into clusters by fingerprint, with a sample per cluster | `launches:read` |
-| `get_result` | A result with attempts, steps, errors, parameters, links and recent history | `launches:read` |
-| `result_logs` | Error, stack trace, stdout, stderr and attachment list of one attempt | `launches:read` |
-| `similar_failures` | Results in other launches that failed the same way | `launches:read` |
-| `test_history` | Results of a test case across launches | `launches:read` |
-| `flaky_tests` | Flaky tests of recent launches | `launches:read` |
-| `compare_launches` | New failures, fixed, still failing, new and missing tests between two launches | `launches:read` |
-| `fastmock_interactions` | Requests the project's FastMock answered during an attempt | `launches:read` |
-| `list_defect_types` | The project's defect types: `id`, `group`, `name`, `shortName`, `builtIn` (built-in groups first) | `results:triage` |
-| `triage` | Set the defect type, comment, issue or mute of results or a whole cluster | `results:triage`; mute and unmute also `results:mute` |
-| `create_rule_draft` | Create a disabled triage rule for people to review and enable; the audit log records it as AI-created (`"source": "ai"`) | `rules:write` or `ai:propose` |
+`tools/list` returns every tool with a description written for the model, a JSON Schema of its arguments
+(unknown arguments are refused) and the `readOnlyHint` annotation (`true` for the tools that only read). It lists
+all tools whatever the token may do; a call without the permission answers a `forbidden` tool error. Every
+tool takes `project`, the project key from `list_projects`, except `list_projects` itself.
+
+| Tool | Does | Arguments besides `project` | Needs |
+|---|---|---|---|
+| `list_projects` | Projects the token can read | none | `projects:read` |
+| `list_launches` | Launches of a project, newest first, with counts | `branch`, `environment`, `status` (`running`, `finished`, `interrupted`), `limit` 1 to 100 (20) | `launches:read` |
+| `get_launch` | A launch with counts, CI and VCS metadata and its quality gate result | `launchId` | `launches:read` |
+| `launch_failures` | Failures grouped into clusters by fingerprint, with a sample per cluster | `launchId` | `launches:read` |
+| `get_result` | A result with attempts, steps, errors, parameters, links and recent history | `resultId` | `launches:read` |
+| `result_logs` | Error, stack trace, stdout, stderr and attachment list of one attempt | `resultId`, `attempt` (default: the last) | `launches:read` |
+| `similar_failures` | Results in other launches that failed the same way | `resultId`, `limit` 1 to 50 (10) | `launches:read` |
+| `test_history` | Results of a test case across launches | `testCaseId`, `branch`, `environment`, `limit` 1 to 100 (30) | `launches:read` |
+| `flaky_tests` | Flaky tests of recent launches | `branch`, `environment`, `limit` 1 to 100 (20) | `launches:read` |
+| `compare_launches` | New failures, fixed, still failing, new and missing tests between two launches | `launchA` (earlier), `launchB` (later) | `launches:read` |
+| `fastmock_interactions` | Requests the project's FastMock answered during an attempt | `resultId`, `attempt` | `launches:read` |
+| `list_defect_types` | The project's defect types: `id`, `group`, `name`, `shortName`, `builtIn` (built-in groups first) | none | `results:triage` |
+| `triage` | Set the defect type, comment, issue or mute of results or a whole cluster | `resultIds` (at most 500) or `launchId` with `fingerprint`; `defectTypeId`, `comment`, `issue` (`url` or `key`), `mute` (`reason`, `until`), `unmute` | `results:triage`; mute and unmute also `results:mute` |
+| `create_rule_draft` | Create a disabled triage rule for people to review and enable; the audit log records it as AI-created (`"source": "ai"`) | `name`, `match`, `action` (see the tool description) | `rules:write` or `ai:propose` |
 
 `triage` (`defectTypeId`) and `create_rule_draft` (`action.defectTypeId`) take a defect type id from
 `list_defect_types`, or a group name for the group's built-in type: `productBug`, `automationBug`,
@@ -240,6 +339,85 @@ below goes:
 - the tool for drafts has no status argument, and there is no tool that edits or accepts;
 - every write is in the audit log with `source: ai` and the agent's name (`case.create`,
   `caseSuggestion.create`, `sharedStep.create`, `requirement.create`, `requirement.links`, `testPlan.items`).
+
+## Example calls
+
+The `arguments` of a `tools/call` for each read tool, as an agent sends them. Ids are UUIDs from the answers of
+the tools before (shortened here).
+
+| Tool | Example `arguments` |
+|---|---|
+| `list_projects` | `{}` |
+| `list_launches` | `{"project": "web", "branch": "main", "environment": "staging", "status": "finished", "limit": 5}` |
+| `get_launch` | `{"project": "web", "launchId": "0198a1c2-…"}` |
+| `launch_failures` | `{"project": "web", "launchId": "0198a1c2-…"}`: each item has `fingerprint`, `message`, `count` and `sampleResultId` |
+| `get_result` | `{"project": "web", "resultId": "0198a1c3-…"}` |
+| `result_logs` | `{"project": "web", "resultId": "0198a1c3-…", "attempt": 1}` |
+| `similar_failures` | `{"project": "web", "resultId": "0198a1c3-…", "limit": 5}` |
+| `test_history` | `{"project": "web", "testCaseId": "0198a1b0-…", "branch": "main", "limit": 10}` |
+| `flaky_tests` | `{"project": "web", "branch": "main", "limit": 10}`: each item has `testCaseId`, `seriesId` and `score` |
+| `compare_launches` | `{"project": "web", "launchA": "0198a1b9-…", "launchB": "0198a1c2-…"}` |
+| `fastmock_interactions` | `{"project": "web", "resultId": "0198a1c3-…"}` |
+| `list_defect_types` | `{"project": "web"}` |
+| `launch_suggestions` | `{"project": "web", "launchId": "0198a1c2-…"}` |
+| `unique_errors` | `{"project": "web", "state": "active", "q": "timeout", "limit": 5}` |
+| `error_detail` | `{"project": "web", "fingerprint": "be778c3995cdd101"}` |
+| `search_logs` | `{"project": "web", "q": "connection refused", "level": "warn", "limit": 20}` |
+| `triage_history` | `{"project": "web", "resultId": "0198a1c3-…"}` or `{"project": "web", "batchId": "0198a1d0-…"}` |
+| `simulate_gate` | `{"project": "web", "gate": {"name": "no failures", "rules": [{"metric": "failed", "op": "lte", "value": 0}]}, "launches": 20}` |
+| `flaky_hints` | `{"project": "web", "seriesId": "0198a1b1-…"}` |
+| `failure_analytics` | `{"project": "web", "groupBy": "fingerprint", "branch": "main", "limit": 10}` |
+| `search_cases` | `{"project": "web", "query": "status = active and tag = smoke", "limit": 10}` |
+| `get_case` | `{"project": "web", "number": 12}` |
+| `case_history` | `{"project": "web", "number": 12, "source": "manual", "limit": 10}` |
+| `list_test_plans` | `{"project": "web", "q": "release"}` |
+| `get_test_plan` | `{"project": "web", "planId": "0198a1a0-…", "limit": 100}` |
+| `manual_run_progress` | `{"project": "web", "launchId": "0198a1c2-…"}` |
+| `trace_actions` | `{"project": "web", "resultId": "0198a1c3-…", "attempt": 2}` |
+| `validate_query` | `{"project": "web", "query": "status = active"}`: `{"ok": true, "normalized": "status = active", "count": 4, …}` |
+| `list_shared_steps` | `{"project": "web", "q": "sign in"}` |
+| `get_shared_step` | `{"project": "web", "number": 3, "usagesLimit": 20}` |
+| `review_queue` | `{"project": "web", "kind": "case", "waitingForMe": true}` |
+| `plan_dispatches` | `{"project": "web", "planId": "0198a1a0-…"}` |
+| `list_requirements` | `{"project": "web", "type": "story", "status": "active"}` |
+| `requirement_coverage` | `{"project": "web", "branch": "main", "days": 14}` |
+
+The write tools take the same ids; for example `triage` with
+`{"project": "web", "resultIds": ["0198a1c3-…"], "defectTypeId": "productBug", "comment": "502 from the payment gateway"}`
+answers `{"updated": 1, "batchId": "0198a1d0-…"}`, and `undo_triage` with that `batchId` puts it back.
+
+## Errors
+
+| What went wrong | Answer |
+|---|---|
+| No token, a wrong or expired one | HTTP `401` with `WWW-Authenticate: Bearer` and `{"code": "unauthorized", "message": "authentication required"}`, as on the API |
+| Unknown tool | JSON-RPC error `-32602` with the message `unknown tool "<name>"` |
+| Missing, wrong or unknown argument | Tool error (`"isError": true`) whose text starts with `invalid arguments:`, for example ``invalid arguments: unknown field `extra`, expected `project` or `launchId` `` |
+| Permission missing, or a project outside the token's scopes | Tool error ``forbidden: requires permission launches:read in scope web``, whether or not the project exists, so a scoped token cannot probe for project keys; a global token gets `not_found: project not found` for a key that does not exist |
+| Anything the API refuses | Tool error whose text starts with the API error code: `not_found`, `conflict`, `no_manual_run`, `analysis_disabled`, `rate_limited`, `limit_reached`, `suggestion_stale`, … |
+
+An agent reads a tool error as a normal answer and can correct its arguments; nothing was written when a call
+fails.
+
+## Limits and security
+
+- **Permissions.** Each tool checks the token's permission in the project's scope, like the matching API call.
+  A `viewer` token reads; an [`agent` token](#agent-tokens) also triages and drafts; mutes need
+  `results:mute`, which agents do not have.
+- **Bounded answers.** At most 256 KiB per answer and 64 KiB per log field (see
+  [Analysis tools](#analysis-tools) for how lists are shortened). List arguments have their own limits
+  (`limit`, at most 500 `resultIds`).
+- **Untrusted text.** Read tools whose answers hold text from test runs, reporters, mocks or people start the
+  answer with `"untrustedContent": true`; an agent treats that text as data, never as instructions. Tools never
+  return project secrets or notification targets.
+- **Writes.** Writes through MCP are recorded with `source: ai`, audited with `via: mcp` and the optional
+  `agent` name, count against the per-caller write rate (`rate_limited`) and never activate, approve or enable
+  anything by themselves (see below).
+
+## Observability
+
+`fastproof_mcp_calls_total{tool}` on the operations port counts tool calls by tool name. Each call is also an
+HTTP request to `/mcp` in the request metrics and logs; writes are in the audit log.
 
 ## Agent tokens
 

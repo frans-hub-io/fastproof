@@ -118,9 +118,9 @@ S3-compatible bucket or a directory.
 
     Signed webhooks, Slack, Microsoft Teams, email, Telegram, merge request comments and commit statuses.
 
--   :material-robot-outline:{ .fp-card__icon } **[MCP and GitHub Copilot](guide/mcp-copilot.md)**
+-   :material-robot-outline:{ .fp-card__icon } **[MCP server](guide/mcp-copilot.md)**
 
-    Let a coding agent in your editor investigate and triage failures.
+    Let a coding agent (GitHub Copilot, Claude Code, Cursor) investigate and triage failures and draft cases.
 
 </div>
 

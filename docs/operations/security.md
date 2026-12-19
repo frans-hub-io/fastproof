@@ -176,7 +176,7 @@ Every release image is signed keyless with [cosign](https://docs.sigstore.dev/co
 of the tag. Check the signature, and with it the digest of the image index:
 
 ```sh
-version=0.2.1
+version=0.2.2
 cosign verify "docker.io/franshub/fastproof:$version" \
   --certificate-identity "https://github.com/frans-hub-io/fastproof/.github/workflows/release.yml@refs/tags/v$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com

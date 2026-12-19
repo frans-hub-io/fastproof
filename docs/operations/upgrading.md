@@ -7,6 +7,17 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## 0.2.2: public API description, plain logs, MCP fixes
+
+0.2.2 adds no migrations: upgrade by replacing the image (or the chart's `image.tag`), from 0.2.1.
+
+- **API description without a token.** `GET /api/openapi.json` and the Swagger UI at `/api/docs` answer without
+  a token. A gateway rule that required a token for them can go.
+- **Text logs.** With `FASTPROOF_LOG_FORMAT=text` and stdout that is not a terminal, lines carry no colour codes.
+  Set `NO_COLOR` yourself only to turn colours off on a terminal.
+- **Upload counts.** The upload API adds `counts.attachmentRefs`; `counts.attachments` still counts unique
+  attachments. Clients that read the counts need no change.
+
 ## 0.2.1: OpenAPI document matches the wire
 
 0.2.1 adds no migrations and changes no server behaviour: upgrade by replacing the image (or the chart's

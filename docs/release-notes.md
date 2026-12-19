@@ -1,6 +1,12 @@
 # Release notes
 
-## Unreleased
+## 0.2.2
+
+Published as `docker.io/franshub/fastproof:0.2.2` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.2.
+
+Fixes found by following the documentation as a new user: the Swagger UI before sign-in, plain logs in containers,
+attachment counts, a broken address and MCP answers. No migrations.
 
 - **The API description is public.** `GET /api/openapi.json` answers without a token, like the same document on
   this site, so the Swagger UI at `/api/docs` (linked from the sign-in page) loads before sign-in instead of

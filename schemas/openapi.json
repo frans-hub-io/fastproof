@@ -43233,9 +43233,16 @@
         "type": "object",
         "description": "Counts of an upload.",
         "properties": {
+          "attachmentRefs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "References in the reports that point to a file of the upload (or one sent directly);\nmore than `attachments` when reports share files or files have the same content. 0 from\nservers before 0.2.2.",
+            "default": 0
+          },
           "attachments": {
             "type": "integer",
             "format": "int64",
+            "description": "Attachments stored for the upload, one per distinct content: files with the same bytes\ncount once.",
             "default": 0
           },
           "ignored": {

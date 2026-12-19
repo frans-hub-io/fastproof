@@ -798,3 +798,34 @@ async fn a_rerun_that_passes_wins_in_every_order_of_its_lines() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_upload_counts_unique_attachments_and_references() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    s.project("att").await;
+    let launch = s.launch("att", None).await;
+    let lid = launch["id"].as_str().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a-attachment.txt"), "same bytes\n").unwrap();
+    std::fs::write(dir.path().join("b-attachment.txt"), "same bytes\n").unwrap();
+    for (i, file) in ["a-attachment.txt", "b-attachment.txt"].iter().enumerate() {
+        write(
+            dir.path(),
+            &format!("0000000{i}-0000-4000-8000-000000000000-result.json"),
+            json!({"uuid": format!("0000000{i}-0000-4000-8000-000000000000"),
+                "name": format!("t{i}"), "fullName": format!("a.T#t{i}"), "status": "passed",
+                "start": 1000, "stop": 2000,
+                "attachments": [{"name": "log", "source": file, "type": "text/plain"}]}),
+        );
+    }
+    let u = s
+        .ingest("att", lid, tar_gz(dir.path(), &|_| true), "?format=allure")
+        .await;
+    assert_eq!(u["status"], "done", "{u}");
+    assert_eq!(u["counts"]["results"], 2, "{u}");
+    assert_eq!(u["counts"]["attachments"], 1, "one content: {u}");
+    assert_eq!(u["counts"]["attachmentRefs"], 2, "{u}");
+}

@@ -10108,6 +10108,16 @@ export interface components {
         UploadItemCounts: {
             /**
              * Format: int64
+             * @description References in the reports that point to a file of the upload (or one sent directly);
+             *     more than `attachments` when reports share files or files have the same content. 0 from
+             *     servers before 0.2.2.
+             * @default 0
+             */
+            attachmentRefs?: number;
+            /**
+             * Format: int64
+             * @description Attachments stored for the upload, one per distinct content: files with the same bytes
+             *     count once.
              * @default 0
              */
             attachments?: number;

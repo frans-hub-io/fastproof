@@ -9,6 +9,10 @@
 - **Plain text logs in containers.** With `FASTPROOF_LOG_FORMAT=text`, log lines carry colour codes only when
   stdout is a terminal, so `docker logs`, `kubectl logs` and log collectors get plain text. `NO_COLOR` turns
   colours off on a terminal too.
+- **Upload counts name unique attachments.** Attachments with the same content are stored once, so an upload of
+  two identical screenshots stored one attachment and the CLI printed `1 attachments`. Uploads now also count the
+  references (`counts.attachmentRefs` in the upload API), and the CLI and the launch page say
+  `1 unique attachment (2 references)`, with singular and plural forms.
 
 ## 0.2.1
 

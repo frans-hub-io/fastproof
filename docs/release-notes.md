@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- **The API description is public.** `GET /api/openapi.json` answers without a token, like the same document on
+  this site, so the Swagger UI at `/api/docs` (linked from the sign-in page) loads before sign-in instead of
+  failing with `401`. The Swagger UI no longer calls the external validator, which the page's content security
+  policy blocked. See [API](reference/api.md).
+
 ## 0.2.1
 
 Published as `docker.io/franshub/fastproof:0.2.1` for `linux/amd64` and `linux/arm64`; Helm chart

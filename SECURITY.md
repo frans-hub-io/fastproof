@@ -23,8 +23,8 @@ release lines yet.
 
 ## Principles
 
-- Every API and UI route requires authentication, except health, readiness and metrics on a separate port and
-  the sign-in flow.
+- Every API and UI route requires authentication, except health, readiness and metrics on a separate port,
+  the sign-in flow and the public API description.
 - Access is checked per project with explicit permissions; tokens are stored only as hashes.
 - Uploaded reports are data: they are never executed, parsers have size, depth and count limits, and
   attachments are served in a sandbox.

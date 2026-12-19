@@ -169,6 +169,42 @@ CA certificates and time zone data, no shell and no package manager. It runs as 
 read-only root filesystem, all capabilities dropped and the `RuntimeDefault` seccomp profile, which is what
 the Helm chart sets.
 
+### Verify the image
+
+Every release image is signed keyless with [cosign](https://docs.sigstore.dev/cosign/) by the release workflow
+of the tag. Check the signature, and with it the digest of the image index:
+
+```sh
+version=0.2.1
+cosign verify "docker.io/franshub/fastproof:$version" \
+  --certificate-identity "https://github.com/frans-hub-io/fastproof/.github/workflows/release.yml@refs/tags/v$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The output names the signed digest (`docker-manifest-digest`). Pull and deploy by that digest
+(`docker.io/franshub/fastproof@sha256:...`), so what runs is what was verified:
+
+```sh
+digest=$(cosign verify "docker.io/franshub/fastproof:$version" \
+  --certificate-identity "https://github.com/frans-hub-io/fastproof/.github/workflows/release.yml@refs/tags/v$version" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  | jq -r '.[0].critical.image."docker-manifest-digest"')
+echo "$digest"
+```
+
+The SBOM (SPDX 2.3) and the build provenance (SLSA v1) of each architecture are BuildKit attestations stored in
+that same image index, not separate cosign attestations: `cosign verify-attestation` finds none. The signature
+covers them, because the signed index lists them by digest. Read them from the verified digest:
+
+```sh
+docker buildx imagetools inspect "docker.io/franshub/fastproof@$digest" --format '{{ json .SBOM }}' > sbom.json
+docker buildx imagetools inspect "docker.io/franshub/fastproof@$digest" --format '{{ json .Provenance }}' > provenance.json
+jq -r '."linux/amd64".SLSA.buildDefinition.externalParameters.request.args' provenance.json
+```
+
+The provenance names the workflow run that built the image (`runDetails.builder.id`) and the build arguments,
+among them `build-arg:VERSION` and `build-arg:REVISION`, the commit of the tag.
+
 ## Reporting a vulnerability
 
 Please report vulnerabilities privately through

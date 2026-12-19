@@ -14,8 +14,8 @@ use axum::routing::get;
 use fastproof_blob::BlobStore;
 use fastproof_store::{PgHistoryStore, Store};
 use franshub_access::AccessPolicy;
-use franshub_auth::{Auth, Platform, PlatformSettings, StaticTokens};
-use franshub_http::{ApiResult, SecurityHeaders, ServeOptions, security_headers};
+use franshub_auth::{Platform, PlatformSettings, StaticTokens};
+use franshub_http::{SecurityHeaders, ServeOptions, security_headers};
 use franshub_oidc::{Oidc, OidcRuntime, OidcSettings};
 use franshub_store_pg::PgPlatformStore;
 use metrics_exporter_prometheus::PrometheusHandle;
@@ -165,15 +165,17 @@ pub fn openapi_text() -> String {
 
 static OPENAPI: std::sync::LazyLock<String> = std::sync::LazyLock::new(openapi_text);
 
-async fn openapi_json(_auth: Auth) -> ApiResult<Response> {
-    Ok((
+/// The API description: public, like the same document on the documentation site, so the
+/// Swagger UI at `/api/docs` loads it before sign-in.
+async fn openapi_json() -> Response {
+    (
         [(
             header::CONTENT_TYPE,
             HeaderValue::from_static("application/json"),
         )],
         OPENAPI.as_str(),
     )
-        .into_response())
+        .into_response()
 }
 
 async fn docs_csp(req: Request, next: Next) -> Response {
@@ -250,7 +252,7 @@ pub fn router(state: AppState) -> Router {
     let (api, _) = api_router();
     let swagger: Router = Router::from(
         utoipa_swagger_ui::SwaggerUi::new("/api/docs")
-            .config(utoipa_swagger_ui::Config::new(["/api/openapi.json"])),
+            .config(utoipa_swagger_ui::Config::new(["/api/openapi.json"]).validator_url("none")),
     )
     .layer(middleware::from_fn(docs_csp));
     let mut app: Router<AppState> = Router::new()

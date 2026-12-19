@@ -5,7 +5,7 @@ import { groupAttachments, isActiveContent } from './attachments';
 import { commitUrl, repoLabel } from './ci';
 import { diffLines } from './diff';
 import { groupFailures, messagePrefix } from './errorGroups';
-import { formatBytes, formatDuration, formatRelative, isHttpUrl, percent } from './format';
+import { formatBytes, formatDuration, formatRelative, isHttpUrl, percent, uploadCountsText } from './format';
 import { historyStats } from './history';
 import { safeDataImage } from './images';
 import { buildCreateBody } from './tokens';
@@ -80,6 +80,11 @@ describe('format', () => {
     expect(formatBytes(512)).toBe('512 B');
     expect(formatBytes(1536)).toBe('1.5 KB');
     expect(percent(1, 3)).toBe('33.3%');
+  });
+  it('names unique attachments and their references in upload counts', () => {
+    expect(uploadCountsText({ results: 1, attachments: 1, attachmentRefs: 2, ignored: 0 })).toBe('1 result · 1 unique attachment (2 references)');
+    expect(uploadCountsText({ results: 5, attachments: 2, attachmentRefs: 2, ignored: 3 })).toBe('5 results · 2 attachments · 3 ignored');
+    expect(uploadCountsText({ results: 2, attachments: 1 })).toBe('2 results · 1 attachment');
   });
   it('formats relative times', () => {
     const now = Date.parse('2026-11-21T12:00:00Z');

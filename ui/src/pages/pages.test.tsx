@@ -21,6 +21,13 @@ describe('pages', () => {
     expect(within(rows[0] as HTMLElement).getByTestId('launch-progress')).toHaveTextContent(/Running/);
   });
 
+  it('opens the launches of a project from /p/<key>/launches', async () => {
+    renderApp('/p/web-shop/launches');
+    const rows = await screen.findAllByTestId('launch-row');
+    expect(rows.length).toBe(30);
+    expect(screen.queryByText('Page not found')).toBeNull();
+  });
+
   it('moves the selection with j and k', async () => {
     const user = userEvent.setup();
     renderApp('/p/web-shop');

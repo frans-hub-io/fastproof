@@ -65,6 +65,7 @@ struct AcceptArgs {
     /// Failed results of the suggestion's cluster (at most 500); without it the whole cluster
     /// is decided. Results a person or an agent already decided are left as they are.
     result_ids: Option<Vec<Uuid>>,
+    /// Comment stored with the decision.
     comment: Option<String>,
     /// The agent's name, recorded in the audit log.
     agent: Option<String>,
@@ -145,6 +146,7 @@ struct SimulateGateArgs {
     /// A gate as in the project's settings: `{name, rules: [{metric, op, value}], ...}`.
     gate: Value,
     /// Newest finished launches to evaluate, 1 to 200 (default 50).
+    #[schemars(range(min = 1, max = 200))]
     launches: Option<u32>,
     branch: Option<String>,
 }

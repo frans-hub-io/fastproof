@@ -366,6 +366,30 @@ pub struct WatchArgs {
     pub idle_exit: u64,
 }
 
+/// `1 result`, `2 results`.
+fn count(n: i64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The counts of a processed upload: `5 results, 1 unique attachment (2 references), 0 ignored
+/// files`; attachments with the same content are stored once.
+fn upload_counts(c: &fastproof_store::UploadItemCounts) -> String {
+    let attachments = if c.attachment_refs > c.attachments {
+        format!(
+            "{} ({})",
+            count(c.attachments, "unique attachment", "unique attachments"),
+            count(c.attachment_refs, "reference", "references")
+        )
+    } else {
+        count(c.attachments, "attachment", "attachments")
+    };
+    format!(
+        "{}, {attachments}, {}",
+        count(c.results, "result", "results"),
+        count(c.ignored, "ignored file", "ignored files")
+    )
+}
+
 fn log_format() -> LogFormat {
     std::env::var("FASTPROOF_LOG_FORMAT")
         .ok()
@@ -608,8 +632,8 @@ async fn upload(u: UploadArgs) -> anyhow::Result<i32> {
         }
         if !d.stubs.is_empty() {
             eprintln!(
-                "{} attachments ({} bytes) uploaded directly to the store{}",
-                d.stubs.len(),
+                "{} ({} bytes) uploaded directly to the store{}",
+                count(d.stubs.len() as i64, "attachment", "attachments"),
                 d.bytes,
                 if d.kept > 0 {
                     format!(", {} sent in the archive", d.kept)
@@ -667,10 +691,7 @@ async fn upload(u: UploadArgs) -> anyhow::Result<i32> {
                         .unwrap_or_default()
                 );
             }
-            None => eprintln!(
-                "upload {} {}: {} results, {} attachments, {} ignored files",
-                d.id, d.format, d.counts.results, d.counts.attachments, d.counts.ignored
-            ),
+            None => eprintln!("upload {} {}: {}", d.id, d.format, upload_counts(&d.counts)),
         }
         for w in d.warnings.iter().take(20) {
             eprintln!("  warning: {w}");
@@ -820,6 +841,34 @@ mod tests {
     use clap::Parser;
 
     use super::*;
+
+    #[test]
+    fn upload_counts_name_unique_attachments_and_their_references() {
+        let c =
+            |results, attachments, attachment_refs, ignored| fastproof_store::UploadItemCounts {
+                results,
+                attachments,
+                attachment_refs,
+                ignored,
+            };
+        assert_eq!(
+            upload_counts(&c(1, 1, 2, 0)),
+            "1 result, 1 unique attachment (2 references), 0 ignored files"
+        );
+        assert_eq!(
+            upload_counts(&c(5, 2, 2, 1)),
+            "5 results, 2 attachments, 1 ignored file"
+        );
+        assert_eq!(
+            upload_counts(&c(3, 1, 0, 2)),
+            "3 results, 1 attachment, 2 ignored files",
+            "a server before 0.2.2 sends no references"
+        );
+        assert_eq!(
+            upload_counts(&c(0, 3, 7, 0)),
+            "0 results, 3 unique attachments (7 references), 0 ignored files"
+        );
+    }
 
     #[test]
     fn no_ci_ignores_the_ci_environment() {

@@ -4,6 +4,8 @@ Everything the UI and the CLI do goes through the HTTP API at `/api/v1`. It is d
 
 - [API reference (Swagger UI)](../api/swagger/index.html) for the current release, on this site;
 - `GET /api/openapi.json` and the Swagger UI at `/api/docs` on your own server, matching its version exactly.
+  Both are public, like the document on this site, so the Swagger UI loads before you sign in; to try calls
+  from it, give a token under **Authorize**.
 
 ## Conventions
 

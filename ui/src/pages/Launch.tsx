@@ -21,7 +21,7 @@ import { passRate, resultsArriving } from '../lib/counts';
 import { QueryState } from '../components/QueryState';
 import { LaunchStatusBadge, StatusBadge, StatusBar, StatusDot } from '../components/Status';
 import { ciLabel, commitUrl, repoLabel } from '../lib/ci';
-import { formatBytes, formatDateTime, formatDuration, formatRelative, isHttpUrl, percent, shortSha } from '../lib/format';
+import { formatBytes, formatDateTime, formatDuration, formatRelative, isHttpUrl, percent, shortSha, uploadCountsText } from '../lib/format';
 import { stripAnsi } from '../lib/ansi';
 import { parseExplorerParams } from '../lib/explorer';
 import { useListKeys } from '../lib/keys';
@@ -207,7 +207,7 @@ function UploadRow({ u }: { u: Upload }) {
           </Text>
         </Group>
         <Text size="xs" c="dimmed">
-          {u.counts.results} results · {u.counts.attachments} attachments{u.counts.ignored ? ` · ${String(u.counts.ignored)} ignored` : ''} · {formatRelative(u.createdAt)}
+          {uploadCountsText(u.counts)} · {formatRelative(u.createdAt)}
         </Text>
       </Group>
       {u.error && (

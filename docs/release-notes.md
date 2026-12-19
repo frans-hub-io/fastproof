@@ -1,5 +1,27 @@
 # Release notes
 
+## Unreleased
+
+- **The API description is public.** `GET /api/openapi.json` answers without a token, like the same document on
+  this site, so the Swagger UI at `/api/docs` (linked from the sign-in page) loads before sign-in instead of
+  failing with `401`. The Swagger UI no longer calls the external validator, which the page's content security
+  policy blocked. See [API](reference/api.md).
+- **Plain text logs in containers.** With `FASTPROOF_LOG_FORMAT=text`, log lines carry colour codes only when
+  stdout is a terminal, so `docker logs`, `kubectl logs` and log collectors get plain text. `NO_COLOR` turns
+  colours off on a terminal too.
+- **Upload counts name unique attachments.** Attachments with the same content are stored once, so an upload of
+  two identical screenshots stored one attachment and the CLI printed `1 attachments`. Uploads now also count the
+  references (`counts.attachmentRefs` in the upload API), and the CLI and the launch page say
+  `1 unique attachment (2 references)`, with singular and plural forms.
+- **`/p/<project>/launches` opens the launches.** The address showed "Page not found"; it now leads to the
+  project's launch list (`/p/<project>`).
+- **MCP answers stay valid JSON.** An answer of `get_result` or `result_logs` above 256 KiB (long messages,
+  traces or output) was cut in the middle of its JSON; now long texts are cut first, then long lists, and the
+  answer says `"truncated": true`. Every tool argument has a description in `tools/list`, and the `launches`
+  argument of `simulate_gate` declares its range 1 to 200. See [MCP server](guide/mcp-copilot.md).
+- **GitHub releases.** Each release tag gets a GitHub release with its section of these notes, the image digest
+  and a link to [Verify the image](operations/security.md#verify-the-image).
+
 ## 0.2.1
 
 Published as `docker.io/franshub/fastproof:0.2.1` for `linux/amd64` and `linux/arm64`; Helm chart

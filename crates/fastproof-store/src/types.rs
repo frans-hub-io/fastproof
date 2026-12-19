@@ -194,7 +194,14 @@ pub struct Launch {
 #[serde(default)]
 pub struct UploadItemCounts {
     pub results: i64,
+    /// Attachments stored for the upload, one per distinct content: files with the same bytes
+    /// count once.
     pub attachments: i64,
+    /// References in the reports that point to a file of the upload (or one sent directly);
+    /// more than `attachments` when reports share files or files have the same content. 0 from
+    /// servers before 0.2.2.
+    #[serde(rename = "attachmentRefs")]
+    pub attachment_refs: i64,
     pub ignored: i64,
 }
 

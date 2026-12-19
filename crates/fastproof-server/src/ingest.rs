@@ -669,6 +669,11 @@ pub(crate) async fn process_inner(
         counts: UploadItemCounts {
             results: total as i64,
             attachments: n_attachments as i64,
+            attachment_refs: batch
+                .counts
+                .attachment_refs
+                .saturating_sub(batch.counts.attachments_missing)
+                as i64,
             ignored: batch.ignored.len() as i64,
         },
         warnings,

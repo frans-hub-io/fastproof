@@ -70,3 +70,27 @@ export function formatDate(iso: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: iso.length === 10 ? 'UTC' : undefined });
 }
+
+export function plural(n: number, one: string, many: string): string {
+  return `${String(n)} ${n === 1 ? one : many}`;
+}
+
+export interface UploadItemCountsLike {
+  results?: number;
+  attachments?: number;
+  attachmentRefs?: number;
+  ignored?: number;
+}
+
+export function uploadCountsText(c: UploadItemCountsLike): string {
+  const attachments = c.attachments ?? 0;
+  const refs = c.attachmentRefs ?? 0;
+  const parts = [
+    plural(c.results ?? 0, 'result', 'results'),
+    refs > attachments
+      ? `${plural(attachments, 'unique attachment', 'unique attachments')} (${plural(refs, 'reference', 'references')})`
+      : plural(attachments, 'attachment', 'attachments'),
+  ];
+  if (c.ignored) parts.push(`${String(c.ignored)} ignored`);
+  return parts.join(' · ');
+}

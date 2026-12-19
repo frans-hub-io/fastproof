@@ -64,6 +64,7 @@ pub struct SearchCasesArgs {
     tags: Option<Vec<String>>,
     /// Field key → accepted values.
     fields: Option<BTreeMap<String, Vec<String>>>,
+    /// `true`: only AI drafts nobody has reviewed yet; `false`: only the others.
     ai_unreviewed: Option<bool>,
     /// An FPQL query (at most 4096 bytes) ANDed with the other filters, e.g.
     /// `status = active and tag = smoke`; see `validate_query`.
@@ -97,6 +98,7 @@ pub struct CaseHistoryArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ListPlansArgs {
     project: String,
+    /// Words of the plan name.
     q: Option<String>,
     /// 1 to 100 (default 20).
     limit: Option<i64>,
@@ -167,11 +169,15 @@ pub struct DraftFromResultArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateDraftArgs {
     project: String,
+    /// Case name.
     name: String,
+    /// Description (Markdown).
     #[serde(default)]
     description: String,
+    /// Preconditions (Markdown).
     #[serde(default)]
     preconditions: String,
+    /// Steps: `action`, `expected` and `data` (Markdown), nested `steps`.
     #[serde(default)]
     steps: Vec<DraftStep>,
     folder_id: Option<Uuid>,
@@ -188,8 +194,11 @@ pub struct ProposeArgs {
     number: i64,
     /// The revision the proposal is based on (`revision` of `get_case`).
     base_revision: i64,
+    /// New name.
     name: Option<String>,
+    /// New description (Markdown).
     description: Option<String>,
+    /// New preconditions (Markdown).
     preconditions: Option<String>,
     /// Replaces all steps.
     steps: Option<Vec<DraftStep>>,
@@ -197,7 +206,9 @@ pub struct ProposeArgs {
     parameters: Option<ParametersArg>,
     /// `draft`, `active` or `outdated`.
     status: Option<String>,
+    /// Replaces the tags.
     tags: Option<Vec<String>>,
+    /// Field key → new value.
     fields: Option<BTreeMap<String, Value>>,
     /// Why the change is proposed.
     rationale: String,
@@ -242,6 +253,7 @@ pub struct ProposeParametersArgs {
     number: i64,
     /// The revision the proposal is based on (`revision` of `get_case`).
     base_revision: i64,
+    /// The new parameters: `columns` with `rows`, or `generate`.
     parameters: ParametersArg,
     /// Why the parameters are proposed.
     rationale: String,
@@ -260,8 +272,10 @@ pub struct ListRequirementsArgs {
     parent: Option<i64>,
     /// `draft`, `active`, `done` or `obsolete`.
     status: Option<String>,
+    /// Requirement type, for example `requirement`, `epic` or `story`.
     #[serde(rename = "type")]
     req_type: Option<String>,
+    /// `true` lists archived requirements only (default: the others).
     archived: Option<bool>,
     /// 1 to 100 (default 20).
     limit: Option<i64>,
@@ -273,12 +287,15 @@ pub struct RequirementCoverageArgs {
     project: String,
     /// Scope: a plan (its newest launch, or `launchId`).
     plan_id: Option<Uuid>,
+    /// With `planId`: the launch of the plan to read instead of its newest.
     launch_id: Option<Uuid>,
     /// Scope: up to 50 launches.
     launch_ids: Option<Vec<Uuid>>,
     /// Scope window: branch, environment and days.
     branch: Option<String>,
+    /// Scope window: environment key.
     environment: Option<String>,
+    /// Scope window: days back, 1 to 365 (default 30).
     days: Option<i32>,
     /// A requirement number: its direct children (top-level requirements without it).
     parent: Option<i64>,
@@ -334,6 +351,7 @@ pub struct ListSharedStepsArgs {
     project: String,
     /// Words of the name, or `SS-12`.
     q: Option<String>,
+    /// `true` lists archived shared steps only (default: the others).
     archived: Option<bool>,
     /// 1 to 100 (default 20).
     limit: Option<i64>,
@@ -380,7 +398,9 @@ pub struct PlanDispatchesArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SharedStepDraftArgs {
     project: String,
+    /// Shared step name.
     name: String,
+    /// Description (Markdown).
     #[serde(default)]
     description: String,
     /// Steps (at most two levels; no shared steps inside).

@@ -1,7 +1,8 @@
 # Security
 
 FastProof is secure by default: every API and UI route needs authentication, except health, readiness and
-metrics on the separate operations port and the sign-in flow itself.
+metrics on the separate operations port, the sign-in flow itself and the API description (`/api/openapi.json`
+and the Swagger UI at `/api/docs`, the same document as on this site).
 
 ## Authentication
 

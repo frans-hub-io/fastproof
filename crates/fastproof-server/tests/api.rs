@@ -39,7 +39,6 @@ async fn auth_is_uniform_and_scoped() {
         .unwrap();
     assert_eq!(r.headers()["www-authenticate"], "Bearer");
     for path in [
-        "/api/openapi.json",
         "/api/v1/me",
         "/api/v1/projects/team-a/events",
         "/api/v1/audit",
@@ -50,6 +49,19 @@ async fn auth_is_uniform_and_scoped() {
     }
     let (st, _) = s.call(Method::GET, "/healthz", None, None).await;
     assert_eq!(st, StatusCode::OK);
+    let (st, doc) = s.call(Method::GET, "/api/openapi.json", None, None).await;
+    assert_eq!(st, StatusCode::OK, "the API description is public");
+    assert!(doc["openapi"].as_str().unwrap().starts_with("3."));
+    assert!(doc["paths"]["/api/v1/projects"].is_object());
+    let r = s
+        .req(Method::GET, "/api/docs/swagger-initializer.js", None)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let init = r.text().await.unwrap();
+    assert!(init.contains("/api/openapi.json"), "{init}");
+    assert!(init.contains("\"validatorUrl\": \"none\""), "{init}");
     let r = s.req(Method::GET, "/api/docs/", None).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert!(

@@ -127,16 +127,21 @@ struct TriageArgs {
     project: String,
     /// Results to change (at most 500), or use `launchId` with `fingerprint` for a cluster.
     result_ids: Option<Vec<Uuid>>,
+    /// With `fingerprint`: the launch of the failure cluster to change.
     launch_id: Option<Uuid>,
+    /// With `launchId`: the cluster's fingerprint, from `launch_failures`.
     fingerprint: Option<String>,
     /// Defect type: an id from `list_defect_types`, or a group name (`productBug`,
     /// `automationBug`, `systemIssue`, `noDefect`, `toInvestigate`; `product_bug` works too) for
     /// the group's built-in type.
     defect_type_id: Option<String>,
+    /// Triage comment (Markdown).
     comment: Option<String>,
     /// Issue link: a URL, or a key the project's issue trackers turn into a URL.
     issue: Option<TriageIssue>,
+    /// Mute the results with a `reason` and an optional `until`; needs `results:mute`.
     mute: Option<TriageMute>,
+    /// `true` removes the mute; needs `results:mute`.
     unmute: Option<bool>,
 }
 
@@ -144,6 +149,7 @@ struct TriageArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RuleDraftArgs {
     project: String,
+    /// Rule name, 1 to 200 bytes.
     name: String,
     /// `{messageRegex?, traceRegex?, testCaseId?, fingerprint?, environment?, statuses?, log?: {contains | regex, levels?, streams?, lastBytes?}, signals?}`; at least one condition besides `statuses`.
     #[serde(rename = "match")]
@@ -192,6 +198,42 @@ pub(crate) struct ToolSpec {
     pub(crate) schema: fn() -> Value,
     pub(crate) write: bool,
 }
+
+/// Descriptions of arguments that mean the same in every tool, for the tools whose argument
+/// types leave them undescribed.
+const ARG_DOCS: &[(&str, &str)] = &[
+    ("project", "Project key, as `list_projects` lists it."),
+    ("launchId", "Launch id (a UUID from `list_launches`)."),
+    (
+        "resultId",
+        "Result id (a UUID from `launch_failures`, `get_result` or `test_history`).",
+    ),
+    (
+        "testCaseId",
+        "Test case id (a UUID from `get_result` or `flaky_tests`).",
+    ),
+    ("planId", "Test plan id (a UUID from `list_test_plans`)."),
+    (
+        "suggestionId",
+        "Suggestion id (a UUID from `launch_suggestions`).",
+    ),
+    ("number", "Case number (`12` for TC-12)."),
+    ("branch", "Branch name, for example `main`."),
+    ("environment", "Environment key, for example `staging`."),
+    (
+        "attempt",
+        "Attempt number, 1-based (default: the last attempt).",
+    ),
+    (
+        "folderId",
+        "Case folder id (a UUID); includes its subfolders.",
+    ),
+    ("tags", "Tags."),
+    (
+        "agent",
+        "The agent's name, recorded in the audit log (at most 100 bytes).",
+    ),
+];
 
 pub(crate) fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or_else(|_| json!({"type": "object"}))
@@ -346,12 +388,102 @@ pub(crate) const UNTRUSTED_TOOLS: &[&str] = &[
     "list_defect_types",
 ];
 
+/// The answer as JSON text of at most [`MAX_OUTPUT`] bytes that is always valid JSON. A larger
+/// answer first has its long strings cut, then its longest lists halved, and says
+/// `"truncated": true`; one that still does not fit is replaced by a short message.
 fn output(v: &Value) -> String {
-    let text = serde_json::to_string(v).unwrap_or_default();
-    if text.len() <= MAX_OUTPUT {
-        text
-    } else {
-        clip(&text, MAX_OUTPUT)
+    let text = |v: &Value| serde_json::to_string(v).unwrap_or_default();
+    let t = text(v);
+    if t.len() <= MAX_OUTPUT {
+        return t;
+    }
+    let mut cap = MAX_OUTPUT / 2;
+    let mut c = v.clone();
+    while cap >= 256 {
+        c = v.clone();
+        cap_strings(&mut c, cap);
+        mark_truncated(&mut c);
+        let t = text(&c);
+        if t.len() <= MAX_OUTPUT {
+            return t;
+        }
+        cap /= 2;
+    }
+    while text(&c).len() > MAX_OUTPUT && halve_longest_list(&mut c) {}
+    let t = text(&c);
+    if t.len() <= MAX_OUTPUT {
+        return t;
+    }
+    let mut short = serde_json::Map::new();
+    if let Some(u) = v.get("untrustedContent") {
+        short.insert("untrustedContent".into(), u.clone());
+    }
+    short.insert("truncated".into(), Value::Bool(true));
+    short.insert(
+        "message".into(),
+        Value::String(
+            "the answer is larger than the output limit even when shortened; narrow the query"
+                .into(),
+        ),
+    );
+    text(&Value::Object(short))
+}
+
+fn cap_strings(v: &mut Value, cap: usize) {
+    match v {
+        Value::String(s) if s.len() > cap => *s = clip(s, cap),
+        Value::Array(a) => a.iter_mut().for_each(|x| cap_strings(x, cap)),
+        Value::Object(m) => m.values_mut().for_each(|x| cap_strings(x, cap)),
+        _ => {}
+    }
+}
+
+fn mark_truncated(v: &mut Value) {
+    if let Value::Object(m) = v {
+        m.insert("truncated".into(), Value::Bool(true));
+    }
+}
+
+/// Halves the list that takes the most bytes; false when no list has more than one item.
+fn halve_longest_list(v: &mut Value) -> bool {
+    fn find(v: &Value, path: &mut Vec<String>, best: &mut Option<(usize, String)>) {
+        let push = |k: &str| k.replace('~', "~0").replace('/', "~1");
+        match v {
+            Value::Array(a) => {
+                if a.len() > 1 {
+                    let n = serde_json::to_string(v).map_or(0, |t| t.len());
+                    if best.as_ref().is_none_or(|b| n > b.0) {
+                        *best = Some((n, path.iter().map(|k| format!("/{k}")).collect()));
+                    }
+                }
+                for (i, x) in a.iter().enumerate() {
+                    path.push(i.to_string());
+                    find(x, path, best);
+                    path.pop();
+                }
+            }
+            Value::Object(m) => {
+                for (k, x) in m {
+                    path.push(push(k));
+                    find(x, path, best);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut best = None;
+    find(v, &mut Vec::new(), &mut best);
+    let Some((_, ptr)) = best else {
+        return false;
+    };
+    match v.pointer_mut(&ptr) {
+        Some(Value::Array(a)) => {
+            a.truncate(a.len() / 2);
+            mark_truncated(v);
+            true
+        }
+        _ => false,
     }
 }
 
@@ -665,10 +797,20 @@ fn all_tools() -> impl Iterator<Item = &'static ToolSpec> {
 pub fn tools() -> Vec<Tool> {
     all_tools()
         .map(|t| {
-            let schema = match (t.schema)() {
+            let mut schema = match (t.schema)() {
                 Value::Object(m) => m,
                 _ => serde_json::Map::new(),
             };
+            if let Some(Value::Object(props)) = schema.get_mut("properties") {
+                for (name, prop) in props.iter_mut() {
+                    if let Value::Object(p) = prop
+                        && !p.contains_key("description")
+                        && let Some((_, d)) = ARG_DOCS.iter().find(|(n, _)| n == name)
+                    {
+                        p.insert("description".into(), Value::String((*d).into()));
+                    }
+                }
+            }
             let mut tool = Tool::new(t.name, t.description, Arc::new(schema));
             tool.annotations = Some(if t.write {
                 rmcp::model::ToolAnnotations::new()
@@ -757,4 +899,76 @@ pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
         .route_service("/mcp", svc)
         .layer(middleware::from_fn_with_state(state.clone(), require_auth))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tool_argument_is_described() {
+        let mut missing = Vec::new();
+        for t in tools() {
+            let props = t
+                .input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for (name, p) in props {
+                let d = p.get("description").and_then(Value::as_str).unwrap_or("");
+                if d.trim().is_empty() {
+                    missing.push(format!("{}.{name}", t.name));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "undescribed arguments: {missing:?}");
+    }
+
+    fn parsed(text: &str) -> Value {
+        assert!(text.len() <= MAX_OUTPUT, "{} bytes", text.len());
+        serde_json::from_str(text).expect("valid JSON")
+    }
+
+    #[test]
+    fn large_answers_stay_valid_json() {
+        let long = |c: char| c.to_string().repeat(70 * 1024);
+        let v = crate::mcp_tm::untrusted(json!({
+            "resultId": "r",
+            "error": {"message": long('m'), "trace": long('t'), "expected": long('x'), "actual": long('a')},
+            "stdout": long('o'),
+            "stderr": long('e'),
+            "attachments": [],
+        }));
+        let out = parsed(&output(&v));
+        assert_eq!(
+            out.as_object().unwrap().keys().next().unwrap(),
+            "untrustedContent"
+        );
+        assert_eq!(out["truncated"], true);
+        assert_eq!(out["resultId"], "r");
+        let stdout = out["stdout"].as_str().unwrap();
+        assert!(stdout.starts_with("ooo") && stdout.contains("[truncated, 71680 bytes in total]"));
+
+        let items: Vec<Value> = (0..20_000)
+            .map(|i| json!({"id": i, "name": format!("test number {i}")}))
+            .collect();
+        let out = parsed(&output(&json!({"items": items})));
+        assert_eq!(out["truncated"], true);
+        assert!(!out["items"].as_array().unwrap().is_empty());
+
+        let small = json!({"items": [1, 2, 3]});
+        assert_eq!(output(&small), small.to_string());
+    }
+
+    #[test]
+    fn limits_in_schemas_match_their_descriptions() {
+        let t = tools()
+            .into_iter()
+            .find(|t| t.name == "simulate_gate")
+            .unwrap();
+        let launches = &t.input_schema["properties"]["launches"];
+        assert_eq!(launches["minimum"], 1);
+        assert_eq!(launches["maximum"], 200);
+    }
 }

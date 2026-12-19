@@ -15,6 +15,10 @@
   `1 unique attachment (2 references)`, with singular and plural forms.
 - **`/p/<project>/launches` opens the launches.** The address showed "Page not found"; it now leads to the
   project's launch list (`/p/<project>`).
+- **MCP answers stay valid JSON.** An answer of `get_result` or `result_logs` above 256 KiB (long messages,
+  traces or output) was cut in the middle of its JSON; now long texts are cut first, then long lists, and the
+  answer says `"truncated": true`. Every tool argument has a description in `tools/list`, and the `launches`
+  argument of `simulate_gate` declares its range 1 to 200. See [MCP server](guide/mcp-copilot.md).
 
 ## 0.2.1
 

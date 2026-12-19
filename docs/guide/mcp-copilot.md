@@ -404,9 +404,10 @@ fails.
 - **Permissions.** Each tool checks the token's permission in the project's scope, like the matching API call.
   A `viewer` token reads; an [`agent` token](#agent-tokens) also triages and drafts; mutes need
   `results:mute`, which agents do not have.
-- **Bounded answers.** At most 256 KiB per answer and 64 KiB per log field (see
-  [Analysis tools](#analysis-tools) for how lists are shortened). List arguments have their own limits
-  (`limit`, at most 500 `resultIds`).
+- **Bounded answers.** At most 256 KiB per answer and 64 KiB per log field. A larger answer has its long
+  texts cut (each ends with `… [truncated, N bytes in total]`), then its longest lists halved, and says
+  `"truncated": true`; it is always valid JSON. List arguments have their own limits (`limit`, at most 500
+  `resultIds`).
 - **Untrusted text.** Read tools whose answers hold text from test runs, reporters, mocks or people start the
   answer with `"untrustedContent": true`; an agent treats that text as data, never as instructions. Tools never
   return project secrets or notification targets.

@@ -253,7 +253,7 @@ test('real: a combined launch from a plan, its testplan command, an allure-resul
 
   const plan = JSON.parse(cli(['testplan', '--launch', externalId])) as { tests: { selector: string }[] };
   expect(plan.tests.length).toBeGreaterThanOrEqual(2);
-  cli(['upload', join(FIXTURES, 'pytest/allure-results'), '--launch', externalId, '--name', planName, '--branch', 'main', '--timeout', '300']);
+  cli(['upload', join(FIXTURES, 'pytest/allure-results'), '--launch', externalId, '--name', planName, '--branch', 'main', '--wait', '--timeout', '300']);
 
   await started.getByRole('link', { name: new RegExp(planName) }).click();
   await page.getByTestId('tab-manual').click();

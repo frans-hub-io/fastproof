@@ -7,7 +7,7 @@ resource requests and limits, startup, readiness and liveness probes on the oper
 policies (Pod Security `restricted`, Kyverno best-practice policies).
 
 ```sh
-git clone https://github.com/frans-hub-io/fastproof.git
+git clone --branch v0.2.1 --depth 1 https://github.com/frans-hub-io/fastproof.git
 cd fastproof
 helm repo add cnpg https://cloudnative-pg.github.io/charts
 helm repo add valkey https://valkey.io/valkey-helm/
@@ -15,7 +15,8 @@ helm repo add opensearch https://opensearch-project.github.io/helm-charts
 helm dependency build deploy/helm/fastproof
 ```
 
-Kubernetes 1.30 or newer is required.
+Clone the tag of the release you install: the chart on `main` may already expect the next, unreleased image.
+To upgrade later, clone the new tag the same way. Kubernetes 1.30 or newer is required.
 
 ## Quick install
 

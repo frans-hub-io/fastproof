@@ -166,3 +166,4 @@ S3-compatible bucket or a directory.
 - `FASTPROOF_TOKEN` holds an API token; `FASTPROOF_URL` the server URL; `FASTPROOF_PROJECT` the project key.
 - Example host names use `example.com`, example addresses `198.51.100.0/24` and `203.0.113.0/24`.
 - FastProof `0.2.1` is the current stable release; names on these pages are the ones the current release ships.
+  See the [release notes](release-notes.md). Contact: [info@franshub.io](mailto:info@franshub.io).

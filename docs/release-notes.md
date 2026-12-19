@@ -42,7 +42,11 @@ Security: dependency updates. `serde_json` 1.0.154 is replaced by 1.0.157, which
 RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (JSON parsing of untrusted input), and `serde` 1.0.229 (yanked) by 1.0.230.
 `lettre` 0.11.24 is replaced by 0.11.26 (with `email-encoding` 0.4.3 to 0.4.4), which fixes RUSTSEC-2026-0665 to RUSTSEC-2026-0669 in the SMTP client. No other dependency changes.
 
-Read [Upgrading](operations/upgrading.md#021-openapi-document-matches-the-wire) before you regenerate a client.
+### Upgrading
+
+No migrations and no server changes: replace the image (or the chart's `image.tag`). Regenerate API clients
+from the new document and reload it in gateways that validate against it; see
+[Upgrading](operations/upgrading.md#021-openapi-document-matches-the-wire).
 
 ## 0.2.0
 
@@ -78,8 +82,10 @@ Changes since 0.2.0-rc.2:
   Update both reporter packages; no server change.
 - The release workflow retries the signature check of the published images.
 
-Read [Upgrading](operations/upgrading.md#020-first-stable-release) when you come from an
-earlier version.
+### Upgrading
+
+From 0.2.0-rc.2, replace the image: 0.2.0 adds no migrations. From earlier versions, apply the sections of the
+releases in between; see [Upgrading](operations/upgrading.md#020-first-stable-release).
 
 ## 0.2.0-rc.2
 

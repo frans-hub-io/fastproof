@@ -131,6 +131,9 @@ nav:
       - guide/notifications.md
       - guide/issue-trackers.md
       - guide/mcp-copilot.md
+  - Reference:
+      - reference/api.md
+      - API reference (Swagger UI): /api/swagger/
   - Operations:
       - operations/configuration.md
       - operations/helm.md
@@ -138,8 +141,5 @@ nav:
       - operations/security.md
       - operations/limits.md
       - operations/upgrading.md
-  - Release notes: release-notes.md
-  - Reference:
-      - reference/api.md
-      - API reference (Swagger UI): /api/swagger/
   - Roadmap: roadmap.md
+  - Release notes: release-notes.md

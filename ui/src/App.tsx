@@ -3,7 +3,7 @@ import { Badge, createTheme } from '@mantine/core';
 import { Notifications } from '@mantine/notifications';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { lazy, Suspense, useState, type ReactNode } from 'react';
-import { BrowserRouter, Route, Routes } from 'react-router';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router';
 import { setLoginRedirect } from './api/client';
 import { makeQueryClient } from './api/queryClient';
 import { navigateForAuth, SIGN_IN_PATH } from './lib/authToken';
@@ -61,12 +61,19 @@ const theme = createTheme({
   },
 });
 
+function ToProjectLaunches() {
+  const { key = '' } = useParams();
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: `/p/${encodeURIComponent(key)}`, search }} replace />;
+}
+
 export function AppRoutes() {
   return (
     <Suspense fallback={<Loading />}>
       <Routes>
         <Route index element={<ProjectsPage />} />
         <Route path="p/:key" element={<LaunchesPage />} />
+        <Route path="p/:key/launches" element={<ToProjectLaunches />} />
         <Route path="p/:key/launches/:id" element={<LaunchPage />} />
         <Route path="p/:key/results/:id" element={<ResultPage />} />
         <Route path="p/:key/test-cases/:id" element={<TestCasePage />} />

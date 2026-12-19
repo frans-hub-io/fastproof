@@ -13,6 +13,8 @@
   two identical screenshots stored one attachment and the CLI printed `1 attachments`. Uploads now also count the
   references (`counts.attachmentRefs` in the upload API), and the CLI and the launch page say
   `1 unique attachment (2 references)`, with singular and plural forms.
+- **`/p/<project>/launches` opens the launches.** The address showed "Page not found"; it now leads to the
+  project's launch list (`/p/<project>`).
 
 ## 0.2.1
 

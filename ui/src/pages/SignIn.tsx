@@ -1,3 +1,4 @@
+import { ProductMark, ProductName } from '@franshub/ui-shell';
 import { Alert, Anchor, Button, Card, Center, Divider, PasswordInput, Stack, Text, Title } from '@mantine/core';
 import { IconKey, IconLogin2 } from '@tabler/icons-react';
 import { useEffect, useState, type SyntheticEvent } from 'react';
@@ -65,9 +66,10 @@ export default function SignInPage() {
         <Stack gap="md">
           <div>
             <div className="fp-brand">
-              <img src="/brand/monogram-light.svg" alt="" width={53} height={30} className="fp-on-light" />
-              <img src="/brand/monogram-dark.svg" alt="" width={53} height={30} className="fp-on-dark" />
-              <span className="fp-wordmark">FastProof</span>
+              <ProductMark name="FastProof" size={34} />
+              <span className="fp-wordmark">
+                <ProductName name="FastProof" />
+              </span>
             </div>
             <Title order={2} size="h3">
               Sign in to FastProof

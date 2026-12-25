@@ -24,15 +24,6 @@ function useRecent(): RecentLaunch[] {
   return list;
 }
 
-function Logo() {
-  return (
-    <>
-      <img src="/brand/monogram-light.svg" alt="" width={46} height={26} className="fp-on-light" />
-      <img src="/brand/monogram-dark.svg" alt="" width={46} height={26} className="fp-on-dark" />
-    </>
-  );
-}
-
 function Footer() {
   const version = useServerVersion();
   if (!version.data) return null;
@@ -133,7 +124,7 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [projects.data, recent, projectKey, qc, navigate, caseIndex.data]);
 
   return (
-    <AppShellLayout productName="FastProof" logo={<Logo />} navItems={navItems} commands={commands} onNavigate={(href) => void navigate(href)}>
+    <AppShellLayout productName="FastProof" navItems={navItems} commands={commands} onNavigate={(href) => void navigate(href)}>
       {children}
       <Footer />
     </AppShellLayout>

@@ -5,8 +5,6 @@ hide:
 
 <div class="fp-hero" markdown>
 
-<p class="fp-hero__eyebrow">FastProof by FransHub</p>
-
 # FastProof documentation
 
 FastProof is an open-source (Apache-2.0), self-hosted test reporting server. Your CI uploads the reports it

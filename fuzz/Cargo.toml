@@ -19,7 +19,7 @@ fastproof-rp = { path = "../crates/fastproof-rp" }
 fastproof-tm-import = { path = "../crates/fastproof-tm-import" }
 fastproof-store = { path = "../crates/fastproof-store" }
 franshub-http = { path = "../../franshub-platform/crates/franshub-http" }
-ammonia = "4.2.5"
+ammonia = "4.2.7"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 regex = "1.13.1"
 fastproof-blob = { path = "../crates/fastproof-blob" }

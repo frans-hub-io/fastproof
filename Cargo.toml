@@ -65,7 +65,7 @@ utoipa-swagger-ui = { version = "10.0.2", features = ["axum", "vendored"] }
 webpki-roots = "1.0.11"
 uuid = { version = "=1.29.1", features = ["v4", "v7", "serde"] }
 zstd = "=0.14.3"
-ammonia = "4.2.5"
+ammonia = "4.2.7"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 flate2 = "1.1.11"
 md-5 = "0.11.0"

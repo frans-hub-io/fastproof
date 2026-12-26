@@ -1058,8 +1058,8 @@
   position: sticky;
   bottom: 0;
   z-index: 10;
-  margin: 0 calc(var(--mantine-spacing-md) * -1);
-  padding: 8px var(--mantine-spacing-md) calc(8px + env(safe-area-inset-bottom));
+  margin: 0 -12px;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--mantine-color-body);
   border-top: 1px solid var(--fh-ui-hairline);
 }

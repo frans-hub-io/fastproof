@@ -28,17 +28,17 @@ async fn prepared(db: &TestDb) -> Vec<(String, String, i32, Option<String>)> {
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     loop {
         run_job(db, "media.prepare").await;
+        let pending: i64 = sqlx::query_scalar(
+            "select count(*) from attachments where media_state = 0 and content_type like 'video/%'",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
         let rows: Vec<(String, String, i32, Option<String>)> = sqlx::query_as(
             "select coalesce(a.original_name, ''), m.status, m.attempts, m.error from attachments a \
              join attachment_media m on m.attachment_id = a.id order by 1",
         )
         .fetch_all(&db.pool)
-        .await
-        .unwrap();
-        let pending: i64 = sqlx::query_scalar(
-            "select count(*) from attachments where media_state = 0 and content_type like 'video/%'",
-        )
-        .fetch_one(&db.pool)
         .await
         .unwrap();
         if pending == 0 && !rows.is_empty() && rows.iter().all(|r| r.1 != "running") {

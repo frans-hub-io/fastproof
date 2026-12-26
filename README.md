@@ -14,6 +14,8 @@ Status: stable (`0.2.2`).
 - Image: [`franshub/fastproof`](https://hub.docker.com/r/franshub/fastproof)
 - Helm chart: [`deploy/helm/fastproof`](deploy/helm/fastproof)
 
+![FastProof launch: pass rate, results per environment, uploads and the test tree](docs/assets/screens/launch.webp)
+
 ## Quick start
 
 ```sh

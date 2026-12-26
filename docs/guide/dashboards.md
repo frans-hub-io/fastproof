@@ -1,5 +1,7 @@
 # Dashboards
 
+![FastProof dashboard: pass rate, test durations, launches and failures by defect group](../assets/screens/dashboard.webp)
+
 A project has any number of dashboards, up to 50. Each one is a grid of widgets (12 columns) that read the
 project's existing aggregates: launch counters, the daily series, flaky statistics and failure fingerprints.
 Windows are relative ("the last 30 days"), so a dashboard stays current and can be cloned as it is.

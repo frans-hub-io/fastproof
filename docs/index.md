@@ -21,6 +21,8 @@ S3-compatible bucket or a directory.
 
 </div>
 
+![FastProof launch: pass rate, results per environment, uploads and the test tree](assets/screens/launch.webp)
+
 ## Why FastProof
 
 <div class="grid cards fp-cards" markdown>

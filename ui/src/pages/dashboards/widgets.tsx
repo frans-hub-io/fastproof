@@ -146,7 +146,7 @@ function Duration({ w, launches }: { w: DashboardWidget; launches: LaunchPoint[]
   const data = launches.map((l) => ({ t: launchLabel(l), seconds: l.durationMs ? l.durationMs / 1000 : null }));
   return (
     <Figure label="Launch durations">
-      <BarChart h={chartHeight(w)} data={data} dataKey="t" series={[{ name: 'seconds', label: 'Duration', color: 'fhPurple.5' }]} valueFormatter={(v) => formatDuration(v * 1000)} gridAxis="x" tickLine="none" yAxisProps={{ width: 56, tickFormatter: (v: number) => formatDuration(v * 1000) }} maxBarWidth={32} />
+      <BarChart h={chartHeight(w)} data={data} dataKey="t" series={[{ name: 'seconds', label: 'Duration', color: 'fhPurple.5' }]} valueFormatter={(v) => formatDuration(v * 1000)} gridAxis="x" tickLine="none" yAxisProps={{ width: 60, tickFormatter: (v: number) => formatDuration(v * 1000) }} maxBarWidth={32} />
       <Alt caption="Launch durations" head={['Launch', 'Duration']} rows={launches.map((l) => [launchLabel(l), formatDuration(l.durationMs)])} />
     </Figure>
   );
@@ -402,7 +402,7 @@ function Trend({ project, w, d }: { project: string; w: DashboardWidget; d: Extr
       const data = d.durations.map((p) => ({ t: shortDay(p.t), p50: p.p50Ms ? p.p50Ms / 1000 : null, p95: p.p95Ms ? p.p95Ms / 1000 : null }));
       return (
         <Figure label="p50 and p95 durations" legend={[{ label: 'p50', color: 'var(--mantine-color-fhPurple-4)' }, { label: 'p95', color: 'var(--fp-status-broken)' }]}>
-          <LineChart h={h} data={data} dataKey="t" series={[{ name: 'p50', label: 'p50', color: 'fhPurple.4' }, { name: 'p95', label: 'p95', color: 'var(--fp-status-broken)' }]} curveType="monotone" connectNulls withDots={data.length <= 16} yAxisProps={{ width: 56 }} valueFormatter={(v) => formatDuration(v * 1000)} strokeWidth={2} {...axis} />
+          <LineChart h={h} data={data} dataKey="t" series={[{ name: 'p50', label: 'p50', color: 'fhPurple.4' }, { name: 'p95', label: 'p95', color: 'var(--fp-status-broken)' }]} curveType="monotone" connectNulls withDots={data.length <= 16} yAxisProps={{ width: 60 }} valueFormatter={(v) => formatDuration(v * 1000)} strokeWidth={2} {...axis} />
           <Alt caption="Durations" head={['Day', 'p50', 'p95']} rows={d.durations.map((p) => [shortDay(p.t), formatDuration(p.p50Ms), formatDuration(p.p95Ms)])} />
         </Figure>
       );

@@ -127,7 +127,7 @@ function Content({ project, d }: { project: string; d: Dashboard }) {
             withLegend
             legendProps={{ verticalAlign: 'top', height: 28 }}
             withDots={durations.length <= 16}
-            yAxisProps={{ width: 44 }}
+            yAxisProps={{ width: 60 }}
             valueFormatter={(v) => formatDuration(v * 1000)}
             gridAxis="x"
             tickLine="none"

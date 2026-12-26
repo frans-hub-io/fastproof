@@ -9,6 +9,8 @@ per project (or to all projects). A project has a key (`^[a-z0-9][a-z0-9-]{1,62}
 
 ## Launches
 
+![FastProof launches of a project: branch, commit, environment and results of each launch](../assets/screens/launches.webp)
+
 A **launch** is one test run: a CI pipeline, a nightly job or a local run. It carries:
 
 - a name and attributes (`key: value` pairs such as `suite: smoke`);
@@ -106,6 +108,8 @@ Renaming a test or a file changes its canonical name; give tests an explicit id 
 renames.
 
 ## Retries and flaky tests
+
+![FastProof flaky tests: the flakiness score and the last runs of each test](../assets/screens/flaky.webp)
 
 - **Retries inside a launch.** Results of the same series in one launch become attempts of one result; the
   latest by start time (then by upload order) decides the final status. When attempts disagree (failed, then

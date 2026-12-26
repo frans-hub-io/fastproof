@@ -1,5 +1,7 @@
 # Test cases
 
+![FastProof test cases: folders, filters and the list of manual and automated cases](../assets/screens/cases.webp)
+
 FastProof keeps test cases next to the results they produce. A case can be manual, automated or both: the
 steps a tester follows and the test in code that checks the same thing are one case with one history. Cases
 from code appear by themselves, from launches of trusted branches; manual cases are written in the UI, through

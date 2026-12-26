@@ -1,5 +1,7 @@
 # Unique errors
 
+![FastProof unique errors: state, branches, linked issue and a 14-day trend of each error](../assets/screens/errors.webp)
+
 A launch with 300 failures rarely has 300 problems. FastProof groups failures by their **fingerprint** (the
 error type, the normalized message and the top stack frames) and keeps a catalog of every fingerprint a project
 has seen. With [FastProof Analysis](analysis.md) on, each of these unique errors gets a life cycle across

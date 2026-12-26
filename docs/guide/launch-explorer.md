@@ -1,5 +1,7 @@
 # Launch explorer
 
+![FastProof launch: pass rate, results per environment, uploads and the test tree](../assets/screens/launch.webp)
+
 A launch opens on its **tree**: the tests grouped by suite, behavior, package or any label, with the counts
 of every group and the selected test beside it. The **Results** tab lists the same results flat, and the
 filters below apply to both.

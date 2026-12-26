@@ -149,7 +149,7 @@ test('bulk move with the keyboard alternative to drag and drop, and unlinked tes
   await row.getByTestId('unlinked-link').click();
   await page.getByTestId('link-case-search').fill('TC-1');
   await page.getByTestId('link-case-option').first().click();
-  await expect(page.getByText('Linked')).toBeVisible();
+  await expect(page.getByText('Linked', { exact: true })).toBeVisible();
   await expect(page.getByTestId('unlinked-row').filter({ hasText: name })).toHaveCount(0);
 });
 

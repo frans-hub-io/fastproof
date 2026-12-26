@@ -7,6 +7,10 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## 0.2.3: new look of the web UI
+
+0.2.3 adds no migrations and changes no settings: upgrade by replacing the image (or the chart's `image.tag`), from 0.2.2.
+
 ## 0.2.2: public API description, plain logs, MCP fixes
 
 0.2.2 adds no migrations: upgrade by replacing the image (or the chart's `image.tag`), from 0.2.1.

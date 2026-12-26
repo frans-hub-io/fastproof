@@ -7,7 +7,7 @@ resource requests and limits, startup, readiness and liveness probes on the oper
 policies (Pod Security `restricted`, Kyverno best-practice policies).
 
 ```sh
-git clone --branch v0.2.2 --depth 1 https://github.com/frans-hub-io/fastproof.git
+git clone --branch v0.2.3 --depth 1 https://github.com/frans-hub-io/fastproof.git
 cd fastproof
 helm repo add cnpg https://cloudnative-pg.github.io/charts
 helm repo add valkey https://valkey.io/valkey-helm/

@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.2.3
+
+Published as `docker.io/franshub/fastproof:0.2.3` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.3. No migrations.
+
+- **New look of the web UI.** Colours, type, the product mark and icons follow the new FransHub design, in the dark
+  and the light theme.
+- **Dashboards.** The duration labels of the charts stay on one line.
+- **Dependency update.** ammonia 4.2.7 fixes RUSTSEC-2026-0716. FastProof was not affected: it does not allow the tags
+  the problem needs.
+- **Documentation.** The guides show the main screens.
+
 ## 0.2.2
 
 Published as `docker.io/franshub/fastproof:0.2.2` for `linux/amd64` and `linux/arm64`; Helm chart

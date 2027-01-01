@@ -145,7 +145,9 @@ FastProof keeps the two apart by the permission of the token, not by the branch 
 - Test cases are updated from code by trusted launches only ([code sync](../guide/test-management.md#trusted-launches)).
 
 Launches started from a test plan belong to a person and take results from every caller with `launches:write`; starting one
-does not make a pipeline trusted. A project whose tokens all lack `cases:sync` has no trusted pipelines, and every launch
+does not make a pipeline trusted. The person can choose the `externalId`, and a pipeline that
+starts with the same one adds its results to the launch of the plan: give `runs:execute` to people whose launches your gates
+may count. A project whose tokens all lack `cases:sync` has no trusted pipelines, and every launch
 counts as before. `FASTPROOF_LAUNCH_TRUST=off` turns these rules off, except for the last one; the server then logs a
 warning at every start.
 
@@ -201,6 +203,7 @@ Set `FASTPROOF_TRACE_VIEWER_URL` (`traceViewer.url` in the Helm chart) to open t
   `fastproof.example.com` as one site, so they can share cookies, also those other applications set for `example.com`. A name
   below the same domain works, and is the second choice; a name below the one of FastProof itself is not recommended, and
   the server logs a warning.
+- Images in a recorded page can come from the site that was recorded: the browser of the reader then asks that site for them.
 - The proxy in front must pass the `Host` header unchanged and must not add single sign-on cookies to this name.
 
 ## Attachments are data

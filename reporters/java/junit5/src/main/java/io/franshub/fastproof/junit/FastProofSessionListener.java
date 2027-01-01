@@ -11,8 +11,8 @@ public final class FastProofSessionListener implements LauncherSessionListener {
     public void launcherSessionOpened(final LauncherSession session) {
         try {
             Reporter.get();
-        } catch (RuntimeException | LinkageError e) {
-            System.err.println("[fastproof] reporter error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            Reporter.ignored(e);
         }
     }
 
@@ -23,8 +23,8 @@ public final class FastProofSessionListener implements LauncherSessionListener {
             if (r != null) {
                 r.drain();
             }
-        } catch (RuntimeException | LinkageError e) {
-            System.err.println("[fastproof] reporter error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            Reporter.ignored(e);
         }
     }
 }

@@ -33,6 +33,8 @@ describe('support file (fake Cypress globals)', () => {
     assert.equal(calls[0]!.arg.retry, 1);
     events.get('command:start')!({ attributes: { name: 'visit', args: ['/cart'] } });
     events.get('command:start')!({ attributes: { name: 'task', args: ['x'] } });
+    assert.doesNotThrow(() => events.get('command:start')!({ attributes: { name: Object.create(null) } }));
+    assert.doesNotThrow(() => events.get('log:added')!({ name: 'log', message: Object.create(null) }));
     hooks.after[0]!.call({ currentTest: { state: 'failed', err: { name: 'AssertionError', message: 'm', stack: 's' } } });
     const end = calls[1]!;
     assert.equal(end.name, 'fastproof:end');

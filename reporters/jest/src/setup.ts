@@ -85,45 +85,76 @@ function emit(stream: 'stdout' | 'stderr', level: 'debug' | 'info' | 'warn' | 'e
   write(c.file, { k: 'log', t: Date.now(), s: stream, l: level, m });
 }
 
+let warned = false;
+
+/** Reporting from a test: an error is printed once and never reaches the test. */
+function guard<T>(fn: () => T): T | undefined {
+  try {
+    return fn();
+  } catch (e) {
+    if (!warned) {
+      warned = true;
+      try {
+        process.stderr.write(`[fastproof] reporting error (ignored): ${cleanLine(e)}\n`);
+      } catch {
+        /* a closed output */
+      }
+    }
+    return undefined;
+  }
+}
+
+function cleanLine(e: unknown): string {
+  let s: string;
+  try {
+    s = String((e as Error)?.message ?? e);
+  } catch {
+    s = 'unknown error';
+  }
+  return s.slice(0, 500).replace(/[^\x20-\x7e\u00a1-\u1fff]+/g, ' ');
+}
+
 /** Attaches a file path or bytes to the running attempt; the reporter uploads it when the attempt ends. */
 export function attach(name: string, content: string | Buffer | Uint8Array, contentType = 'application/octet-stream'): void {
   const dir = stageDir();
   const c = current;
   if (!dir || !c) return;
-  const path = join(dir, 'blobs', randomBytes(8).toString('hex'));
-  mkdirSync(join(dir, 'blobs'), { recursive: true, mode: 0o700 });
-  writeFileSync(path, content, { mode: 0o600 });
-  write(c.file, { k: 'att', n: name, c: contentType, p: path });
+  guard(() => {
+    const path = join(dir, 'blobs', randomBytes(8).toString('hex'));
+    mkdirSync(join(dir, 'blobs'), { recursive: true, mode: 0o700 });
+    writeFileSync(path, content, { mode: 0o600 });
+    write(c.file, { k: 'att', n: String(name), c: String(contentType), p: path });
+  });
 }
 
 /** Attaches an existing file (screenshot, report) to the running attempt, streamed from disk. */
-export function attachFile(path: string, name = basename(path), contentType = 'application/octet-stream'): void {
+export function attachFile(path: string, name?: string, contentType = 'application/octet-stream'): void {
   const c = current;
   if (!stageDir() || !c) return;
-  const abs = resolve(path);
-  try {
-    if (!statSync(abs).isFile()) return;
-  } catch {
-    return;
-  }
-  write(c.file, { k: 'att', n: name, c: contentType, p: abs });
+  guard(() => {
+    const abs = resolve(path);
+    if (!statSync(abs).isFile()) throw new Error(`attachment ${abs} is not a regular file`);
+    write(c.file, { k: 'att', n: String(name ?? basename(abs)), c: String(contentType), p: abs });
+  });
 }
 
 /** A live step: `▶`/`✔`/`✘` lines in the attempt's log with the step path. */
 export async function step<T>(name: string, fn: () => T | Promise<T>): Promise<T> {
   const c = current;
   if (!c) return fn();
-  c.steps.push(name);
+  const title = guard(() => String(name)) ?? 'step';
+  c.steps.push(title);
   const path = c.steps.join(' › ');
   const started = Date.now();
-  write(c.file, { k: 'log', t: started, s: 'step', l: 'info', m: `▶ ${name}`, step: path });
+  const log = (l: 'info' | 'error', text: () => string) =>
+    guard(() => write(c.file, { k: 'log', t: Date.now(), s: 'step', l, m: text(), step: path }));
+  log('info', () => `▶ ${title}`);
   try {
     const r = await fn();
-    write(c.file, { k: 'log', t: Date.now(), s: 'step', l: 'info', m: `✔ ${name} (${Date.now() - started} ms)`, step: path });
+    log('info', () => `✔ ${title} (${Date.now() - started} ms)`);
     return r;
   } catch (e) {
-    const msg = String((e as Error)?.message ?? e).split('\n')[0];
-    write(c.file, { k: 'log', t: Date.now(), s: 'step', l: 'error', m: `✘ ${name}: ${msg}`, step: path });
+    log('error', () => `✘ ${title}: ${String((e as Error)?.message ?? e).split('\n')[0]}`);
     throw e;
   } finally {
     c.steps.pop();
@@ -173,7 +204,7 @@ function install(g: JestGlobals): void {
     const original = console[name].bind(console);
     console[name] = (...args: unknown[]) => {
       original(...args);
-      emit(name === 'warn' || name === 'error' ? 'stderr' : 'stdout', levels[name], args);
+      guard(() => emit(name === 'warn' || name === 'error' ? 'stderr' : 'stdout', levels[name], args));
     };
   }
 }

@@ -23,7 +23,7 @@ public final class Flush {
             if (args[i].equals("--spool") && i + 1 < args.length) {
                 spool = args[++i];
             } else if (args[i].equals("--timeout") && i + 1 < args.length) {
-                timeout = Long.parseLong(args[++i]);
+                timeout = seconds(args[++i]);
             }
         }
         final Map<String, String> merged = new java.util.HashMap<>(env);
@@ -32,22 +32,48 @@ public final class Flush {
         }
         final Config cfg = Config.resolve(merged, Path.of("").toAbsolutePath());
         if (args[0].equals("list")) {
-            for (final SpoolFlush.Session s : SpoolFlush.list(cfg.spoolDir, null)) {
+            final SpoolFlush.Scan scan = SpoolFlush.scan(cfg.spoolDir, null);
+            for (final SpoolFlush.Session s : scan.sessions()) {
                 final Map<String, Object> launch = Json.object(s.meta().get("launch"));
-                out.println(s.id() + "\t" + s.meta().get("project") + "\t" + launch.get("externalId") + "\t"
+                out.println(Safe.printable(s.id(), 300) + "\t" + Safe.printable(s.meta().get("project"), 300) + "\t"
+                        + Safe.printable(launch.get("externalId"), 300) + "\t"
                         + (Boolean.TRUE.equals(s.meta().get("ended")) ? "ended" : "interrupted"));
             }
+            SpoolFlush.skipLines(cfg.spoolDir, scan.skipped()).forEach(l -> err.println(Safe.printable(l)));
             return 0;
         }
         if (cfg.url.isEmpty()) {
             err.println("FASTPROOF_URL is required");
             return 2;
         }
-        final SpoolFlush.Result r = new SpoolFlush(new Http(cfg), cfg).run(cfg.spoolDir, null, System.currentTimeMillis() + timeout * 1000, cfg.project);
+        final String warning = Safe.plainHttpWarning(cfg.url, cfg.token);
+        if (warning != null) {
+            err.println(warning);
+        }
+        final String property = Safe.tokenPropertyWarning();
+        if (property != null) {
+            err.println(property);
+        }
+        final long deadline = System.currentTimeMillis() + timeout * 1000;
+        final Http http = new Http(cfg);
+        http.deadline(deadline);
+        final SpoolFlush.Result r = new SpoolFlush(http, cfg).run(cfg.spoolDir, null, deadline, cfg.project);
         out.println("sent " + r.results() + " results from " + r.sessions() + " sessions; " + r.remaining() + " left, " + r.failed() + " rejected");
         for (final String e : r.errors().subList(0, Math.min(5, r.errors().size()))) {
-            err.println("  " + e);
+            err.println("  " + Safe.printable(e, 500));
         }
-        return r.remaining() > 0 ? 1 : 0;
+        if (r.foreign() > 0) {
+            err.println(r.foreign() + " of the sent sessions were recorded without this token");
+        }
+        SpoolFlush.skipLines(cfg.spoolDir, r.skipped()).forEach(l -> err.println(Safe.printable(l)));
+        return r.remaining() > 0 || !r.skipped().isEmpty() ? 1 : 0;
+    }
+
+    private static long seconds(final String v) {
+        try {
+            return Math.min(Math.max(Long.parseLong(v), 0), 86_400);
+        } catch (NumberFormatException e) {
+            return 600;
+        }
     }
 }

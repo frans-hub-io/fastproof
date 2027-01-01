@@ -55,8 +55,8 @@ More frameworks follow; until then, upload the files of the framework's own repo
 - **Secret masking at the source:** values of environment variables that look like secrets (`*TOKEN*`,
   `*SECRET*`, `*PASSWORD*`, `*_KEY` and similar) and your own patterns are masked before anything is sent.
 - **Offline spool:** when the server is down or slow, everything goes to a bounded spool on disk (default
-  `.fastproof/spool`, 200 MB) and is retried with backoff; the next run sends what is left, or you send it
-  yourself. A reporter problem never changes the result of the test run.
+  `.fastproof/spool`, 200 MB) and is retried with backoff; the next run with the same server and token sends what is
+  left, or you send it yourself ([Offline spool](#offline-spool)). A reporter problem never changes the result of the test run.
 - **CI aware:** the launch name and the external launch id come from the CI system, so parallel shards and
   jobs of one pipeline join one launch.
 - **Test plans:** an Allure-format `testplan.json` (`FASTPROOF_TESTPLAN`) selects which tests run; `fastproof
@@ -69,7 +69,7 @@ off.
 
 | Variable | Meaning |
 |---|---|
-| `FASTPROOF_URL` | Server URL |
+| `FASTPROOF_URL` | Server URL; use `https://`. With `http://` the token and the results travel unencrypted, and the reporter warns about it unless the server is on the same machine |
 | `FASTPROOF_TOKEN`, `FASTPROOF_TOKEN_FILE` | API token with `launches:write` (or a file holding it) |
 | `FASTPROOF_PROJECT` | Project key |
 | `FASTPROOF_LAUNCH` | External launch id; runs with the same id join one launch (default: from CI) |
@@ -86,7 +86,11 @@ off.
 | `FASTPROOF_QUIET` | `true` prints nothing but errors |
 | `FASTPROOF_DIRECT_UPLOAD_MODE`, `FASTPROOF_DIRECT_UPLOAD_MIN_BYTES` | `off` sends every attachment through the server; by default attachments of 1 MiB and more go straight to the S3 store when the server offers it ([Direct uploads](direct-uploads.md)) |
 
-Give the token through your CI system's secret store, never in the repository.
+Give the token through your CI system's secret store as `FASTPROOF_TOKEN` or `FASTPROOF_TOKEN_FILE`, never in the
+repository and not on a command line: other processes on the machine can read command lines.
+
+The repository and job addresses a reporter takes from the CI system (`GIT_URL`, `BUILD_URL` and similar) are sent
+without user name, password and query.
 
 !!! warning "Report each run once"
     With a reporter installed and `FASTPROOF_URL` exported, the run is already reported live. Uploading the
@@ -94,6 +98,32 @@ Give the token through your CI system's secret store, never in the repository.
     second launch with the same tests, which doubles history and flaky statistics. Use either the reporter or
     `fastproof upload`, or turn the reporter off for that run with `FASTPROOF_ENABLED=false`. The pytest plugin
     prints a reminder when it runs together with `--alluredir`.
+
+## Offline spool
+
+Everything that could not be sent is kept in the spool directory, one session per run. Only your user can read it:
+it can hold output, screenshots and traces of your tests. The reporter also makes an existing spool directory private
+and adds a `.gitignore`, so it does not get into a commit. Give the spool a directory of its own: one with other files in
+it keeps its access rights, and the reporter warns.
+
+- **The next run** sends the saved sessions of the same project that the same user recorded for the same
+  `FASTPROOF_URL` with the same token.
+- **The `flush` commands** below send every session to the server you configure, each to the project it was recorded
+  for. Use them for sessions recorded without a URL (`FASTPROOF_OFFLINE=true`) or without a token, for another address
+  of the server, after you changed the token or when each job gets a token of its own, and for sessions saved by a
+  reporter older than FastProof 0.2.4.
+
+Sessions that stay are never silent: a run prints how many there are, why, and what to do, and does not change its exit
+code. `flush` prints the same and ends with exit code 1.
+
+**One user records, another sends.** A container often runs the tests as one user and the next step as root, or the
+other way round. The files of another user are not sent. Run `flush` as the user that ran the tests, or give the files to
+the sender first, for example `chown -R "$(id -u)" .fastproof/spool`.
+
+The spool directory cannot be a link (`FASTPROOF_SPOOL_DIR` must name the real directory), and links and special files
+inside it are not read. The checks keep apart the users of one machine, servers and tokens, but not jobs that run as the
+same user with the same token. So do not keep the spool in a cache, an artifact or a reused workspace that jobs you do
+not trust can write: what they put there is sent with your token.
 
 ## Playwright
 
@@ -126,7 +156,7 @@ npx fastproof-playwright flush --spool .fastproof/spool
 ```
 
 `flush` needs `FASTPROOF_URL` and a token. Each spooled session goes to the project it was recorded for;
-`FASTPROOF_PROJECT` limits the flush to one project.
+`FASTPROOF_PROJECT` limits the flush to one project. The exit code is 1 when something is left.
 
 ## pytest
 
@@ -350,7 +380,8 @@ FASTPROOF_URL=https://fastproof.example.com FASTPROOF_PROJECT=shop FASTPROOF_TOK
 ```
 
 Settings come from the environment (the table above) or from `fastproof.*` system properties
-(`-Dfastproof.url=...`), which win. Every test is `running` when it starts and gets its result when it ends.
+(`-Dfastproof.url=...`), which win; give the token in `FASTPROOF_TOKEN` or `FASTPROOF_TOKEN_FILE`, because other
+processes can read the system properties on a command line (the reporter warns when it finds the token there). Every test is `running` when it starts and gets its result when it ends.
 Standard output and error, `java.util.logging` and `System.Logger` records, and steps reach the launch page
 while the test runs, parallel execution included (output belongs to the test whose thread wrote it, or a thread
 that test started). The summary line is printed when the test session ends; a JVM shutdown hook ends the run.
@@ -387,7 +418,7 @@ FastProof.attachFile(Path.of("target/screenshot.png"));
   `pkg.Class.method` (with or without parameter types) or by `fastproof.id:` tags and groups; unreadable plans
   are ignored with a warning.
 - **Spool.** `java -jar fastproof-core-0.1.0.jar flush [--spool DIR]` sends what an earlier run left;
-  `list` shows it. The next run sends it too, and so does any other FastProof reporter's `flush`.
+  `list` shows it. The next run with the same server and token sends it too, and so does any other FastProof reporter's `flush`.
 
 The reporters were run for real (Surefire reruns, TestNG retries, parallel methods, plans, masking, a server
 that is down, a server that is stage-B only) against a fake server and a FastProof server built from this
@@ -452,7 +483,8 @@ Add the jar to the test classpath next to `allure-junit-platform` or `allure-tes
 ```
 
 Settings come from `FASTPROOF_*` environment variables or `fastproof.*` system properties
-(`fastproof.url`, `fastproof.project`, `fastproof.launch.name`, ...). The results directory is the one Allure
+(`fastproof.url`, `fastproof.project`, `fastproof.launch.name`, ...); give the token in `FASTPROOF_TOKEN` or
+`FASTPROOF_TOKEN_FILE`. The results directory is the one Allure
 uses (`allure.results.directory`). The report is closed in a JVM shutdown hook. Several test JVMs that should
 share one launch need the same `FASTPROOF_LAUNCH` (CI ids are picked up automatically). In test code
 `FastProof.trace().orElseThrow().headers(false)` gives the headers of the running attempt. The adapters decide

@@ -1,6 +1,5 @@
 package io.franshub.fastproof.testng;
 
-import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -27,7 +26,7 @@ public final class Retry implements IRetryAnalyzer {
     @Override
     public boolean retry(final ITestResult result) {
         final String key = result.getMethod().getRealClass().getName() + "#" + result.getMethod().getMethodName() + "|"
-                + Arrays.deepToString(result.getParameters());
+                + FastProofTestNgListener.values(result.getParameters());
         return USED.computeIfAbsent(key, k -> new AtomicInteger()).getAndIncrement() < max();
     }
 }

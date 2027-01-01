@@ -47,20 +47,24 @@ internal sealed class Response
             return Error.Length > 0 ? Error : "local error";
         }
         string? msg = null;
-        if (Body is JsonObject o && o["message"] is JsonValue v && v.TryGetValue<string>(out var s))
+        if (Body is JsonObject o && Safe.Text(o["message"]) is { } s)
         {
             msg = s;
         }
-        return $"HTTP {Status}" + (msg != null ? $": {msg}" : string.Empty);
+        return Safe.Printable($"HTTP {Status}" + (string.IsNullOrEmpty(msg) ? string.Empty : $": {msg}"), 500);
     }
 }
 
 internal sealed class Api
 {
     public const string Version = "0.1.0";
+    /// <summary>Largest answer read from the server; its answers are small JSON documents.</summary>
+    public const int MaxAnswerBytes = 4 * 1024 * 1024;
     public static readonly string UserAgent = $"fastproof-dotnet/{Version}";
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
+    private readonly CancellationTokenSource _closing = new();
+    private DateTime _deadline = DateTime.MaxValue;
     private readonly HttpClient _http;
     private readonly HttpClient _plain;
     private readonly string _base;
@@ -81,9 +85,34 @@ internal sealed class Api
         _plain = NewClient();
     }
 
+    /// <summary>Ends every request and pause after <paramref name="remaining"/>.</summary>
+    public void SetDeadline(TimeSpan remaining)
+    {
+        _deadline = DateTime.UtcNow + remaining;
+        _closing.CancelAfter(Limit(remaining));
+    }
+
+    /// <summary>Waits before a retry; false when the deadline comes first.</summary>
+    public bool Pause(double seconds)
+    {
+        var wait = TimeSpan.FromSeconds(seconds);
+        return DateTime.UtcNow + wait < _deadline && !_closing.Token.WaitHandle.WaitOne(wait);
+    }
+
+    private static TimeSpan Limit(TimeSpan t) => t < TimeSpan.Zero ? TimeSpan.Zero : t > TimeSpan.FromDays(1) ? TimeSpan.FromDays(1) : t;
+
+    /// <summary>The time for one exchange, headers and body.</summary>
+    private CancellationTokenSource Limited(TimeSpan timeout)
+    {
+        var cts = CancellationTokenSource.CreateLinkedTokenSource(_closing.Token);
+        cts.CancelAfter(Limit(timeout));
+        return cts;
+    }
+
     private static HttpClient NewClient() => new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = Timeout.InfiniteTimeSpan,
+        MaxResponseContentBufferSize = MaxAnswerBytes,
     };
 
     public static string Serialize(JsonNode node) => node.ToJsonString(JsonOptions);
@@ -119,6 +148,10 @@ internal sealed class Api
         return exp / 2 + r * exp / 2;
     }
 
+    /// <summary>See <see cref="Safe.SessionMac"/>, with the token of this client.</summary>
+    public string SessionMac(string server, string project, string sessionId, string externalId) =>
+        Safe.SessionMac(_token, server, project, sessionId, externalId);
+
     private string PathOf(string? launchId = null)
     {
         var p = $"/api/v1/projects/{Uri.EscapeDataString(_project)}";
@@ -133,11 +166,32 @@ internal sealed class Api
         }
         try
         {
-            return JsonNode.Parse(raw);
+            var node = JsonNode.Parse(raw);
+            Touch(node);
+            return node;
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or ArgumentException)
         {
             return JsonValue.Create(Encoding.UTF8.GetString(raw));
+        }
+    }
+
+    /// <summary>Reads the whole document once: an object with a repeated name fails here and not at a later use.</summary>
+    private static void Touch(JsonNode? node)
+    {
+        if (node is JsonObject o)
+        {
+            foreach (var kv in o)
+            {
+                Touch(kv.Value);
+            }
+        }
+        else if (node is JsonArray a)
+        {
+            foreach (var x in a)
+            {
+                Touch(x);
+            }
         }
     }
 
@@ -187,15 +241,19 @@ internal sealed class Api
             }
             if (req.Content != null && contentType != null)
             {
-                req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+                req.Content.Headers.ContentType = MediaTypeHeaderValue.TryParse(contentType, out var type) ? type : new MediaTypeHeaderValue("application/octet-stream");
             }
-            using var cts = new CancellationTokenSource(timeout ?? _timeout);
+            using var cts = Limited(timeout ?? _timeout);
             using var res = _http.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
             using var ms = new MemoryStream();
             res.Content.CopyTo(ms, null, cts.Token);
             return new Response { Status = (int)res.StatusCode, Body = Parse(ms.ToArray()), RetryAfter = res.IsSuccessStatusCode ? null : ParseRetryAfter(res) };
         }
-        catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or InvalidOperationException or FormatException)
+        catch (OperationCanceledException)
+        {
+            return new Response { Status = 0, Error = "timed out" };
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidOperationException or FormatException)
         {
             return new Response { Status = 0, Error = e.InnerException?.Message ?? e.Message };
         }
@@ -204,6 +262,9 @@ internal sealed class Api
             fs?.Dispose();
         }
     }
+
+    /// <summary>The time for sending an attachment: two minutes, and one second more for each 512 KiB.</summary>
+    public static TimeSpan AttachmentTimeout(long size) => TimeSpan.FromSeconds(120 + Math.Max(0, size) / (512.0 * 1024));
 
     public Response Call(Func<Response> fn, int? retries = null)
     {
@@ -220,9 +281,9 @@ internal sealed class Api
             {
                 throw new ApiException(last.Describe(), last.Status, true);
             }
-            if (i < n)
+            if (i < n && !Pause(last.RetryAfter ?? Backoff(i)))
             {
-                Thread.Sleep(TimeSpan.FromSeconds(last.RetryAfter ?? Backoff(i)));
+                break;
             }
         }
         throw new ApiException(last.Describe(), last.Status, false);
@@ -232,7 +293,7 @@ internal sealed class Api
     {
         var body = Encoding.UTF8.GetBytes(Serialize(start));
         var r = Call(() => Request(HttpMethod.Post, $"{PathOf()}/launches", body, "application/json"), retries);
-        if (r.Body is not JsonObject o || o["id"] is not JsonValue)
+        if (r.Body is not JsonObject o || Safe.Text(o["id"]) == null)
         {
             throw new ApiException("unexpected launch response", r.Status, true);
         }
@@ -249,10 +310,11 @@ internal sealed class Api
         {
             foreach (var x in arr)
             {
-                rejected.Add((x?["index"]?.GetValue<int>() ?? -1, x?["message"]?.GetValue<string>() ?? string.Empty));
+                var message = Safe.Text(Safe.Member(x, "message")) ?? "no reason given";
+                rejected.Add((Safe.Number(Safe.Member(x, "index")) ?? -1, Safe.Printable(message, 500)));
             }
         }
-        return (b?["accepted"]?.GetValue<int>() ?? 0, b?["duplicates"]?.GetValue<int>() ?? 0, rejected);
+        return (Math.Max(0, Safe.Number(b?["accepted"]) ?? 0), Math.Max(0, Safe.Number(b?["duplicates"]) ?? 0), rejected);
     }
 
     public string PostLogs(string launchId, IEnumerable<JsonNode> lines, int? retries = null)
@@ -270,12 +332,12 @@ internal sealed class Api
     }
 
     public JsonObject UploadAttachment(string launchId, string name, string contentType, string? path = null, byte[]? body = null, int? retries = null,
-        Func<Stream>? source = null)
+        Func<Stream>? source = null, long size = 0)
     {
         var headers = new Dictionary<string, string> { ["X-FastProof-Attachment-Name"] = EncodeHeader(name) };
         var r = Call(() => Request(HttpMethod.Post, $"{PathOf(launchId)}/attachments", path == null && source == null ? body : null, contentType, headers,
-            TimeSpan.FromSeconds(120), path, source), retries);
-        if (r.Body is not JsonObject o || o["id"] is not JsonValue)
+            AttachmentTimeout(body?.LongLength ?? size), path, source), retries);
+        if (r.Body is not JsonObject o || Safe.Text(o["id"]) == null)
         {
             throw new ApiException("unexpected attachment response", r.Status, true);
         }
@@ -290,7 +352,7 @@ internal sealed class Api
         };
         var body = Encoding.UTF8.GetBytes(Serialize(req));
         var r = Call(() => Request(HttpMethod.Post, $"{PathOf(launchId)}/attachments/direct", body, "application/json"), retries);
-        if ((r.Body as JsonObject)?["items"] is JsonArray { Count: > 0 } items && items[0] is JsonObject first && first["status"] is JsonValue)
+        if ((r.Body as JsonObject)?["items"] is JsonArray { Count: > 0 } items && items[0] is JsonObject first && Safe.Text(first["status"]) != null)
         {
             return first;
         }
@@ -311,10 +373,13 @@ internal sealed class Api
             catch (ApiException e) when (e.Status == 409)
             {
                 last = e;
-                Thread.Sleep(TimeSpan.FromSeconds(Backoff(i, 0.5)));
+                if (!Pause(Backoff(i, 0.5)))
+                {
+                    break;
+                }
                 continue;
             }
-            if (r.Body is not JsonObject o || o["id"]?.GetValue<string>() is not { } id)
+            if (r.Body is not JsonObject o || Safe.Text(o["id"]) is not { } id)
             {
                 throw new ApiException("unexpected completion response", r.Status, true);
             }
@@ -329,7 +394,9 @@ internal sealed class Api
         Call(() => Request(HttpMethod.Post, $"{PathOf(launchId)}/finish", body, "application/json"), retries);
     }
 
-    public int PutPresigned(string url, IDictionary<string, string> headers, long size, string? path, byte[]? body, TimeSpan timeout)
+    /// <summary>A PUT to a checked address (<see cref="Safe.UploadTarget"/>) without the FastProof token; the body of the
+    /// answer is not read. 0 means the store did not answer.</summary>
+    public int PutPresigned(Uri url, IDictionary<string, string> headers, long size, string? path, byte[]? body, TimeSpan timeout)
     {
         FileStream? fs = null;
         try
@@ -357,7 +424,7 @@ internal sealed class Api
                 }
             }
             req.Content.Headers.ContentLength = size;
-            using var cts = new CancellationTokenSource(timeout);
+            using var cts = Limited(timeout);
             using var res = _plain.Send(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             return (int)res.StatusCode;
         }

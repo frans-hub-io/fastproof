@@ -8,16 +8,20 @@ import json
 import os
 import re
 import secrets
-import stat
 import shutil
 import socket
+import stat
 import time
-from typing import Any, BinaryIO, Dict, List, Optional
+from typing import Any, BinaryIO, Dict, List, Optional, Tuple
 
 from .api import Api, ApiError
+from .files import is_private, new_private_dir, open_regular, other_owner, own_dir, read_regular, spool_root
+from .safe import session_mac
 
 SPOOL_VERSION = 1
 BLOB_PREFIX = "blob:"
+MAX_META_BYTES = 1024 * 1024
+MAX_RESULTS_BYTES = 500 * 1024 * 1024
 
 
 def dir_size(path: str) -> int:
@@ -25,7 +29,7 @@ def dir_size(path: str) -> int:
     for root, _dirs, files in os.walk(path):
         for f in files:
             try:
-                total += os.path.getsize(os.path.join(root, f))
+                total += os.lstat(os.path.join(root, f)).st_size
             except OSError:
                 continue
     return total
@@ -64,6 +68,8 @@ class SpoolSession:
         self.max_bytes = max_bytes
         self.used = dir_size(root) if os.path.isdir(root) else 0
         self.opened = False
+        #: Why nothing could be written, for the log.
+        self.error = ""
         self.dropped = {"results": 0, "blobs": 0}
         self.written = {"results": 0, "blobs": 0}
 
@@ -71,12 +77,19 @@ class SpoolSession:
         if self.opened:
             return True
         try:
-            os.makedirs(os.path.join(self.dir, "blobs"), exist_ok=True)
+            spool_root(self.root)
+            new_private_dir(self.dir)
+            new_private_dir(os.path.join(self.dir, "blobs"))
             _write_atomic(os.path.join(self.dir, "meta.json"), json.dumps(self.meta))
             self.opened = True
-        except OSError:
+        except OSError as e:
+            self.error = str(e)
             return False
         return True
+
+    def _intact(self) -> bool:
+        """The session directory is still the one this process made, not a link put in its place."""
+        return own_dir(self.dir) is not None and own_dir(os.path.join(self.dir, "blobs")) is not None
 
     def add_blob(self, sha256: str, size: int, low: bool, path: Optional[str] = None, body: Optional[bytes] = None) -> bool:
         """Copies an attachment in. ``low`` priority (passed tests) may use only half of the budget."""
@@ -87,10 +100,13 @@ class SpoolSession:
             return True
         limit = self.max_bytes / 2 if low else self.max_bytes
         if self.used + size > limit:
+            self.error = "the limit FASTPROOF_SPOOL_MAX_BYTES is reached"
             self.dropped["blobs"] += 1
             return False
         tmp = None
         try:
+            if not self._intact():
+                raise OSError("the session directory was replaced")
             tmp, fd = _new_temp(target)
             with os.fdopen(fd, "wb") as f:
                 if path is not None:
@@ -99,12 +115,13 @@ class SpoolSession:
                 else:
                     f.write(body or b"")
             os.replace(tmp, target)
-        except OSError:
+        except OSError as e:
             if tmp is not None:
                 try:
                     os.unlink(tmp)
                 except OSError:
                     pass
+            self.error = str(e)
             self.dropped["blobs"] += 1
             return False
         self.used += size
@@ -117,16 +134,23 @@ class SpoolSession:
             return False
         line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
         if self.used + len(line) > self.max_bytes:
+            self.error = "the limit FASTPROOF_SPOOL_MAX_BYTES is reached"
             self.dropped["results"] += 1
             return False
         try:
-            fd = os.open(os.path.join(self.dir, "results.ndjson"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            if not self._intact():
+                raise OSError("the session directory was replaced")
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(os.path.join(self.dir, "results.ndjson"), flags, 0o600)
             try:
-                os.write(fd, line)
+                rest = memoryview(line)
+                while rest:
+                    rest = rest[os.write(fd, rest) :]
                 os.fsync(fd)
             finally:
                 os.close(fd)
-        except OSError:
+        except OSError as e:
+            self.error = str(e)
             self.dropped["results"] += 1
             return False
         self.used += len(line)
@@ -140,12 +164,15 @@ class SpoolSession:
         if finish:
             self.meta["finish"] = finish
         try:
-            _write_atomic(os.path.join(self.dir, "meta.json"), json.dumps(self.meta))
+            if self._intact():
+                _write_atomic(os.path.join(self.dir, "meta.json"), json.dumps(self.meta))
         except OSError:
             pass
 
 
-def _pid_alive(pid: int) -> bool:
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or not 0 < pid < 2**31:
+        return False
     try:
         os.kill(pid, 0)
         return True
@@ -155,33 +182,115 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
-def list_sessions(root: str, exclude: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Sessions that can be sent now: ended, or left by a process that is gone."""
+def _read_meta(d: str) -> Optional[Dict[str, Any]]:
+    """``meta`` of a well-formed session and ``private``: it is this user's and nobody else could write to it."""
+    st = own_dir(d)
+    if st is None:
+        return None
     try:
-        names = sorted(os.listdir(root))
+        text, file_st = read_regular(os.path.join(d, "meta.json"), MAX_META_BYTES)
+        meta = json.loads(text)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(meta, dict) or meta.get("v") != SPOOL_VERSION or not isinstance(meta.get("project"), str):
+        return None
+    launch = meta.get("launch")
+    if not PROJECT_KEY.fullmatch(meta["project"]) or not isinstance(launch, dict) or not isinstance(launch.get("externalId"), str):
+        return None
+    return {"meta": meta, "private": is_private(st) and is_private(file_st)}
+
+
+def _reason(path: str) -> str:
+    """Why an entry that cannot be used is left alone."""
+    uid = other_owner(path)
+    return f"owner:{uid}" if uid is not None else "file"
+
+
+def _nothing_recorded(d: str) -> bool:
+    """A plain file, or a session that another process is making or removing right now."""
+    try:
+        st = os.lstat(d)
     except OSError:
-        return []
+        return True
+    if not stat.S_ISDIR(st.st_mode):
+        return stat.S_ISREG(st.st_mode)
+    return os.access(d, os.R_OK | os.X_OK) and not any(
+        os.path.lexists(os.path.join(d, f)) for f in ("meta.json", "results.ndjson")
+    )
+
+
+def scan_sessions(root: str, exclude: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Dict[str, str]]:
+    """Sessions that can be sent now (ended, or left by a process that is gone), and those left alone with the reason
+    (see ``skip_lines``). Links, special files and the files of other users are never read."""
+    skipped: Dict[str, str] = {}
+    try:
+        if stat.S_ISLNK(os.lstat(root).st_mode):
+            return [], {"": "link"}
+        names = sorted(os.listdir(root))
+    except FileNotFoundError:
+        return [], {}
+    except OSError:
+        at = root
+        while not os.path.lexists(at) and os.path.dirname(at) != at:
+            at = os.path.dirname(at)  # the closest directory that keeps this user out
+        uid = other_owner(at)
+        return [], {"": f"unreadable:{uid}:{at}" if uid is not None else "unreadable"}
     out = []
     for name in names:
         if name == exclude or name.startswith("."):
             continue
         d = os.path.join(root, name)
-        try:
-            with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
+        found = _read_meta(d)
+        if found is None:
+            if not _nothing_recorded(d):
+                skipped[name] = _reason(d)
             continue
-        if meta.get("v") != SPOOL_VERSION:
-            continue
+        meta = found["meta"]
         running = (
             not meta.get("ended")
             and meta.get("host") == socket.gethostname()
             and meta.get("pid") != os.getpid()
-            and _pid_alive(int(meta.get("pid") or 0))
+            and _pid_alive(meta.get("pid"))
         )
         if not running:
-            out.append({"id": name, "dir": d, "meta": meta})
-    return out
+            out.append({"id": name, "dir": d, "meta": meta, "private": found["private"]})
+    return out, skipped
+
+
+def list_sessions(root: str, exclude: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The sessions that can be sent now."""
+    return scan_sessions(root, exclude)[0]
+
+
+_SKIPPED = {
+    "file": "a link, a special file or damaged; look at them and remove them",
+    "writable": "other users can change them; look at them, then send them with the flush command",
+    "server": "recorded for another FASTPROOF_URL, without one or by an older reporter; the flush command sends them",
+    "token": "recorded with another token; the flush command sends them",
+    "project": "recorded for another project; the flush command without FASTPROOF_PROJECT sends them",
+}
+
+
+def skip_lines(root: str, skipped: Dict[str, str]) -> List[str]:
+    """One line for each reason: how many sessions stay in the spool, why, and what to do."""
+    me = os.geteuid() if hasattr(os, "geteuid") else None
+    groups: Dict[str, List[str]] = {}
+    for sid, reason in skipped.items():
+        groups.setdefault(reason, []).append(sid)
+    lines = []
+    for reason, ids in sorted(groups.items()):
+        kind, uid, at = (reason + "::").split(":", 2)
+        fix = f"run the flush command as user {uid}, or give the files to this user first (chown -R {me} {at.rstrip(':') or root})"
+        if kind == "link":
+            lines.append(f"saved sessions are not sent: {root} is a link; set FASTPROOF_SPOOL_DIR to the real directory")
+        elif kind == "unreadable":
+            why = f"owned by user {uid}, this is user {me}; {fix}" if uid else "check its access rights"
+            lines.append(f"saved sessions are not sent: {root} cannot be read: {why}")
+        else:
+            text = f"owned by user {uid}, this is user {me}; {fix}" if kind == "owner" else _SKIPPED[kind]
+            names = f" ({', '.join(ids[:3])}{', ...' if len(ids) > 3 else ''})" if kind == "file" else ""
+            lines.append(f"{len(ids)} saved session{'s' if len(ids) > 1 else ''} in {root} not sent{names}: {text}")
+    return lines
 
 
 def _replace_blob_ids(node: Dict[str, Any], ids: Dict[str, str]) -> None:
@@ -211,25 +320,12 @@ def open_verified_blob(session_dir: str, name: Any) -> Optional[BinaryIO]:
     caller sends that same open file and closes it."""
     if not isinstance(name, str) or not BLOB_NAME.fullmatch(name):
         return None
-    path = os.path.join(session_dir, "blobs", name)
-    fd = -1
+    blobs = os.path.join(session_dir, "blobs")
     try:
-        before = os.lstat(path)
-        if not stat.S_ISREG(before.st_mode):
+        if own_dir(blobs) is None:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(path, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != (before.st_ino, before.st_dev):
-            os.close(fd)
-            return None
-        fh = os.fdopen(fd, "rb")
+        fh = open_regular(os.path.join(blobs, name))
     except OSError:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
         return None
     h = hashlib.sha256()
     try:
@@ -245,34 +341,66 @@ def open_verified_blob(session_dir: str, name: Any) -> Optional[BinaryIO]:
     return fh
 
 
+def _progress(d: str, total: int) -> int:
+    """How many of ``total`` lines were sent before."""
+    try:
+        n = json.loads(read_regular(os.path.join(d, "progress.json"), 4096)[0])["lines"]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return 0
+    return min(max(n, 0), total) if isinstance(n, int) else 0
+
+
 def flush_spool(
     api: Api, root: str, exclude: Optional[str] = None, deadline: Optional[float] = None,
-    project: Optional[str] = None, batch: int = 200,
+    project: Optional[str] = None, batch: int = 200, server: Optional[str] = None, own: Optional[str] = None,
+    token: str = "",
 ) -> Dict[str, Any]:
     """Sends spooled sessions: resolves each launch by external id, uploads blobs once per hash, posts results
-    (idempotent by client id), finishes the launch when asked, deletes the session. Resumable."""
-    out: Dict[str, Any] = {"sessions": 0, "results": 0, "failed": 0, "remaining": 0, "errors": []}
+    (idempotent by client id), finishes the launch when asked, deletes the session. Resumable. With ``server`` (see
+    ``safe.server_id``) only private sessions recorded for that server with that ``token`` are sent, the rule for
+    sending without being asked. ``own`` is the session of this process. ``skipped`` has the reason for each session
+    left alone, ``foreign`` counts the sent ones that were not recorded with ``token``."""
+    sessions, skipped = scan_sessions(root, exclude)
+    out: Dict[str, Any] = {
+        "sessions": 0, "results": 0, "failed": 0, "remaining": 0, "errors": [], "skipped": skipped, "foreign": 0,
+    }
 
     def late() -> bool:
         return deadline is not None and time.time() > deadline
 
-    for s in list_sessions(root, exclude):
+    for s in sessions:
         meta = s["meta"]
-        if project and meta.get("project") != project:
+        if project and meta["project"] != project:
+            skipped[s["id"]] = "project"
             continue
-        if not isinstance(meta.get("project"), str) or not PROJECT_KEY.fullmatch(meta["project"]):
-            out["errors"].append(f"session {s['id']} skipped: invalid project key")
+        strict = server is not None and s["id"] != own
+        bound = str(meta.get("server") or "")
+        signed = str(meta.get("mac") or "") == session_mac(token, bound, meta["project"], s["id"], meta["launch"]["externalId"])
+        if strict:
+            uid = other_owner(s["dir"])
+            reason = (
+                f"owner:{uid}" if uid is not None
+                else "writable" if not s["private"]
+                else "server" if bound != server
+                else "" if signed else "token"
+            )
+            if reason:
+                skipped[s["id"]] = reason
+                continue
+        lines: List[str] = []
+        try:
+            text, st = read_regular(os.path.join(s["dir"], "results.ndjson"), MAX_RESULTS_BYTES)
+            if strict and not is_private(st):
+                skipped[s["id"]] = "writable"
+                continue
+            lines = [ln for ln in text.split("\n") if ln.strip()]
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            skipped[s["id"]] = _reason(os.path.join(s["dir"], "results.ndjson"))
+            out["errors"].append(f"session {s['id']} not sent: results.ndjson: {e}")
             continue
-        try:
-            with open(os.path.join(s["dir"], "results.ndjson"), encoding="utf-8") as f:
-                lines = [ln for ln in f.read().split("\n") if ln.strip()]
-        except OSError:
-            lines = []
-        try:
-            with open(os.path.join(s["dir"], "progress.json"), encoding="utf-8") as f:
-                done = int(json.load(f).get("lines", 0))
-        except (OSError, ValueError):
-            done = 0
+        done = _progress(s["dir"], len(lines))
         if late():
             out["remaining"] += len(lines) - done
             continue
@@ -286,16 +414,18 @@ def flush_spool(
                 for ln in chunk:
                     try:
                         e = json.loads(ln)
-                    except ValueError:
+                    except (ValueError, RecursionError):
+                        e = None
+                    if not isinstance(e, dict) or not isinstance(e.get("result"), dict):
                         out["failed"] += 1
                         continue
                     for b in e.get("blobs") or []:
-                        sha = b["sha256"]
-                        if sha in blob_ids or str(sha) in bad:
+                        sha = str(b["sha256"])
+                        if sha in blob_ids or sha in bad:
                             continue
                         fh = open_verified_blob(s["dir"], sha)
                         if fh is None:
-                            bad.add(str(sha))
+                            bad.add(sha)
                             out["errors"].append(
                                 f"attachment in {s['id']} skipped: invalid name, missing, not a regular file or content differs"
                             )
@@ -315,11 +445,12 @@ def flush_spool(
                 done += len(chunk)
                 _write_atomic(os.path.join(s["dir"], "progress.json"), json.dumps({"lines": done}))
             if done >= len(lines):
-                if meta.get("ended") and meta.get("finish"):
+                if meta.get("ended") and meta.get("finish") in ("finished", "interrupted"):
                     api.finish_launch(launch["id"], meta["finish"], retries=2)
                 if meta.get("ended") or meta.get("pid") != os.getpid():
                     shutil.rmtree(s["dir"], ignore_errors=True)
                 out["sessions"] += 1
+                out["foreign"] += 0 if signed else 1
             else:
                 out["remaining"] += len(lines) - done
         except ApiError as e:
@@ -327,7 +458,7 @@ def flush_spool(
             out["errors"].append(str(e))
             if not e.fatal:
                 break
-        except (OSError, KeyError, ValueError) as e:
+        except Exception as e:  # a session of another shape must not stop the others
             out["remaining"] += len(lines) - done
             out["errors"].append(str(e))
     return out

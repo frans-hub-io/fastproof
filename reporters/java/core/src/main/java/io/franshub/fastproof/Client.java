@@ -7,8 +7,8 @@ import java.net.URLEncoder;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -22,7 +22,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Sends results, logs and attachments to FastProof following reporters/PROTOCOL.md: one background sender,
@@ -55,7 +57,7 @@ final class Client {
     private final PrintStream out;
     private final Http http;
     private final Object lock = new Object();
-    private final Object sendLock = new Object();
+    private final ReentrantLock sendLock = new ReentrantLock();
     private final List<Item> queue = new ArrayList<>();
     private final List<Map<String, Object>> logs = new ArrayList<>();
     private final Map<String, Integer> seq = new ConcurrentHashMap<>();
@@ -81,7 +83,7 @@ final class Client {
 
     Client(final Config cfg, final PrintStream out) {
         this.cfg = cfg;
-        this.out = out;
+        this.out = Safe.lines(out);
         this.masker = new Masker(cfg.secretEnv, cfg.secretValues, cfg.secretPatterns, cfg.env);
         this.http = new Http(cfg);
         this.offline = cfg.offline;
@@ -104,14 +106,49 @@ final class Client {
     }
 
     void warnOnce(final String key, final String msg) {
-        if (warned.add(key)) {
-            out.println("[fastproof] " + masker.mask(msg));
+        if (!warned.add(String.valueOf(key))) {
+            return;
+        }
+        String text;
+        try {
+            text = masker.mask(msg);
+        } catch (RuntimeException | Error e) {
+            text = "a message cannot be shown: " + e.getClass().getName();
+        }
+        out.println("[fastproof] " + text);
+    }
+
+    /** Runs a part of the reporting called from a test; an error in it is a warning. {@code false} after an error. */
+    boolean quietly(final Runnable body) {
+        try {
+            body.run();
+            return true;
+        } catch (RuntimeException | Error e) {
+            warnOnce("hook:" + e.getClass().getSimpleName(), "reporter error (ignored): " + Safe.printable(e));
+            return false;
         }
     }
 
+    /** Counts a result that can neither be sent nor saved. */
+    void lost() {
+        lost.incrementAndGet();
+    }
+
     void start() {
+        final String notice = PrivateFiles.tightenRoot(cfg.spoolDir);
+        if (notice != null) {
+            warnOnce("spool-dir", notice);
+        }
+        final String property = Safe.tokenPropertyWarning();
+        if (property != null) {
+            warnOnce("token-property", property);
+        }
         if (offline) {
             return;
+        }
+        final String warning = Safe.plainHttpWarning(cfg.url, cfg.token);
+        if (warning != null) {
+            warnOnce("http", warning);
         }
         sender = daemon(this::loop, "fastproof-sender");
         sender.start();
@@ -124,8 +161,8 @@ final class Client {
                 pump();
             } catch (InterruptedException e) {
                 return;
-            } catch (RuntimeException e) {
-                warnOnce("sender", "reporting error (ignored): " + e);
+            } catch (RuntimeException | Error e) {
+                warnOnce("sender", "reporting error (ignored): " + Safe.printable(e));
             }
         }
     }
@@ -134,6 +171,11 @@ final class Client {
 
     private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers, final int retries) {
         return http.post(cfg.project, suffix, contentType, body, headers, retries);
+    }
+
+    private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers,
+            final int retries, final long timeoutMs) {
+        return http.post(cfg.project, suffix, contentType, body, headers, retries, timeoutMs);
     }
 
     static long backoff(final int attempt) {
@@ -166,15 +208,15 @@ final class Client {
         if (offline) {
             return;
         }
-        offline = true;
         offlineReason = reason;
-        warnOnce("offline", "reporting continues offline (" + reason + "); results go to " + cfg.spoolDir);
         final List<Item> q;
         synchronized (lock) {
+            offline = true;
             q = new ArrayList<>(queue);
             queue.clear();
             logs.clear();
         }
+        warnOnce("offline", "reporting continues offline (" + reason + "); results go to " + cfg.spoolDir);
         for (final Item i : q) {
             if (!i.running()) {
                 spoolResult(i.result(), List.of(), true);
@@ -210,10 +252,15 @@ final class Client {
         enqueue(r, true);
     }
 
-    private void enqueue(final Map<String, Object> result, final boolean isRunning) {
+    /** {@code false} when reporting went offline: nobody sends the queue any more. */
+    private boolean enqueue(final Map<String, Object> result, final boolean isRunning) {
         final int bytes = Json.write(result).length();
         synchronized (lock) {
+            if (offline) {
+                return false;
+            }
             queue.add(new Item(result, isRunning, bytes));
+            return true;
         }
     }
 
@@ -250,14 +297,17 @@ final class Client {
             pipeline.submit(() -> {
                 try {
                     runPipeline(result, files, passed);
-                } catch (RuntimeException e) {
-                    warnOnce("pipeline", "reporting error (ignored): " + e);
+                } catch (RuntimeException | Error e) {
+                    lost();
+                    warnOnce("pipeline", "reporting error (ignored): " + Safe.printable(e));
                 } finally {
                     inflight.remove(rid);
                 }
             });
         } catch (RuntimeException e) {
             inflight.remove(rid);
+            lost();
+            warnOnce("late", "a test ended after the end of the run; its result is not reported");
         }
     }
 
@@ -266,7 +316,7 @@ final class Client {
 
     private Prepared prepare(final FileRef f) {
         try {
-            long size = f.body() != null ? f.body().length : Files.size(f.path());
+            long size = f.body() != null ? f.body().length : fileSize(f.path());
             if (size > cfg.maxAttachmentBytes) {
                 warnOnce("big:" + f.name(), "attachment " + f.name() + " is too large; skipped");
                 return null;
@@ -288,6 +338,13 @@ final class Client {
             warnOnce("read:" + f.name(), "cannot read attachment " + f.name() + ": " + e.getMessage());
             return null;
         }
+    }
+
+    private static long fileSize(final Path path) throws IOException {
+        if (!Files.isRegularFile(path)) {
+            throw new IOException("not a regular file");
+        }
+        return Files.size(path);
     }
 
     static boolean isText(final String ct) {
@@ -340,7 +397,9 @@ final class Client {
             spoolResult(result, pending, passed);
             return;
         }
-        enqueue(result, false);
+        if (!enqueue(result, false)) {
+            spoolResult(result, pending, passed);
+        }
     }
 
     private static Map<String, Object> ref(final String id, final Prepared p) {
@@ -379,8 +438,8 @@ final class Client {
                 warnOnce("read:" + p.name(), "cannot read attachment " + p.name());
                 return "skip";
             }
-            final Http.Resp r = call("/" + launchId + "/attachments", p.contentType(), body,
-                    Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2);
+            final Http.Resp r = call("/" + Http.segment(launchId) + "/attachments", p.contentType(), body,
+                    Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2, Http.attachmentTimeout(p.size()));
             if (r.ok() && Json.object(r.body()).get("id") instanceof String id) {
                 attachments.incrementAndGet();
                 uploads.put(p.sha256(), id);
@@ -414,7 +473,7 @@ final class Client {
         item.put("size", p.size());
         item.put("contentType", p.contentType());
         item.put("name", p.name());
-        final Http.Resp ask = call("/" + launchId + "/attachments/direct", "application/json",
+        final Http.Resp ask = call("/" + Http.segment(launchId) + "/attachments/direct", "application/json",
                 HttpRequest.BodyPublishers.ofString(Json.write(Map.of("items", List.of(item)))), Map.of(), 2);
         if (!ask.ok()) {
             if (ask.status() == 404 || ask.status() == 405 || ask.status() == 501) {
@@ -436,13 +495,15 @@ final class Client {
         if (!"upload".equals(t.get("status")) || !(t.get("url") instanceof String url) || !(t.get("uploadId") instanceof String uploadId)) {
             return null;
         }
-        final Map<String, String> headers = new LinkedHashMap<>();
-        for (final Map.Entry<String, Object> h : Json.object(t.get("headers")).entrySet()) {
-            headers.put(h.getKey(), String.valueOf(h.getValue()));
+        final Safe.Target target = Safe.uploadTarget(cfg.url, url, t.get("headers"));
+        if (target == null) {
+            directOff = "the server named an upload address that cannot be used";
+            warnOnce("direct:target", "direct uploads off: " + directOff + "; attachments go through the server");
+            return null;
         }
         final Http.Resp put;
         try {
-            put = http.put(url, headers, body(p), 120_000L + p.size() / 512);
+            put = http.put(target, body(p), Http.attachmentTimeout(p.size()));
         } catch (IOException e) {
             warnOnce("read:" + p.name(), "cannot read attachment " + p.name());
             return "skip";
@@ -457,16 +518,13 @@ final class Client {
             return null;
         }
         for (int attempt = 0; attempt < 6; attempt++) {
-            final Http.Resp done = call("/" + launchId + "/attachments/direct/" + uploadId + "/complete", "application/json",
+            final Http.Resp done = call("/" + Http.segment(launchId) + "/attachments/direct/" + Http.segment(uploadId) + "/complete", "application/json",
                     HttpRequest.BodyPublishers.noBody(), Map.of(), 2);
             if (done.ok() && Json.object(done.body()).get("id") instanceof String id) {
                 return id;
             }
             if (done.status() == 409 && (done.code().equals("not_uploaded") || done.code().equals("verification_in_progress"))) {
-                try {
-                    Thread.sleep(backoff(attempt));
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                if (!http.pause(backoff(attempt))) {
                     return "retry";
                 }
                 continue;
@@ -508,14 +566,18 @@ final class Client {
         final Map<String, Object> r = new LinkedHashMap<>(result);
         r.put("attachments", refs);
         if (!spool.append(r, kept)) {
-            lost.incrementAndGet();
+            lost();
+        }
+        if (!spool.error().isEmpty()) {
+            warnOnce("spool", "cannot write to " + cfg.spoolDir + ": " + spool.error());
         }
     }
 
     // ---- sending ----------------------------------------------------------------------------------------
 
     void pump() {
-        synchronized (sendLock) {
+        sendLock.lock();
+        try {
             if (offline) {
                 return;
             }
@@ -528,6 +590,8 @@ final class Client {
             probeLogs();
             sendResults();
             sendLogs();
+        } finally {
+            sendLock.unlock();
         }
     }
 
@@ -535,7 +599,7 @@ final class Client {
         if (!"unknown".equals(logsState)) {
             return;
         }
-        final Http.Resp r = call("/" + launchId + "/logs", "application/x-ndjson", HttpRequest.BodyPublishers.ofString(""), Map.of(), 0);
+        final Http.Resp r = call("/" + Http.segment(launchId) + "/logs", "application/x-ndjson", HttpRequest.BodyPublishers.ofString(""), Map.of(), 0);
         if (r.status() == 404 || r.status() == 405 || r.status() == 501) {
             logsState = "off";
             synchronized (lock) {
@@ -569,7 +633,7 @@ final class Client {
     }
 
     private void sendResults() {
-        while (!offline) {
+        while (!offline && !http.ended()) {
             final List<Item> batch = take();
             if (batch.isEmpty()) {
                 return;
@@ -578,7 +642,7 @@ final class Client {
             for (final Item i : batch) {
                 lines.add(i.result());
             }
-            final Http.Resp r = call("/" + launchId + "/results", "application/x-ndjson", ndjson(lines), Map.of(), 0);
+            final Http.Resp r = call("/" + Http.segment(launchId) + "/results", "application/x-ndjson", ndjson(lines), Map.of(), 0);
             if (!r.ok()) {
                 if (r.status() == 413 && batch.size() > 1) {
                     final List<Item> big = new ArrayList<>();
@@ -613,7 +677,7 @@ final class Client {
                     running = false;
                 } else {
                     lost.incrementAndGet();
-                    warnOnce("rej:" + rej.get("message"), "the server rejected a result: " + rej.get("message"));
+                    warnOnce("rej:" + Safe.printable(rej.get("message"), 40), "the server rejected a result: " + rej.get("message"));
                 }
             }
             for (int i = 0; i < batch.size(); i++) {
@@ -625,7 +689,7 @@ final class Client {
     }
 
     private void sendLogs() {
-        while (!offline && !"off".equals(logsState)) {
+        while (!offline && !"off".equals(logsState) && !http.ended()) {
             final List<Map<String, Object>> batch;
             synchronized (lock) {
                 final int n = Math.min(LOG_BATCH, logs.size());
@@ -635,7 +699,7 @@ final class Client {
             if (batch.isEmpty()) {
                 return;
             }
-            final Http.Resp r = call("/" + launchId + "/logs", "application/x-ndjson", ndjson(batch), Map.of(), 0);
+            final Http.Resp r = call("/" + Http.segment(launchId) + "/logs", "application/x-ndjson", ndjson(batch), Map.of(), 0);
             if (r.ok()) {
                 logsState = "on";
                 failures = 0;
@@ -658,6 +722,7 @@ final class Client {
     /** Waits until everything queued so far is sent (not spooled), for the end of a test session that may be followed by another. */
     void drain(final long timeoutMs) {
         final long deadline = System.currentTimeMillis() + timeoutMs;
+        http.threadDeadline(deadline);
         try {
             while (System.currentTimeMillis() < deadline && !inflight.isEmpty()) {
                 Thread.sleep(20);
@@ -668,12 +733,19 @@ final class Client {
                     before = queue.size() + logs.size();
                 }
                 if (before == 0) {
-                    if (senderIdle()) {
+                    if (senderIdle(deadline)) {
                         return;
                     }
                     continue;
                 }
-                pump();
+                if (!sendLock.tryLock(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)) {
+                    return;
+                }
+                try {
+                    pump();
+                } finally {
+                    sendLock.unlock();
+                }
                 final int after;
                 synchronized (lock) {
                     after = queue.size() + logs.size();
@@ -684,8 +756,10 @@ final class Client {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
-            warnOnce("drain", "reporting error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            warnOnce("drain", "reporting error (ignored): " + Safe.printable(e));
+        } finally {
+            http.threadDeadline(null);
         }
     }
 
@@ -693,17 +767,22 @@ final class Client {
      * A batch taken from the queue is neither queued nor sent until its request ends; waiting for the send lock waits
      * for it, and a failed send puts the batch back.
      */
-    private boolean senderIdle() {
-        synchronized (sendLock) {
+    private boolean senderIdle(final long deadline) throws InterruptedException {
+        if (!sendLock.tryLock(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)) {
+            return false;
+        }
+        try {
             synchronized (lock) {
                 return queue.isEmpty() && logs.isEmpty();
             }
+        } finally {
+            sendLock.unlock();
         }
     }
 
     /** Counters so far, for a progress line. */
     Summary progress() {
-        return new Summary(launchId, launchNumber, sent.get(), spool.opened() ? spool.written() : 0, lost.get() + spool.dropped(),
+        return new Summary(launchId, launchNumber, sent.get(), spool.opened() ? spool.written() : 0, lost.get(),
                 attachments.get(), offline, offlineReason, spool.opened() ? spool.dir() : null);
     }
 
@@ -715,6 +794,7 @@ final class Client {
 
     Summary close(final String status) {
         final long deadline = System.currentTimeMillis() + cfg.flushTimeoutMs;
+        http.deadline(deadline);
         try {
             stop = true;
             if (sender != null) {
@@ -730,7 +810,7 @@ final class Client {
                     before = queue.size() + logs.size();
                 }
                 if (before == 0) {
-                    if (senderIdle()) {
+                    if (senderIdle(deadline)) {
                         break;
                     }
                     continue;
@@ -745,11 +825,16 @@ final class Client {
                 }
             }
             final boolean leftover;
+            senderIdle(System.currentTimeMillis() + 2000); // a request cut off by the deadline gives its results back
             synchronized (lock) {
                 leftover = !inflight.isEmpty() || queue.stream().anyMatch(i -> !i.running());
             }
             if (leftover) {
                 goOffline(offlineReason.isEmpty() ? "the flush timeout was reached" : offlineReason);
+                final long grace = System.currentTimeMillis() + 2000;
+                while (!inflight.isEmpty() && System.currentTimeMillis() < grace) {
+                    Thread.sleep(20); // the upload threads write their results to the spool
+                }
             }
             final boolean wantFinish = cfg.finishLaunch.equals("always") || (cfg.finishLaunch.equals("auto") && cfg.ownLaunch);
             if (spool.opened()) {
@@ -757,39 +842,37 @@ final class Client {
             } else if (wantFinish && launchId != null && System.currentTimeMillis() < deadline) {
                 final Map<String, Object> body = new LinkedHashMap<>();
                 body.put("status", status);
-                call("/" + launchId + "/finish", "application/json", HttpRequest.BodyPublishers.ofString(Json.write(body)), Map.of(), 1);
+                call("/" + Http.segment(launchId) + "/finish", "application/json", HttpRequest.BodyPublishers.ofString(Json.write(body)), Map.of(), 1);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
-            warnOnce("close", "reporting error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            warnOnce("close", "reporting error (ignored): " + Safe.printable(e));
         }
         int flushedResults = 0;
-        if (!cfg.url.isEmpty() && !cfg.offline && (launchId != null || !offline) && Files.isDirectory(cfg.spoolDir)
+        if (!cfg.url.isEmpty() && !cfg.offline && (launchId != null || !offline) && Files.exists(cfg.spoolDir, LinkOption.NOFOLLOW_LINKS)
                 && System.currentTimeMillis() < deadline) {
             try {
-                final SpoolFlush.Result fr = new SpoolFlush(http, cfg).run(cfg.spoolDir, null, deadline, cfg.project);
+                final SpoolFlush.Result fr = new SpoolFlush(http, cfg).run(cfg.spoolDir, null, deadline, cfg.project, Safe.serverId(cfg.url),
+                        spool.dir().getFileName().toString());
+                SpoolFlush.skipLines(cfg.spoolDir, fr.skipped()).forEach(l -> warnOnce(l, l));
                 if (fr.sessions() > 0 || fr.results() > 0) {
                     info("sent " + fr.results() + " results saved by earlier runs");
                 }
                 if (spool.opened() && !Files.exists(spool.dir())) {
                     flushedResults = spool.written();
                 }
-            } catch (RuntimeException e) {
-                warnOnce("flush", "reporting error (ignored): " + e);
+            } catch (RuntimeException | Error e) {
+                warnOnce("flush", "reporting error (ignored): " + Safe.printable(e));
             }
         }
         final boolean spooled = spool.opened() && Files.exists(spool.dir());
-        return new Summary(launchId, launchNumber, sent.get() + flushedResults, spooled ? spool.written() : 0, lost.get() + spool.dropped(),
+        return new Summary(launchId, launchNumber, sent.get() + flushedResults, spooled ? spool.written() : 0, lost.get(),
                 attachments.get(), offline, offlineReason, spooled ? spool.dir() : null);
     }
 
     /** UTC timestamp used in session names. */
     static String stamp() {
         return OffsetDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss"));
-    }
-
-    static void append(final Path p, final String line) throws IOException {
-        Files.writeString(p, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 }

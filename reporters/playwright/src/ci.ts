@@ -1,3 +1,4 @@
+import { cleanUrl } from './safe';
 import type { LaunchStart } from './types';
 
 /** CI metadata; the same rules as the `fastproof` CLI, so shards and the CLI join one launch. */
@@ -32,11 +33,11 @@ export function detectCi(env: Env = process.env): CiMeta | undefined {
         provider: 'gitlab',
         pipelineId: pipeline,
         jobId: v('CI_JOB_ID'),
-        url: v('CI_PIPELINE_URL') ?? v('CI_JOB_URL'),
+        url: cleanUrl(v('CI_PIPELINE_URL') ?? v('CI_JOB_URL')),
         buildOrder: num(iid),
       }),
       vcs: clean({
-        repository: v('CI_PROJECT_URL'),
+        repository: cleanUrl(v('CI_PROJECT_URL')),
         branch: v('CI_MERGE_REQUEST_SOURCE_BRANCH_NAME') ?? v('CI_COMMIT_REF_NAME'),
         commit: v('CI_COMMIT_SHA'),
       }),
@@ -45,7 +46,7 @@ export function detectCi(env: Env = process.env): CiMeta | undefined {
   if (v('GITHUB_ACTIONS')) {
     const run = v('GITHUB_RUN_ID');
     const repo = v('GITHUB_REPOSITORY');
-    const server = v('GITHUB_SERVER_URL') ?? 'https://github.com';
+    const server = cleanUrl(v('GITHUB_SERVER_URL')) ?? 'https://github.com';
     const workflow = v('GITHUB_WORKFLOW');
     const number = v('GITHUB_RUN_NUMBER');
     return {
@@ -71,9 +72,9 @@ export function detectCi(env: Env = process.env): CiMeta | undefined {
     return {
       externalId: job && build ? `jenkins-${job}-${build}` : undefined,
       name: job ? (build ? `${job} #${build}` : job) : undefined,
-      ci: clean({ provider: 'jenkins', pipelineId: build, jobId: job, url: v('BUILD_URL'), buildOrder: num(build) }),
+      ci: clean({ provider: 'jenkins', pipelineId: build, jobId: job, url: cleanUrl(v('BUILD_URL')), buildOrder: num(build) }),
       vcs: clean({
-        repository: v('GIT_URL'),
+        repository: cleanUrl(v('GIT_URL')),
         branch: v('BRANCH_NAME') ?? v('GIT_BRANCH')?.replace(/^origin\//, ''),
         commit: v('GIT_COMMIT'),
       }),

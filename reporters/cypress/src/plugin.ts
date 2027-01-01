@@ -133,8 +133,8 @@ export class CypressFastProof {
       this.session.start();
     });
     on('task', {
-      'fastproof:begin': (a: unknown) => this.begin(a),
-      'fastproof:end': (a: unknown) => this.end(a),
+      'fastproof:begin': (a: unknown) => this.task(() => this.begin(a)),
+      'fastproof:end': (a: unknown) => this.task(() => this.end(a)),
     });
     on('after:screenshot', (d: { path?: string; name?: string; takenAt?: string; specName?: string }) => {
       this.session.guard(() => {
@@ -187,6 +187,18 @@ export class CypressFastProof {
     };
     if (marker) out.testCaseId = s.mask(marker);
     return out;
+  }
+
+  /** A task that throws would fail the test. */
+  private task(fn: () => unknown): unknown {
+    try {
+      return fn() ?? null;
+    } catch (e) {
+      this.session.guard(() => {
+        throw e;
+      });
+      return null;
+    }
   }
 
   private begin(a: unknown): unknown {

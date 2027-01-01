@@ -12,8 +12,9 @@ import type {
   TestStep,
 } from '@playwright/test/reporter';
 
-import { Client, cut } from './client';
+import { Client, cut, sendWhen } from './client';
 import { type Config, type FastProofOptions, resolveConfig } from './config';
+import { safeOut } from './safe';
 import { FULL_NAME_SEPARATOR, ID_ANNOTATIONS, fullNameOf } from './testplan';
 import { LAUNCH_ENV, SEED_ENV, TRACE_ANNOTATION, parseTraceparent, traceFor } from './trace';
 import type { AttachmentFile, Label, Link, Parameter, ReportError, ReportResult, ReportStep, Status } from './types';
@@ -65,7 +66,7 @@ export class FastProofReporter implements Reporter {
 
   constructor(options: FastProofOptions = {}, out?: (m: string) => void) {
     this.cfg = resolveConfig(options);
-    this.out = out ?? ((m) => process.stderr.write(m + '\n'));
+    this.out = safeOut(out ?? ((m) => process.stderr.write(m + '\n')));
     this.seed = randomBytes(16).toString('hex');
     this.runId = randomBytes(6).toString('hex');
     if (this.cfg.enabled) {
@@ -303,7 +304,7 @@ export class FastProofReporter implements Reporter {
         );
         if (this.cfg.uploadHint)
           this.out(
-            `[fastproof] the next run sends them, or now: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
+            `[fastproof] ${sendWhen(this.cfg)}: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
               ' (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set); a Playwright JSON report can also be' +
               ' sent with `fastproof upload <report.json> --format playwright`',
           );

@@ -19,7 +19,7 @@ export function loadTestPlan(path?: string, env: Env = process.env): TestPlan | 
   try {
     const plan = JSON.parse(readFileSync(p, 'utf8')) as TestPlan;
     if (!plan || !Array.isArray(plan.tests)) return undefined;
-    return plan;
+    return { ...plan, tests: plan.tests.filter((t) => t && typeof t === 'object') };
   } catch {
     return undefined;
   }

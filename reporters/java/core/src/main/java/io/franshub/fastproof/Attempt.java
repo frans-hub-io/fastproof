@@ -128,9 +128,12 @@ public final class Attempt {
 
     /** A log record ({@code trace|debug|info|warn|error}); also reaches the final result when the server has no live logs. */
     public void log(final String level, final String message) {
-        if (message == null) {
-            return;
+        if (message != null) {
+            client.quietly(() -> record(level, message));
         }
+    }
+
+    private void record(final String level, final String message) {
         final String lv = normalize(level);
         synchronized (lock) {
             if (finished) {
@@ -161,6 +164,17 @@ public final class Attempt {
 
     /** Opens a step on this thread; close it with {@link #endStep}. Returns {@code null} when the step limit is reached. */
     public Step startStep(final String name) {
+        try {
+            return open(name);
+        } catch (RuntimeException | Error e) {
+            client.quietly(() -> {
+                throw e;
+            });
+            return null;
+        }
+    }
+
+    private Step open(final String name) {
         final Step parent = openStep.get();
         synchronized (lock) {
             if (finished || steps >= MAX_STEPS || depth(parent) >= MAX_DEPTH) {
@@ -190,20 +204,23 @@ public final class Attempt {
 
     /** Closes a step; a non-null {@code error} marks it failed or broken. */
     public void endStep(final Step s, final Throwable error) {
-        if (s == null) {
-            return;
+        if (s != null) {
+            client.quietly(() -> close(s, error));
         }
+    }
+
+    private void close(final Step s, final Throwable error) {
         synchronized (lock) {
             if (s.ended) {
                 return;
             }
             s.ended = true;
             s.stop = System.currentTimeMillis();
+            openStep.set(s.parent);
             if (error != null) {
                 s.status = statusOf(error);
                 s.error = error(error);
             }
-            openStep.set(s.parent);
             final boolean failed = error != null;
             final String msg = failed ? "✘ " + s.name : "✔ " + s.name + " (" + (s.stop - s.start) + " ms)";
             client.log(id, retry, failed ? "error" : "info", "step", msg, path(s));
@@ -227,16 +244,20 @@ public final class Attempt {
     // ---- attachments and extras -------------------------------------------------------------------------
 
     public void attach(final String name, final String contentType, final byte[] body) {
-        if (body == null) {
-            return;
+        if (body != null) {
+            client.quietly(() -> add(name, contentType, body));
         }
+    }
+
+    private void add(final String name, final String contentType, final byte[] body) {
         if (body.length > MAX_ATTACH_BYTES) {
             client.warnOnce("attach:" + name, "attachment " + name + " is larger than 64 MiB; attach it as a file instead");
             return;
         }
         synchronized (lock) {
             if (!finished) {
-                files.add(new Client.FileRef(client.masker.mask(name), contentType == null ? "application/octet-stream" : contentType, null, body));
+                files.add(new Client.FileRef(client.masker.mask(name == null ? "attachment" : name),
+                        contentType == null ? "application/octet-stream" : contentType, null, body));
             }
         }
     }
@@ -245,12 +266,15 @@ public final class Attempt {
         if (file == null) {
             return;
         }
-        synchronized (lock) {
-            if (!finished) {
-                final String n = name != null ? name : file.getFileName().toString();
-                files.add(new Client.FileRef(client.masker.mask(n), contentType == null ? "application/octet-stream" : contentType, file, null));
+        client.quietly(() -> {
+            final String n = name != null ? name : String.valueOf(file.getFileName());
+            final String type = contentType != null ? contentType : FastProof.contentType(file);
+            synchronized (lock) {
+                if (!finished) {
+                    files.add(new Client.FileRef(client.masker.mask(n), type, file, null));
+                }
             }
-        }
+        });
     }
 
     public void label(final String name, final String value) {
@@ -302,16 +326,25 @@ public final class Attempt {
 
     private Map<String, Object> error(final Throwable t) {
         final Map<String, Object> e = new LinkedHashMap<>();
-        final String msg = t.getMessage() == null ? t.getClass().getName() : t.getClass().getName() + ": " + t.getMessage();
+        String msg = t.getClass().getName();
+        try {
+            msg = t.getMessage() == null ? msg : msg + ": " + t.getMessage();
+        } catch (RuntimeException | Error broken) {
+            msg += ": the message cannot be read: " + broken.getClass().getName();
+        }
         e.put("message", cut(client.masker.mask(msg), 64 * 1024));
         final StringWriter sw = new StringWriter();
-        t.printStackTrace(new PrintWriter(sw));
+        try {
+            t.printStackTrace(new PrintWriter(sw));
+        } catch (RuntimeException | Error broken) {
+            sw.write("the stack trace cannot be read: " + broken.getClass().getName());
+        }
         e.put("trace", cut(client.masker.mask(sw.toString()), MAX_TEXT));
         return e;
     }
 
     private static String cut(final String s, final int max) {
-        return s.length() <= max ? s : s.substring(0, max) + "\n...[truncated]";
+        return s == null ? "" : s.length() <= max ? s : s.substring(0, max) + "\n...[truncated]";
     }
 
     private String mask(final String s) {
@@ -403,17 +436,26 @@ public final class Attempt {
 
     /** Ends the attempt with an outcome and hands the final result (and its files) to the sender. */
     public void finish(final String status, final Throwable error) {
-        finishWith(status, error == null ? null : error(error));
+        end(() -> finishWith(status, error == null ? null : error(error)));
     }
 
     /** Ends the attempt with a message only (skips: the reason). */
     public void finish(final String status, final String message) {
-        Map<String, Object> e = null;
-        if (message != null && !message.isBlank()) {
-            e = new LinkedHashMap<>();
-            e.put("message", cut(client.masker.mask(message), 64 * 1024));
+        end(() -> {
+            Map<String, Object> e = null;
+            if (message != null && !message.isBlank()) {
+                e = new LinkedHashMap<>();
+                e.put("message", cut(client.masker.mask(message), 64 * 1024));
+            }
+            finishWith(status, e);
+        });
+    }
+
+    private void end(final Runnable body) {
+        if (!client.quietly(body)) {
+            client.lost();
         }
-        finishWith(status, e);
+        leave();
     }
 
     private void finishWith(final String status, final Map<String, Object> error) {
@@ -484,7 +526,6 @@ public final class Attempt {
             }
             toUpload = new ArrayList<>(files);
         }
-        leave();
         client.finish(result, toUpload, status.equals("passed") || status.equals("skipped"));
     }
 }

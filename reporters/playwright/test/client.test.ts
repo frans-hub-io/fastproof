@@ -238,7 +238,7 @@ describe('client against a live server', () => {
     for (const a of srv.attachments.values()) assert.ok(!a.body.includes('do-not-send'));
     assert.equal(r.results, 1, 'the result of the planted session is kept, the invalid project is skipped');
     assert.ok(existsSync(join(spool, 's2')), 'the session with an invalid project key stays on disk');
-    assert.ok(r.errors.some((e) => e.includes('invalid project key')));
+    assert.equal(r.skipped.get('s2'), 'file');
     assert.ok(!srv.requests.some((q) => q.includes('launches?x')));
   });
 

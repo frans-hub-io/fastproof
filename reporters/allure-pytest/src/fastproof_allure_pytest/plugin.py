@@ -27,8 +27,10 @@ import pytest
 import allure_commons
 from pytest_fastproof.client import Client, cut
 from pytest_fastproof.config import Config
-from pytest_fastproof.plugin import _resolve, add_trace_source
+from pytest_fastproof.files import write_staged
+from pytest_fastproof.plugin import MAX_KEPT, _resolve, add_trace_source, flush_hint
 from pytest_fastproof.plugin import current_trace as shared_trace
+from pytest_fastproof.safe import printable
 from pytest_fastproof.trace import TraceContext
 
 from .mapping import to_report
@@ -143,6 +145,7 @@ class Enhancer:
         self.summary: Optional[Dict[str, Any]] = None
         self.trace_label = True
         self.missing = 0
+        self.kept = 0
 
     def setup(self) -> None:
         config = self.config
@@ -263,14 +266,18 @@ class Enhancer:
         if body is not None:
             data = body.encode("utf-8") if isinstance(body, str) else bytes(body)
             sha = hashlib.sha256(data).hexdigest()
-            os.makedirs(self.staging, exist_ok=True)
-            target = os.path.join(self.staging, sha)
-            if not os.path.exists(target):
-                tmp = f"{target}.tmp"
-                with open(tmp, "wb") as f:
-                    f.write(data)
-                os.replace(tmp, target)
-            source = target
+            try:
+                source = write_staged(self.cfg.spool_dir, self.staging, sha, data)
+            except OSError as e:
+                keep = self.kept + len(data) <= MAX_KEPT
+                self.client.warn_once(
+                    "attach", f"cannot write attachments to {self.cfg.spool_dir}: {e}; "
+                    + ("they are kept in memory" if keep else f"attachment {file_name} is left out"),
+                )
+                if keep:
+                    self.kept += len(data)
+                    self.uploads[file_name] = {"body": data}
+                return
         if source:
             self.uploads[file_name] = {"path": os.path.abspath(source)}
 
@@ -403,25 +410,26 @@ class EnhancerPlugin:
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         e = self.e
+
+        def line(text: str) -> None:
+            terminalreporter.write_line(printable(text))
+
         if e.message:
-            terminalreporter.write_line(f"[fastproof] {e.message}")
+            line(f"[fastproof] {e.message}")
         s = e.summary
         if not s or e.cfg is None:
             return
         where = f"launch #{s['launchNumber']}" if s.get("launchNumber") is not None else "launch"
         if s["spooled"]:
             reason = f" ({s['offlineReason']})" if s.get("offlineReason") else ""
-            terminalreporter.write_line(f"[fastproof] {s['sent']} results sent, {s['spooled']} saved to {s['spoolDir']}{reason}")
-            terminalreporter.write_line(
-                f"[fastproof] the next run sends them, or now: python -m pytest_fastproof flush --spool {e.cfg.spool_dir}"
-                " (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)"
-            )
+            line(f"[fastproof] {s['sent']} results sent, {s['spooled']} saved to {s['spoolDir']}{reason}")
+            line(f"[fastproof] {flush_hint(e.cfg)}")
         elif not e.cfg.quiet:
-            terminalreporter.write_line(f"[fastproof] {where}: {s['sent']} results, {s['attachments']} attachments sent")
+            line(f"[fastproof] {where}: {s['sent']} results, {s['attachments']} attachments sent")
         if s["lost"]:
-            terminalreporter.write_line(f"[fastproof] {s['lost']} results could not be reported")
+            line(f"[fastproof] {s['lost']} results could not be reported")
         if e.missing:
-            terminalreporter.write_line(f"[fastproof] {e.missing} attempts had no Allure result; they were reported from pytest's own outcome")
+            line(f"[fastproof] {e.missing} attempts had no Allure result; they were reported from pytest's own outcome")
 
 
 def pytest_configure(config: pytest.Config) -> None:

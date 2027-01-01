@@ -79,7 +79,9 @@ warning and the result has no attachment for it.
 The Playwright reporter and pytest-fastproof use direct uploads for attachments of 1 MiB and more. The same
 variables `FASTPROOF_DIRECT_UPLOAD_MODE=off` and `FASTPROOF_DIRECT_UPLOAD_MIN_BYTES` (Playwright also takes the
 options `directUploads` and `directUploadMinBytes`) change that. When the bucket does not answer from the CI
-runner, the reporter prints one warning and sends the rest of the run's attachments through the server. The
+runner, the reporter prints one warning and sends the rest of the run's attachments through the server. It does the
+same when the server names an address that is not `https://` while `FASTPROOF_URL` is, so a store that is reached over
+plain `http://` needs `https://` for direct uploads from reporters. The
 wire contract for other reporters, including the Allure enhancers, is in `reporters/PROTOCOL.md` (section 5a).
 
 ## Responses

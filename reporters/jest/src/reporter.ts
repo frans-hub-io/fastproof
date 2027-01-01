@@ -94,8 +94,11 @@ export class FastProofReporter {
         this.stage = mkdtempSync(base);
         mkdirSync(join(this.stage, 'blobs'), { recursive: true, mode: 0o700 });
         process.env[STAGE_ENV] = this.stage;
-      } catch {
+      } catch (e) {
         this.stage = undefined;
+        this.session.out(
+          `[fastproof] cannot create a directory in ${tmpdir()} (${(e as Error).message}); results are sent without console output, steps and attachments`,
+        );
       }
     }
   }

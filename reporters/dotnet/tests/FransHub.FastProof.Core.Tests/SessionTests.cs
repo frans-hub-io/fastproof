@@ -219,9 +219,11 @@ public class SessionTests
     public void ASpoolLeftByAnEarlierRunIsSentByTheNextOne()
     {
         string spoolDir;
+        string url;
         using (var down = new FakeServer { FailWith = 503 })
         {
-            var s = Session(down.Url, ("FASTPROOF_FLUSH_TIMEOUT_MS", "1500"), ("FASTPROOF_LAUNCH", "ci-spool-1"));
+            url = down.Url;
+            var s = Session(url, ("FASTPROOF_FLUSH_TIMEOUT_MS", "1500"), ("FASTPROOF_LAUNCH", "ci-spool-1"));
             var a = s.Begin(Test("Spooled"))!;
             FastProofContext.Attach("evidence.txt", "evidence");
             s.End(a, new AttemptOutcome { Status = AttemptStatus.Failed });
@@ -230,7 +232,7 @@ public class SessionTests
             Assert.That(Directory.GetDirectories(spoolDir), Has.Length.EqualTo(1));
         }
         ReporterSession.Reset();
-        using var up = new FakeServer();
+        using var up = new FakeServer(url);
         var next = Session(up.Url, ("FASTPROOF_LAUNCH", "ci-spool-1"));
         var b = next.Begin(Test("Fresh"))!;
         next.End(b, new AttemptOutcome { Status = AttemptStatus.Passed });

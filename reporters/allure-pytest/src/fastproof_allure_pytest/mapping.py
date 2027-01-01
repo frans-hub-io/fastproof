@@ -74,7 +74,7 @@ class Walk:
         self.used[source] = True
         name = self.mask(getattr(a, "name", None) or source)
         ct = getattr(a, "type", None) or known.get("contentType") or "application/octet-stream"
-        self.files.append({"name": name, "contentType": ct, "path": known["path"]})
+        self.files.append({"name": name, "contentType": ct, **known})
 
     def step(self, s: Any, depth: int) -> Optional[Dict[str, Any]]:
         if self.steps >= MAX_STEPS or depth > MAX_DEPTH:

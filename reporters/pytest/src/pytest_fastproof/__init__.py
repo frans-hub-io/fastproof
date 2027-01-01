@@ -33,22 +33,29 @@ def _executor():
 def attach(body: Union[bytes, str], name: str, content_type: Optional[str] = None) -> None:
     """Attaches content to the current attempt; uploaded after the attempt (deduplicated by sha256)."""
     ex = _executor()
-    if ex is None:
-        return
-    data = body.encode("utf-8") if isinstance(body, str) else bytes(body)
+    if ex is not None:
+        ex.guard(_attach, ex, body, name, content_type)
+
+
+def _attach(ex, body, name, content_type) -> None:
+    data = body.encode("utf-8", "replace") if isinstance(body, str) else bytes(body)
+    name = str(name)
     ct = content_type or mimetypes.guess_type(name)[0] or ("text/plain" if isinstance(body, str) else "application/octet-stream")
-    ex.attach(name, ct, body=data)
+    ex.attach(name, str(ct), body=data)
 
 
 def attach_file(path: Union[str, "os.PathLike[str]"], name: Optional[str] = None, content_type: Optional[str] = None) -> None:
     """Attaches a file to the current attempt; it is streamed from disk after the attempt."""
     ex = _executor()
-    if ex is None:
-        return
-    p = os.fspath(path)
-    n = name or os.path.basename(p)
+    if ex is not None:
+        ex.guard(_attach_file, ex, path, name, content_type)
+
+
+def _attach_file(ex, path, name, content_type) -> None:
+    p = os.fsdecode(path)
+    n = str(name or os.path.basename(p))
     ct = content_type or mimetypes.guess_type(p)[0] or "application/octet-stream"
-    ex.attach(n, ct, path=p)
+    ex.attach(n, str(ct), path=p)
 
 
 @contextmanager

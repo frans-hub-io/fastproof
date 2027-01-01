@@ -290,3 +290,58 @@ def test_direct_uploads_go_to_the_store_and_fall_back(pytester, env):
             assert fake.direct_puts == 0
             assert fake.uploads == 2, kw
             assert all(len(r["attachments"]) >= 1 for r in fake.finals()), kw
+
+
+CALLS = """
+import pytest
+import pytest_fastproof as fastproof
+
+class Odd:
+    def __str__(self): raise RuntimeError("no text")
+    def __bytes__(self): raise RuntimeError("no bytes")
+    def __fspath__(self): raise RuntimeError("no path")
+
+class OddError(Exception):
+    def __str__(self): raise RuntimeError("no text")
+
+def test_calls():
+    fastproof.attach(b"evidence", "e.bin")
+    fastproof.attach(Odd(), "odd")
+    fastproof.attach(None, None)
+    fastproof.attach("\\ud800", "surrogate", 5)
+    fastproof.attach_file(Odd())
+    fastproof.attach_file("/missing/file")
+    fastproof.attach_file(b"/missing/bytes")
+    fastproof.trace()
+    with fastproof.step(Odd()):
+        pass
+    with fastproof.step(None):
+        with fastproof.step("inner"):
+            pass
+    with pytest.raises(OddError):
+        with fastproof.step("fails"):
+            raise OddError()
+"""
+
+
+@pytest.mark.parametrize("spool", ["private", "link", "file", "parent-file"])
+@pytest.mark.parametrize("xdist", [False, True])
+def test_no_call_into_the_reporter_fails_a_test(pytester, env, tmp_path, spool, xdist):
+    pytester.makepyfile(test_sample=CALLS)
+    root = tmp_path / "spool"
+    if spool == "link":
+        (tmp_path / "real").mkdir()
+        root.symlink_to(tmp_path / "real")
+    elif spool == "file":
+        root.write_text("x")
+    elif spool == "parent-file":
+        (tmp_path / "plain").write_text("x")
+        env.setenv("FASTPROOF_SPOOL_DIR", str(tmp_path / "plain" / "spool"))
+    with FakeServer(token=TOKEN) as fake:
+        env.setenv("FASTPROOF_URL", fake.url)
+        res = pytester.runpytest_subprocess("-p", "no:cacheprovider", *(["-n", "1"] if xdist else []))
+        assert res.ret == 0, res.stdout.str() + res.stderr.str()
+        (r,) = fake.finals()
+        assert r["status"] == "passed"
+        if spool == "private" or not xdist:
+            assert "e.bin" in {a["name"] for a in r["attachments"]}

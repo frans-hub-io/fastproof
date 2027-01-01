@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import socket
+import stat
 import sys
 import threading
 import time
@@ -16,10 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from .api import Api, ApiError, VERSION, put_presigned
+from .api import Api, ApiError, VERSION, attachment_timeout
 from .config import Config
+from .files import tighten_root
 from .mask import Masker
-from .spool import BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flush_spool
+from .safe import plain_http_warning, printable, server_id, session_mac, upload_target
+from .spool import BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flush_spool, skip_lines
 
 MAX_LOG_MESSAGE = 64 * 1024
 MAX_QUEUED_LOGS = 20000
@@ -40,6 +43,13 @@ def is_text(ct: str) -> bool:
     return base.startswith("text/") or base in ("application/json", "application/x-ndjson") or base.endswith("+json")
 
 
+def file_size(path: str) -> int:
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError("not a regular file")
+    return st.st_size
+
+
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -52,7 +62,8 @@ class Client:
     def __init__(self, cfg: Config, role: str = "reporter", out: Optional[Callable[[str], None]] = None) -> None:
         self.cfg = cfg
         self.role = role
-        self._out = out or (lambda m: sys.stderr.write(m + "\n"))
+        self._write = out or (lambda m: sys.stderr.write(m + "\n"))
+        self.server = server_id(cfg.url) if cfg.url else ""
         self.api = Api(cfg.url, cfg.token, cfg.project, cfg.request_timeout)
         self.masker = Masker(cfg.secret_env, cfg.secret_values, cfg.secret_patterns, cfg.env)
         self.launch_id: Optional[str] = None
@@ -79,21 +90,30 @@ class Client:
         self.stats = {"sent": 0, "lost": 0, "attachments": 0, "dropped_logs": 0}
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         self.session_id = f"{stamp}-{os.getpid()}-{secrets.token_hex(4)}"
+        mac = session_mac(cfg.token, self.server, cfg.project, self.session_id, cfg.launch.get("externalId", ""))
         self.spool = SpoolSession(
             cfg.spool_dir,
             self.session_id,
             {
                 "v": SPOOL_VERSION,
                 "reporter": f"pytest/{VERSION}",
+                **({"server": self.server} if self.server else {}),
                 "project": cfg.project,
                 "launch": cfg.launch,
                 "createdAt": datetime.now(timezone.utc).isoformat(),
                 "pid": os.getpid(),
                 "host": socket.gethostname(),
+                **({"mac": mac} if mac else {}),
             },
             cfg.spool_max_bytes,
         )
         self._old_spool: Optional[threading.Thread] = None
+
+    def _out(self, msg: str) -> None:
+        try:
+            self._write(printable(msg))
+        except Exception:
+            pass  # a closed or full output must not reach the tests
 
     def info(self, msg: str) -> None:
         if not self.cfg.quiet:
@@ -106,8 +126,15 @@ class Client:
         self._out(f"[fastproof] {self.masker.mask(msg)}")
 
     def start(self, flush_old: bool = True) -> None:
+        if self.role != "worker":
+            notice = tighten_root(self.cfg.spool_dir)
+            if notice:
+                self.warn_once("spool-dir", notice)
         if self.offline:
             return
+        warning = plain_http_warning(self.cfg.url, self.cfg.token)
+        if warning and self.role != "worker":
+            self.warn_once("http", warning)
         self._thread = threading.Thread(target=self._loop, name="fastproof-sender", daemon=True)
         self._thread.start()
         if flush_old:
@@ -119,9 +146,14 @@ class Client:
         if self.offline:
             return
         try:
-            r = flush_spool(self.api, self.cfg.spool_dir, exclude=self.session_id, project=self.cfg.project)
+            r = flush_spool(
+                self.api, self.cfg.spool_dir, exclude=self.session_id, project=self.cfg.project, server=self.server,
+                token=self.cfg.token,
+            )
         except Exception:
             return
+        for line in skip_lines(self.cfg.spool_dir, r["skipped"]):
+            self.warn_once(line, line)
         if r["sessions"]:
             self.info(f"sent {r['results']} results left by earlier runs from {self.cfg.spool_dir}")
 
@@ -191,12 +223,15 @@ class Client:
                 del self._logs[: len(self._logs) - MAX_QUEUED_LOGS]
                 self.stats["dropped_logs"] += 1
 
-    def _enqueue(self, result: Dict[str, Any], running: bool) -> None:
+    def _enqueue(self, result: Dict[str, Any], running: bool) -> bool:
         size = len(json.dumps(result))
         with self._lock:
+            if self.offline:
+                return False
             self._queue.append({"running": running, "result": result, "bytes": size})
             if len(self._queue) >= RESULT_BATCH:
                 self._wake.notify()
+            return True
 
     def finish(self, result: Dict[str, Any], files: List[Dict[str, Any]], passed: bool) -> None:
         """Uploads the attempt's attachments in the background, then queues the final result."""
@@ -213,11 +248,19 @@ class Client:
         with self._lock:
             self._inflight.pop(rid, None)
 
+    def _claim(self, rid: str) -> bool:
+        """Whether the upload thread reports the attempt; ``False`` when the end of the run already spooled it."""
+        with self._lock:
+            f = self._inflight.get(rid)
+            if f is not None:
+                f["claimed"] = True
+            return f is not None
+
     def _prepare(self, f: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         try:
             body: Optional[bytes] = f.get("body")
             path: Optional[str] = f.get("path")
-            size = len(body) if body is not None else os.path.getsize(path or "")
+            size = len(body) if body is not None else file_size(path or "")
             if size > self.cfg.max_attachment_bytes:
                 self.warn_once(f"big:{f['name']}", f"attachment {f['name']} is too large; skipped")
                 return None
@@ -291,11 +334,16 @@ class Client:
             return None
         if t.get("status") == "exists" and isinstance(t.get("id"), str):
             return t["id"]
-        if t.get("status") != "upload" or not t.get("url") or not t.get("uploadId"):
+        if t.get("status") != "upload" or not t.get("url") or not isinstance(t.get("uploadId"), str):
             return None
-        status = put_presigned(
-            t["url"], dict(t.get("headers") or {}), p["size"], path=p["path"], body=p["body"],
-            timeout=120.0 + p["size"] / (512 * 1024),
+        target = upload_target(cfg.url, t["url"], t.get("headers"))
+        if target is None:
+            self._direct_off = "the server named an upload address that cannot be used"
+            self.warn_once("direct:target", f"direct uploads off: {self._direct_off}; attachments go through the server")
+            return None
+        status = self.api.put_presigned(
+            target[0], target[1], p["size"], path=p["path"], body=p["body"],
+            timeout=attachment_timeout(p["size"]),
         )
         if status == 0:
             self._direct_off = "the S3 store is not reachable"
@@ -358,11 +406,14 @@ class Client:
                     pending.append(p)
                 elif rid != "skip":
                     refs.append({"id": rid, "name": p["name"], "contentType": p["contentType"]})
+            if not self._claim(result["id"]):
+                return
             result["attachments"] = list(result.get("attachments") or []) + refs
             if self.offline or pending:
                 self._spool_result(result, pending, passed)
                 return
-            self._enqueue(result, False)
+            if not self._enqueue(result, False):
+                self._spool_result(result, [], passed)
         except Exception as e:
             self.warn_once("pipeline", f"reporting error (ignored): {e}")
 
@@ -373,8 +424,9 @@ class Client:
                 kept.append({"sha256": b["sha256"], "name": b["name"], "contentType": b["contentType"], "size": b["size"]})
                 refs.append({"id": BLOB_PREFIX + b["sha256"], "name": b["name"], "contentType": b["contentType"]})
         r = dict(result, attachments=refs)
-        if not self.spool.append({"v": SPOOL_VERSION, "result": r, "blobs": kept}):
-            self.stats["lost"] += 1
+        self.spool.append({"v": SPOOL_VERSION, "result": r, "blobs": kept})
+        if self.spool.error:
+            self.warn_once("spool", f"cannot write to {self.cfg.spool_dir}: {self.spool.error}")
 
     def _loop(self) -> None:
         while True:
@@ -480,16 +532,22 @@ class Client:
 
     def _spool_inflight(self) -> None:
         with self._lock:
-            inflight, self._inflight = list(self._inflight.values()), {}
+            inflight = [f for f in self._inflight.values() if not f.get("claimed")]
+            for f in inflight:
+                del self._inflight[f["result"]["id"]]
         for f in inflight:
             self._fold_logs(f["result"])
             blobs = [p for p in (self._prepare(x) for x in f["files"]) if p is not None]
             self._spool_result(f["result"], blobs, f["passed"])
+        until = time.time() + 2.0
+        while self._inflight and time.time() < until:  # the upload threads write these to the spool themselves
+            time.sleep(0.02)
 
     def close(self, status: str = "finished") -> Dict[str, Any]:
         """Drains uploads and queues within the flush timeout, spools the rest, finishes the launch when
         asked, and returns a summary. Never raises."""
         deadline = time.time() + self.cfg.flush_timeout
+        self.api.deadline = deadline
 
         def remaining() -> float:
             return max(0.0, deadline - time.time())
@@ -519,6 +577,8 @@ class Client:
                     time.sleep(min(0.2, remaining()))
             if self._old_spool:
                 self._old_spool.join(remaining())
+            if self._thread:
+                self._thread.join(2.0)  # a request cut off by the deadline gives its results back
             with self._lock:
                 leftover = bool(self._inflight) or any(not q["running"] for q in self._queue)
             if leftover:
@@ -534,7 +594,10 @@ class Client:
                 self.spool.end(status if want_finish else None)
                 if not self.cfg.offline and remaining() > 0:
                     try:
-                        r = flush_spool(self.api, self.cfg.spool_dir, deadline=deadline, project=self.cfg.project)
+                        r = flush_spool(
+                            self.api, self.cfg.spool_dir, deadline=deadline, project=self.cfg.project, server=self.server,
+                            own=self.session_id, token=self.cfg.token,
+                        )
                         self.stats["sent"] += r["results"]
                     except Exception:
                         pass

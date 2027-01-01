@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import { Client, cut } from './client';
+import { Client, cut, sendWhen } from './client';
 import { type Config, type FastProofOptions, resolveConfig } from './config';
+import { safeOut } from './safe';
 import { type TestPlan, loadTestPlan } from './testplan';
 import { LAUNCH_ENV, SEED_ENV, type TraceContext, traceFor } from './trace';
 
@@ -29,15 +30,17 @@ export class ReporterSession {
   readonly runId: string;
   readonly plan: TestPlan | undefined;
   client: Client | undefined;
+  readonly out: (m: string) => void;
   private ended = false;
 
   constructor(
     options: FastProofOptions & { testPlan?: string },
     readonly reporter: string,
     readonly idPrefix: string,
-    readonly out: (m: string) => void = (m) => process.stderr.write(m + '\n'),
+    out: (m: string) => void = (m) => process.stderr.write(m + '\n'),
     private readonly env: Record<string, string | undefined> = process.env,
   ) {
+    this.out = safeOut(out);
     this.cfg = resolveConfig(options, env);
     this.seed = randomBytes(16).toString('hex');
     this.runId = randomBytes(6).toString('hex');
@@ -115,7 +118,7 @@ export class ReporterSession {
         );
         if (this.cfg.uploadHint)
           this.out(
-            `[fastproof] the next run sends them, or now: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
+            `[fastproof] ${sendWhen(this.cfg)}: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
               ' (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)',
           );
       } else if (!this.cfg.quiet) {

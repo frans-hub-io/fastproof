@@ -47,7 +47,8 @@ new reporters follow it.
   variables, configured values and patterns; in names, parameters, errors, output, logs, attachment names and
   text attachments.
 - Never fail the run: hooks only queue work; when the server is slow or down the reporter retries with backoff,
-  then writes a bounded spool on disk (200 MB by default) that the next run or a `flush` command sends.
+  then writes a bounded spool on disk (200 MB by default) that the next run with the same
+  server and token or a `flush` command sends.
 - Run only what a `testplan.json` (Allure format) selects.
 - No telemetry and no calls anywhere except the configured FastProof server.
 

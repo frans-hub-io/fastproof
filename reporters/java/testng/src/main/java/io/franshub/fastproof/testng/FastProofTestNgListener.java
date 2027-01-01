@@ -48,8 +48,8 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
     public void onStart(final ISuite suite) {
         try {
             Reporter.get();
-        } catch (RuntimeException | LinkageError e) {
-            System.err.println("[fastproof] reporter error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            Reporter.ignored(e);
         }
     }
 
@@ -60,8 +60,8 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
             if (r != null) {
                 r.drain();
             }
-        } catch (RuntimeException | LinkageError e) {
-            System.err.println("[fastproof] reporter error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            Reporter.ignored(e);
         }
     }
 
@@ -83,7 +83,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
                 }
             }
             return kept;
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | Error e) {
             return methods;
         }
     }
@@ -96,7 +96,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
         if (r == null) {
             return;
         }
-        guard(r, () -> {
+        r.guard(() -> {
             final Slot slot = slot(r, result);
             final boolean repeated = result.getMethod().getInvocationCount() > 1;
             synchronized (slot) {
@@ -141,12 +141,15 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
     @Override
     public void onTestSkipped(final ITestResult result) {
         final Throwable t = result.getThrowable();
-        final boolean retried = wasRetried(result);
-        if (retried) {
+        if (wasRetried(result)) {
             final Reporter rep = Reporter.get();
-            final Slot s = rep == null ? null : SLOTS.getOrDefault(rep, Map.of()).get(baseKey(result));
-            if (s != null) {
-                s.retried = true;
+            if (rep != null) {
+                rep.guard(() -> {
+                    final Slot s = SLOTS.getOrDefault(rep, Map.of()).get(baseKey(result));
+                    if (s != null) {
+                        s.retried = true;
+                    }
+                });
             }
             finish(result, null, t);
         } else {
@@ -159,7 +162,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
         if (r == null) {
             return;
         }
-        guard(r, () -> {
+        r.guard(() -> {
             final boolean skipped = "skipped".equals(status);
             final Throwable cause = skipped || t instanceof SkipException ? null : t;
             final String st = status != null ? status : cause == null ? "failed" : Attempt.statusOf(cause);
@@ -170,11 +173,11 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
                     for (final String line : org.testng.Reporter.getOutput(result)) {
                         a.log("info", line);
                     }
-                } catch (RuntimeException e) {
+                } catch (RuntimeException | Error e) {
                     // the TestNG report log is optional
                 }
                 if (skipped) {
-                    a.finish("skipped", t == null ? null : t.getMessage());
+                    a.finish("skipped", reason(t));
                 } else {
                     a.finish(st, cause);
                 }
@@ -191,7 +194,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
                 attempt = s.attempt;
             }
             if (skipped) {
-                r.record(d, attempt, "skipped", t == null ? null : t.getMessage());
+                r.record(d, attempt, "skipped", reason(t));
             } else {
                 r.record(d, attempt, st, cause);
             }
@@ -204,7 +207,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
         if (r == null) {
             return;
         }
-        guard(r, () -> {
+        r.guard(() -> {
             final ITestNGMethod m = result.getMethod();
             final TestDescriptor d = new TestDescriptor("tn", "config:" + m.getRealClass().getName() + "#" + m.getMethodName(),
                     m.getMethodName() + " (configuration)").fullName(m.getRealClass().getName() + "#" + m.getMethodName() + "(configuration)");
@@ -236,11 +239,31 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
         return m.getRealClass().getName() + "#" + m.getMethodName() + "(" + types(m) + ")|" + values(result.getParameters());
     }
 
-    private static String values(final Object[] params) {
+    static String values(final Object[] params) {
         if (params == null || params.length == 0) {
             return "";
         }
-        return Arrays.deepToString(params);
+        try {
+            return Arrays.deepToString(params);
+        } catch (RuntimeException | Error e) {
+            return Arrays.stream(params).map(FastProofTestNgListener::text).toList().toString();
+        }
+    }
+
+    private static String text(final Object v) {
+        try {
+            return v instanceof Object[] arr ? Arrays.deepToString(arr) : String.valueOf(v);
+        } catch (RuntimeException | Error e) {
+            return v.getClass().getName();
+        }
+    }
+
+    private static String reason(final Throwable t) {
+        try {
+            return t == null ? null : t.getMessage();
+        } catch (RuntimeException | Error e) {
+            return t.getClass().getName();
+        }
     }
 
     private static void labels(final TestDescriptor d, final ITestResult result, final ITestNGMethod m) {
@@ -284,8 +307,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
             final Parameter[] names = method == null ? new Parameter[0] : method.getParameters();
             for (int i = 0; i < params.length; i++) {
                 final Object v = params[i];
-                d.parameter(i < names.length ? names[i].getName() : "arg" + i,
-                        v instanceof Object[] arr ? Arrays.deepToString(arr) : String.valueOf(v));
+                d.parameter(i < names.length ? names[i].getName() : "arg" + i, text(v));
             }
         }
         if (invocation >= 0) {
@@ -303,14 +325,6 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
             return result.wasRetried();
         } catch (NoSuchMethodError e) {
             return false;
-        }
-    }
-
-    private static void guard(final Reporter r, final Runnable body) {
-        try {
-            body.run();
-        } catch (RuntimeException | LinkageError e) {
-            r.warnOnce("hook:" + e.getClass().getSimpleName(), "reporter error (ignored): " + e);
         }
     }
 }

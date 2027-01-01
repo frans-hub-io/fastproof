@@ -84,7 +84,7 @@ public sealed class ReporterSession
                 {
                     if (cfg.Reason.Length > 0 && cfg.Reason != "disabled" && !cfg.Quiet)
                     {
-                        (output ?? Console.Error.WriteLine)($"[fastproof] reporting is off: {cfg.Reason}");
+                        (output ?? Safe.WriteError)(Safe.Printable($"[fastproof] reporting is off: {cfg.Reason}"));
                     }
                     return null;
                 }
@@ -94,11 +94,14 @@ public sealed class ReporterSession
             }
             catch (Exception e)
             {
-                (output ?? Console.Error.WriteLine)($"[fastproof] reporting is off: {e.Message}");
+                (output ?? Safe.WriteError)(Safe.Printable($"[fastproof] reporting is off: {e.Message}"));
                 return null;
             }
         }
     }
+
+    /// <summary>Prints an error of an adapter that must not reach the tests.</summary>
+    public static void ReportIgnored(Exception e) => Safe.WriteError(Safe.Printable($"[fastproof] reporting error (ignored): {Safe.MessageOf(e)}"));
 
     internal static ReporterSession? Create(Config cfg, Action<string>? output = null)
     {
@@ -315,6 +318,7 @@ public sealed class ReporterSession
         }
         catch (Exception e)
         {
+            _client.CountLost();
             _client.WarnOnce("end", $"reporting error (ignored): {e.Message}");
         }
     }
@@ -333,7 +337,7 @@ public sealed class ReporterSession
     /// <summary>Adds output text (complete lines) captured by an adapter to the attempt and streams it live.</summary>
     public void Output(Attempt attempt, string text, bool error = false)
     {
-        if (text.Length == 0)
+        if (attempt == null || string.IsNullOrEmpty(text))
         {
             return;
         }
@@ -344,17 +348,38 @@ public sealed class ReporterSession
         }
     }
 
+    /// <summary>Runs a part of a call from a test; an error in it is a warning.</summary>
+    internal static void Quietly(Action body)
+    {
+        if (Current?._client is { } c)
+        {
+            c.Quietly(body);
+            return;
+        }
+        try
+        {
+            body();
+        }
+        catch (Exception e)
+        {
+            ReportIgnored(e);
+        }
+    }
+
     internal void LogLine(Attempt a, string level, string stream, string message, string? step = null)
     {
         if (_client == null)
         {
             return;
         }
-        _client.Log(a.Id, a.Number, level, stream, message, step);
-        if (stream is "log" or "step")
+        _client.Quietly(() =>
         {
-            a.LogText.Append(_client.Masker.Text(message) + "\n");
-        }
+            _client.Log(a.Id, a.Number, level, stream, message, step);
+            if (stream is "log" or "step")
+            {
+                a.LogText.Append(_client.Masker.Text(message) + "\n");
+            }
+        });
     }
 
     /// <summary>Waits for uploads, spools what could not be sent, finishes an own launch and prints one summary line.</summary>
@@ -377,7 +402,7 @@ public sealed class ReporterSession
             {
                 var reason = s.OfflineReason.Length > 0 ? $" ({s.OfflineReason})" : string.Empty;
                 _client.Info($"{s.Sent} results sent, {s.Spooled} saved to {s.SpoolDir}{reason}");
-                _client.Info($"the next run sends them, or now: python -m pytest_fastproof flush --spool {_cfg.SpoolDir} (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)");
+                _client.Info($"{(_cfg.Url.Length > 0 ? "the next run with the same FASTPROOF_URL and token sends them, or now" : "send them with")}: python -m pytest_fastproof flush --spool {_cfg.SpoolDir} (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)");
             }
             else
             {
@@ -389,8 +414,9 @@ public sealed class ReporterSession
             }
             return s;
         }
-        catch (Exception)
+        catch (Exception e)
         {
+            ReportIgnored(e);
             return _summary;
         }
     }

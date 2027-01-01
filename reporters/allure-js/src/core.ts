@@ -77,17 +77,27 @@ export class FastProofAllure {
   private started = false;
   private missing = 0;
 
-  constructor(
-    options: AllureFastProofOptions = {},
-    private readonly out: (m: string) => void = (m) => process.stderr.write(m + '\n'),
-  ) {
+  private readonly out: (m: string) => void;
+
+  constructor(options: AllureFastProofOptions = {}, out: (m: string) => void = (m) => process.stderr.write(m + '\n')) {
+    this.out = (m) => {
+      try {
+        out(m);
+      } catch {
+        /* a closed output */
+      }
+    };
     this.cfg = resolveConfig(options.fastproof ?? {});
     this.resultsDir = resolve(options.resultsDir ?? process.env.ALLURE_RESULTS_DIR ?? 'allure-results');
     this.traceLabel = options.traceLabel ?? !['0', 'false', 'no', 'off'].includes((process.env.FASTPROOF_ALLURE_TRACE_LABEL ?? '').toLowerCase());
     if (this.cfg.enabled) {
       process.env[SEED_ENV] = this.seed;
       process.env[LAUNCH_ENV] = this.cfg.launch.externalId;
-      this.client = new Client(this.cfg, 'allure-js', this.out);
+      try {
+        this.client = new Client(this.cfg, 'allure-js', this.out);
+      } catch (e) {
+        this.out(`[fastproof] reporting is off: ${(e as Error).message}`);
+      }
     } else if (this.cfg.reason && this.cfg.reason !== 'disabled' && !this.cfg.quiet) {
       this.out(`[fastproof] reporting is off: ${this.cfg.reason}`);
     }
@@ -111,7 +121,7 @@ export class FastProofAllure {
   start(): void {
     if (this.started || !this.client) return;
     this.started = true;
-    this.client.start();
+    this.guard(() => this.client!.start());
   }
 
   /** Runs `fn` (an adapter call that fires listener events synchronously) knowing which test it is about. */
@@ -283,6 +293,28 @@ export class FastProofAllure {
   async close(status: 'finished' | 'interrupted' = 'finished'): Promise<ClientSummary | undefined> {
     const client = this.client;
     if (!client) return undefined;
+    this.guard(() => this.unfinished(client));
+    this.attempts.clear();
+    let s: ClientSummary;
+    try {
+      s = await client.close(status);
+    } catch (e) {
+      client.warnOnce('close', `reporting error (ignored): ${String(e)}`);
+      return undefined;
+    }
+    if (s.spooled) {
+      this.out(`[fastproof] ${s.sent} results sent, ${s.spooled} saved to ${s.spoolDir}${s.offlineReason ? ` (${s.offlineReason})` : ''}`);
+      if (this.cfg.uploadHint)
+        this.out(`[fastproof] ${this.cfg.url ? 'the next run with the same FASTPROOF_URL and token sends them, or now' : 'send them with'}: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}`);
+    } else if (!this.cfg.quiet) {
+      const where = s.launchNumber !== undefined ? `launch #${s.launchNumber}` : 'launch';
+      this.out(`[fastproof] ${where}: ${s.sent} results, ${s.attachments} attachments sent`);
+    }
+    if (s.lost) this.out(`[fastproof] ${s.lost} results could not be reported`);
+    return s;
+  }
+
+  private unfinished(client: Client): void {
     for (const a of this.attempts.values()) {
       const stop = Date.now();
       client.finish(
@@ -301,17 +333,5 @@ export class FastProofAllure {
         false,
       );
     }
-    this.attempts.clear();
-    const s = await client.close(status);
-    if (s.spooled) {
-      this.out(`[fastproof] ${s.sent} results sent, ${s.spooled} saved to ${s.spoolDir}${s.offlineReason ? ` (${s.offlineReason})` : ''}`);
-      if (this.cfg.uploadHint)
-        this.out(`[fastproof] the next run sends them, or now: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}`);
-    } else if (!this.cfg.quiet) {
-      const where = s.launchNumber !== undefined ? `launch #${s.launchNumber}` : 'launch';
-      this.out(`[fastproof] ${where}: ${s.sent} results, ${s.attachments} attachments sent`);
-    }
-    if (s.lost) this.out(`[fastproof] ${s.lost} results could not be reported`);
-    return s;
   }
 }

@@ -42,10 +42,14 @@ public final class FakeServer implements AutoCloseable {
     public final List<String> authSeenOnPut = new ArrayList<>();
 
     public FakeServer(final String token, final boolean logs, final boolean running) throws IOException {
+        this(token, logs, running, 0);
+    }
+
+    FakeServer(final String token, final boolean logs, final boolean running, final int port) throws IOException {
         this.token = token;
         this.logs = logs;
         this.running = running;
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
         server.createContext("/", ex -> {
             final byte[] body = ex.getRequestBody().readAllBytes();
             final String auth = ex.getRequestHeaders().getFirst("Authorization");

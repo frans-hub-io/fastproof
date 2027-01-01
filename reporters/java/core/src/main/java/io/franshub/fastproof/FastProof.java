@@ -80,7 +80,7 @@ public final class FastProof {
     public static void attachFile(final String name, final String contentType, final Path file) {
         final Attempt a = Attempt.current();
         if (a != null && file != null) {
-            a.attachFile(name, contentType != null ? contentType : contentType(file), file);
+            a.attachFile(name, contentType, file);
         }
     }
 
@@ -93,7 +93,7 @@ public final class FastProof {
 
     /** A content type from the file extension for the common attachment kinds. */
     static String contentType(final Path file) {
-        final String n = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        final String n = String.valueOf(file.getFileName()).toLowerCase(Locale.ROOT);
         final int dot = n.lastIndexOf('.');
         return switch (dot < 0 ? "" : n.substring(dot + 1)) {
             case "png" -> "image/png";

@@ -1,13 +1,15 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 
-import { Api, ApiError, USER_AGENT } from './api';
-import { ok, putPresigned } from './http';
+import { Api, ApiError, USER_AGENT, attachmentTimeoutMs } from './api';
+import { tightenRoot } from './files';
+import { ok } from './http';
 import type { Config } from './config';
 import { Masker } from './mask';
-import { BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flushSpool, type SpoolBlob } from './spool';
+import { plainHttpWarning, printable, safeOut, serverId, sessionMac, uploadTarget } from './safe';
+import { BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flushSpool, skipLines, type SpoolBlob } from './spool';
 import type { AttachmentFile, AttachmentRef, LogLevel, LogLine, LogStream, ReportResult } from './types';
 
 /** Longest log message sent in one line; longer ones are cut. */
@@ -70,6 +72,12 @@ async function sha256File(path: string): Promise<string> {
   return h.digest('hex');
 }
 
+async function fileSize(path: string): Promise<number> {
+  const st = await stat(path);
+  if (!st.isFile()) throw new Error('not a regular file');
+  return st.size;
+}
+
 function isText(ct: string): boolean {
   const base = ct.split(';')[0]!.trim().toLowerCase();
   return base.startsWith('text/') || base === 'application/json' || base.endsWith('+json') || base === 'application/x-ndjson';
@@ -84,6 +92,11 @@ export function cut(s: string, max: number): string {
  * attachment uploads with sha256 dedup, a circuit breaker and the offline spool. Hooks call the
  * synchronous methods; nothing here throws into the test run.
  */
+/** When saved results get to the server; followed by the flush command. */
+export function sendWhen(cfg: Config): string {
+  return cfg.url ? 'the next run with the same FASTPROOF_URL and token sends them, or now' : 'send them with';
+}
+
 export class Client {
   readonly api: Api;
   readonly masker: Masker;
@@ -109,14 +122,18 @@ export class Client {
   private warned = new Set<string>();
   /** Why direct uploads stopped for this run, once they did. */
   private directOff: string | undefined;
+  private readonly out: (msg: string) => void;
+  private readonly server: string | undefined;
   readonly spool: SpoolSession;
   private stats = { sent: 0, lost: 0, attachments: 0, droppedLogs: 0 };
 
   constructor(
     readonly cfg: Config,
     readonly reporter = 'playwright',
-    private readonly out: (msg: string) => void = (m) => process.stderr.write(m + '\n'),
+    out: (msg: string) => void = (m) => process.stderr.write(m + '\n'),
   ) {
+    this.out = safeOut(out);
+    this.server = cfg.url ? serverId(cfg.url) : undefined;
     this.api = new Api(cfg.url, cfg.token, cfg.project, cfg.requestTimeoutMs, 4, USER_AGENT);
     this.masker = new Masker(cfg.secrets, cfg.env);
     this.offline = cfg.offline;
@@ -124,12 +141,15 @@ export class Client {
     this.running = cfg.runningResults;
     this.logsState = cfg.liveLogs ? 'unknown' : 'off';
     this.sessionId = `${new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15)}-${process.pid}-${randomBytes(4).toString('hex')}`;
+    const mac = sessionMac(cfg.token, this.server ?? '', cfg.project, this.sessionId, cfg.launch.externalId);
     this.spool = new SpoolSession(
       cfg.spoolDir,
       this.sessionId,
       {
         v: SPOOL_VERSION,
         reporter: `${reporter}/${USER_AGENT.split('/')[1]}`,
+        ...(this.server ? { server: this.server } : {}),
+        ...(mac ? { mac } : {}),
         project: cfg.project,
         launch: cfg.launch,
         createdAt: new Date().toISOString(),
@@ -152,7 +172,11 @@ export class Client {
 
   /** Starts the launch and the background sender; also sends what earlier runs left in the spool. */
   start(): void {
+    const notice = tightenRoot(this.cfg.spoolDir);
+    if (notice) this.warnOnce('spool-dir', notice);
     if (this.offline) return;
+    const warning = plainHttpWarning(this.cfg.url, this.cfg.token);
+    if (warning) this.warnOnce('http', warning);
     this.launching = this.ensureLaunch(2);
     this.timer = setInterval(() => void this.pump(), this.cfg.batchIntervalMs);
     this.timer.unref();
@@ -162,7 +186,10 @@ export class Client {
       const r = await flushSpool(this.api, this.cfg.spoolDir, {
         exclude: this.sessionId,
         project: this.cfg.project,
+        server: this.server ?? '',
+        token: this.cfg.token,
       }).catch(() => undefined);
+      if (r) for (const line of skipLines(this.cfg.spoolDir, r.skipped)) this.warnOnce(line, line);
       if (r && r.sessions) this.info(`sent ${r.results} results left by earlier runs from ${this.cfg.spoolDir}`);
     })();
   }
@@ -201,7 +228,7 @@ export class Client {
   private goOffline(reason: string): void {
     if (this.offline) return;
     this.offline = true;
-    this.offlineReason = reason;
+    this.offlineReason = printable(reason, 500);
     this.warnOnce('offline', `reporting continues offline (${reason}); results go to ${this.cfg.spoolDir}`);
     for (const q of this.queue.splice(0)) if (!q.running) this.spoolResult(q.result, []);
     this.logs = [];
@@ -251,16 +278,18 @@ export class Client {
   /** Uploads the attempt's attachments in the background, then queues the final result. */
   finish(result: ReportResult, files: AttachmentFile[], passed: boolean): void {
     this.inflight.set(result.id, { result, files, passed });
-    const p = this.pipeline(result, files, passed).finally(() => {
-      this.inflight.delete(result.id);
-      this.pipelines.delete(p);
-    });
+    const p = this.pipeline(result, files, passed)
+      .catch((e) => this.warnOnce('pipeline', `reporting error (ignored): ${String(e)}`))
+      .finally(() => {
+        this.inflight.delete(result.id);
+        this.pipelines.delete(p);
+      });
     this.pipelines.add(p);
   }
 
   private async prepare(f: AttachmentFile): Promise<{ file: AttachmentFile; sha256: string; size: number } | undefined> {
     try {
-      let size = f.body ? f.body.length : (await stat(f.path!)).size;
+      let size = f.body ? f.body.length : await fileSize(f.path!);
       if (size > this.cfg.maxAttachmentBytes) {
         this.warnOnce(`big:${f.name}`, `attachment ${f.name} is larger than ${this.cfg.maxAttachmentBytes} bytes; skipped`);
         return undefined;
@@ -302,6 +331,8 @@ export class Client {
       if (id === 'retry') pending.push(p);
       else if (id !== 'skip') refs.push({ id, name: p.file.name, contentType: p.file.contentType });
     }
+    // The end of the run may have put the attempt into the spool already.
+    if (!this.inflight.delete(result.id)) return;
     result.attachments = [...(result.attachments ?? []), ...refs];
     if (this.offline || pending.length) {
       this.spoolResult(result, pending, passed);
@@ -327,14 +358,19 @@ export class Client {
       else this.warnOnce(`direct:a${e.status}`, `direct upload of ${file.name} refused (${e.message}); sent through the server`);
       return undefined;
     }
-    if (t.status === 'exists' && t.id) return t.id;
-    if (t.status !== 'upload' || !t.url || !t.uploadId) return undefined;
-    const put = await putPresigned(
-      t.url,
-      t.headers ?? {},
+    if (t.status === 'exists' && typeof t.id === 'string' && t.id) return t.id;
+    if (t.status !== 'upload' || !t.url || typeof t.uploadId !== 'string') return undefined;
+    const target = uploadTarget(this.cfg.url, t.url, t.headers);
+    if (!target) {
+      this.directOff = 'the server named an upload address that cannot be used';
+      this.warnOnce('direct:target', `direct uploads off: ${this.directOff}; attachments go through the server`);
+      return undefined;
+    }
+    const put = await this.api.http.putPresigned(
+      target,
       file.body ? { raw: file.body } : { file: file.path! },
       size,
-      120_000 + Math.floor(size / 512),
+      attachmentTimeoutMs(size),
     );
     if (put.status === 0) {
       this.directOff = `the S3 store is not reachable (${put.error ?? 'network error'})`;
@@ -404,7 +440,8 @@ export class Client {
       }
     }
     const r = { ...result, attachments: refs };
-    if (!this.spool.append({ v: SPOOL_VERSION, result: r, blobs: kept })) this.stats.lost++;
+    this.spool.append({ v: SPOOL_VERSION, result: r, blobs: kept });
+    if (this.spool.error) this.warnOnce('spool', `cannot write to ${this.cfg.spoolDir}: ${this.spool.error}`);
   }
 
   private kick(): void {
@@ -421,6 +458,8 @@ export class Client {
         if (!this.launchId) return;
         await this.sendResults();
         await this.sendLogs();
+      } catch (e) {
+        this.warnOnce('sender', `reporting error (ignored): ${String(e)}`);
       } finally {
         this.pumping = undefined;
       }
@@ -507,6 +546,7 @@ export class Client {
       const blobs: { file: AttachmentFile; sha256: string; size: number }[] = [];
       for (const file of f.files) {
         try {
+          if (!file.body && !statSync(file.path!).isFile()) continue;
           const body = file.body ?? readFileSync(file.path!);
           const masked =
             this.masker.active && isText(file.contentType) && body.length <= MASK_TEXT_ATTACHMENT_BYTES
@@ -532,6 +572,7 @@ export class Client {
    */
   async close(status: 'finished' | 'interrupted'): Promise<ClientSummary> {
     const deadline = Date.now() + this.cfg.flushTimeoutMs;
+    this.api.http.setDeadline(deadline);
     const remaining = () => Math.max(0, deadline - Date.now());
     const until = (p: Promise<unknown>) =>
       new Promise<boolean>((resolve) => {
@@ -556,6 +597,8 @@ export class Client {
         if (this.queue.length + this.logs.length >= before) await until(new Promise((r) => setTimeout(r, 200)));
       }
       if (this.oldSpool) await until(this.oldSpool);
+      // A request cut off by the deadline gives its results back first.
+      if (this.pumping) await Promise.race([this.pumping, new Promise((r) => setTimeout(r, 2000).unref())]);
       if (this.inflight.size || this.queue.some((q) => !q.running)) {
         this.goOffline(this.offlineReason ?? 'the flush timeout was reached');
         this.spoolInflight();
@@ -569,6 +612,9 @@ export class Client {
           const r = await flushSpool(this.api, this.cfg.spoolDir, {
             deadline,
             project: this.cfg.project,
+            server: this.server ?? '',
+            own: this.sessionId,
+            token: this.cfg.token,
           }).catch(() => undefined);
           if (r) this.stats.sent += r.results;
           if (r && r.sessions && !this.launchId) {

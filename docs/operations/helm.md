@@ -205,7 +205,7 @@ digest:
 | `oidc.*` | off | OIDC sign-in; `clientSecret.existingSecret` (key `client-secret`); `insecureCookie` only for local development |
 | `oidc.bindIdentity` | `true` | A user name belongs to the identity that signed in with it first (`FASTPROOF_OIDC_BIND_IDENTITY`) |
 | `oidc.pairwiseSubjects` | `false` | Only for a provider that gives one person another `sub` per client (`FASTPROOF_OIDC_PAIRWISE_SUBJECTS`) |
-| `server.trustedProxies` | `[]` | IP addresses and CIDR ranges of the gateway or ingress in front (`FASTPROOF_TRUSTED_PROXIES`). Set it with single sign-on: it keeps the [sign-ins](configuration.md#sign-in) of one client from delaying the others |
+| `server.trustedProxies` | `[]` | IP addresses and CIDR ranges of the gateway or ingress in front (`FASTPROOF_TRUSTED_PROXIES`). Set it with single sign-on: it keeps the [sign-ins](configuration.md#sign-in) of one client from delaying the others. List only the proxies, never a network that clients are in too: these clients could then write their own address |
 | `tls.existingSecret`, `tls.clientCa` | none | TLS on the main listener |
 | `integrations.egressAllow` | `[]` | Hosts integrations may call (`FASTPROOF_EGRESS_ALLOW`); empty denies every outbound call |
 | `integrations.egressAllowByFeature.vcs`, `trackers`, `ci`, `notifications`, `imports`, `fastmock` | `null` | The list of one feature (`FASTPROOF_EGRESS_ALLOW_<FEATURE>`); `null` uses `integrations.egressAllow`, `[]` denies every call of the feature. See [Egress per feature](configuration.md#egress-per-feature) |

@@ -360,15 +360,11 @@ address of the proxy, and all clients wait in one line of 32. Set `FASTPROOF_TRU
 each client has a line of its own; the server logs a hint (`proxy_not_trusted`) when sign-ins wait too long without
 it.
 
-The cookie of a sign-in is taken once per replica. A client whose token requests fail ten times within a minute is
-slowed down, not locked out: until the minute is over, its next ones go one by one, one per second, and one that
-would wait longer than 10 seconds ends with a message to try again. Other clients do not notice. Without
-`FASTPROOF_TRUSTED_PROXIES` the server cannot tell the clients behind a proxy apart; it then slows nobody down,
-because that would stop the sign-ins of everybody, and the provider gets as many requests as the line of 32 lets
-through.
+The cookie of a sign-in is taken once per replica, so it causes one request to the provider.
 
-List only proxies that set or append to `X-Forwarded-For` themselves, and no address that clients come from;
-networks wider than `/8` (IPv4) or `/16` (IPv6, except private ones) are refused at start.
+List only the proxies, never a network that clients are in too: these clients could then write their own address. The
+proxies must set or append to `X-Forwarded-For` themselves. Networks wider than `/8` (IPv4) or `/16` (IPv6, except
+private ones) are refused at start.
 
 ## Integrations
 

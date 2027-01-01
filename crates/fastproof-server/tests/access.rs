@@ -715,28 +715,21 @@ async fn sign_ins_store_nothing_and_clients_do_not_wait_for_each_other() {
             "trusted: {proxies:?}"
         );
 
-        // A client that failed often waits; another one does not, and nobody does when the address
-        // is that of a proxy.
-        let end = async |(cookie, state): &(String, String), client: &str| {
+        // Failed sign-ins do not slow down the next one, and a sign-in ends once.
+        let (cookie, state) = &started[30];
+        for want in ["failed", "invalid_state"] {
             let at = std::time::Instant::now();
             let r = http
                 .get(format!("{base}/auth/callback?code=c&state={state}"))
-                .header("x-forwarded-for", client)
+                .header("x-forwarded-for", "203.0.113.9")
                 .header("cookie", cookie)
                 .send()
                 .await
                 .unwrap();
-            let to = r.headers()["location"].to_str().unwrap().to_string();
-            (to, at.elapsed().as_millis())
-        };
-        let (to, slow) = end(&started[30], "203.0.113.9").await;
-        assert_eq!(to, "/?loginError=failed");
-        assert_eq!(slow >= 1500, !proxies.is_empty(), "{proxies:?}: {slow} ms");
-        let (to, other) = end(&started[31], "198.51.100.4").await;
-        assert_eq!(to, "/?loginError=failed");
-        assert!(other < 1500, "{proxies:?}: {other} ms");
-        let (to, _) = end(&started[31], "198.51.100.4").await;
-        assert_eq!(to, "/?loginError=invalid_state", "a sign-in ends once");
+            assert_eq!(r.headers()["location"], format!("/?loginError={want}"));
+            let took = at.elapsed().as_millis();
+            assert!(took < 1500, "{proxies:?}: {took} ms");
+        }
         s.stop().await;
     }
 }

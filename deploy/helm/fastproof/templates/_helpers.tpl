@@ -405,7 +405,7 @@ Host name of the trace viewer, empty when it has none. It must differ from the h
 {{- fail "traceViewer.url needs publicUrl" -}}
 {{- end -}}
 {{- if eq $host ((urlParse $.Values.publicUrl).host | splitList ":" | first | lower) -}}
-{{- fail "traceViewer.url must have another host name than publicUrl, for example https://fastproof-traces.example.com" -}}
+{{- fail "traceViewer.url must have another host name than publicUrl, for example https://fastproof-traces.example.net" -}}
 {{- end -}}
 {{- $host -}}
 {{- end -}}

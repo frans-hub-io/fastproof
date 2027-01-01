@@ -857,8 +857,12 @@ impl Store {
                 &mut tx,
                 project,
                 &start,
-                &target.created_by,
-                false,
+                &crate::launch_trust::LaunchCaller {
+                    name: &target.created_by,
+                    key: None,
+                    can_sync: false,
+                },
+                crate::launches::Origin::History,
                 false,
             )
             .await?;

@@ -27,7 +27,7 @@ Permissions are `resource:action` strings:
 | `projects:read` | See the project and its settings |
 | `projects:write` | Create and delete projects (global only) |
 | `launches:read` | See launches, results, attachments and history |
-| `launches:write` | Create launches, upload reports and results, finish launches. A launch that a caller with `cases:sync` started takes them only from such callers |
+| `launches:write` | Create launches, upload reports and results, finish launches. A launch that a caller with `cases:sync` started takes them, attachments, log lines and changes only from such callers |
 | `launches:rerun` | Rerun tests of a launch in the project's CI ([Rerun](../guide/rerun.md)); starts pipelines with the stored CI token, so the `uploader` role (CI report tokens) does not have it |
 | `results:triage` | Set defect types, comments and issue links |
 | `results:mute` | Mute and unmute results (quality gates ignore muted failures); also needs `results:triage` |
@@ -78,18 +78,25 @@ roles:
 FastProof keeps the two apart by the permission of the token, not by the branch or commit a launch names:
 
 - A launch that a token with `cases:sync` started is a **trusted launch**. A token without it cannot join it by its
-  `externalId`, add results or uploads to it, or finish it (`409`, `launch_trusted`).
-- When a token with `cases:sync` joins a running launch that a token without it started, the launch is closed to
-  tokens without the permission from then on. It may hold their results already, so it does not count as trusted.
-- On a branch with trusted launches in the last 90 days, comparisons of trusted launches, the `baseline` of gate rules,
-  `newErrors` and the pass rate metric use the trusted launches only.
-- A launch that is not trusted sets no commit status when its branch or its commit belongs to a protected branch
-  with trusted launches. Protected are the branches of `caseSync.branches`, the default branch and the baselines of the
-  gates. Comments in merge requests and statuses of their own commits work as before.
+  `externalId`, add results, uploads, attachments or log lines to it, change it or finish it (`409`, `launch_trusted`).
+- A token with `cases:sync` never continues a launch that a token without it started. When such a launch holds its
+  `externalId`, the token gets a new launch under that id. The other launch stays with its results: it loses the
+  `externalId` (kept in the attribute `setAside.externalId`), and its name says that it was set aside. Jobs that start at the
+  same time still share one launch.
+- The creator of a launch is the token or account itself, not its name.
+- From the first launch a token with `cases:sync` starts, a project has **trusted pipelines**, for good. From then on
+  comparisons of trusted launches, the `baseline` of gate rules and `newErrors` use trusted launches only. A branch without
+  one has no baseline.
+- In such a project a launch that is not trusted sets no commit status when its branch or its commit belongs to a
+  protected branch, and is not in the pass rate metric of one. Protected are the branches of `caseSync.branches`, the
+  default branch and the baselines of the gates. FastProof asks the provider which branches have the commit; without a
+  clear answer it sends no status and logs why. Comments in merge requests and statuses of their own commits work as before.
 - Test cases are updated from code by trusted launches only ([code sync](../guide/test-management.md#trusted-launches)).
 
-A project whose tokens all lack `cases:sync` has no trusted launches, and every launch counts as before.
-`FASTPROOF_LAUNCH_TRUST=off` turns these rules off, except for the last one.
+Launches started from a test plan belong to a person and take results from every caller with `launches:write`; starting one
+does not make a pipeline trusted. A project whose tokens all lack `cases:sync` has no trusted pipelines, and every launch
+counts as before. `FASTPROOF_LAUNCH_TRUST=off` turns these rules off, except for the last one; the server then logs a
+warning at every start.
 
 ### Access file
 
@@ -132,15 +139,17 @@ part of the FastProof origin. Without further settings the UI offers the downloa
 `npx playwright show-trace <file>`.
 
 Set `FASTPROOF_TRACE_VIEWER_URL` (`traceViewer.url` in the Helm chart) to open traces in the browser, for example
-`https://fastproof-traces.example.com`:
+`https://fastproof-traces.example.net` for a server at `https://fastproof.example.com`:
 
 - The same server answers it, by the `Host` of the request. It needs another **host name** than
   `FASTPROOF_PUBLIC_URL` (another port is not enough, because cookies do not know ports), DNS and a certificate.
 - On that host there is only the viewer and the trace it was given: no API, no sign-in, no cookies, no UI.
 - The viewer opens traces of this installation only, by the short-lived signed
   [media URL](../reference/api.md#attachment-content-and-media-urls) the UI asks for. It does not open files or other addresses.
-- Choose a name that shares no cookies with other applications of yours: if one of them sets cookies for the
-  whole parent domain, use another domain.
+- Use another **domain**, not only another name below the one of FastProof: browsers treat `traces.example.com` and
+  `fastproof.example.com` as one site, so they can share cookies, also those other applications set for `example.com`. A name
+  below the same domain works, and is the second choice; a name below the one of FastProof itself is not recommended, and
+  the server logs a warning.
 - The proxy in front must pass the `Host` header unchanged and must not add single sign-on cookies to this name.
 
 ## Attachments are data
@@ -165,8 +174,8 @@ FastProof origin:
   `Cache-Control: private, max-age=31536000, immutable`; every status (200, 206, 304, 416) keeps the
   sandboxing headers.
 - A [media URL](../reference/api.md#attachment-content-and-media-urls) lets a `<video>` or `<img>` element
-  load one attachment without an `Authorization` header or cookie. It is signed (HMAC-SHA256 under a key
-  derived from a database secret and a secret held outside the database), names one attachment of one project
+  load one attachment without an `Authorization` header or cookie. Its token is encrypted (AES-256-GCM under a key
+  derived from a database secret and a secret held outside the database), stands for one attachment of one project
   and is valid until its `expiresAt`: 5 minutes by default, one hour at most, and never beyond the session or
   bearer token of the caller. Each request checks that the attachment exists and that the principal that asked
   still reads the project. Every refusal is the same `404`. Media responses are cacheable only until

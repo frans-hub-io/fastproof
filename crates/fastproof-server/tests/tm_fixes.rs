@@ -486,16 +486,16 @@ async fn a_plan_launch_joined_by_ci_is_synced_on_close() {
             json!({"name": "ci", "externalId": "plain-1", "vcs": {"branch": "main"}}),
         )
         .await;
-    assert_eq!(st, StatusCode::OK);
-    let (trusted, blocked): (bool, bool) = sqlx::query_as(
-        "select created_by_can_sync and not sync_blocked, sync_blocked from launches where id = $1::uuid",
-    )
-    .bind(j["id"].as_str().unwrap())
-    .fetch_one(&db.pool)
-    .await
-    .unwrap();
+    assert_eq!(st, StatusCode::CREATED);
+    assert_ne!(j["id"], other["id"], "the trusted caller gets its own");
+    let trusted: bool =
+        sqlx::query_scalar("select created_by_can_sync from launches where id = $1::uuid")
+            .bind(other["id"].as_str().unwrap())
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
     assert!(
-        !trusted && blocked,
+        !trusted,
         "a launch not started from a plan never becomes trusted by a join"
     );
 }

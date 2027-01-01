@@ -908,8 +908,11 @@ async fn runnable_version_and_skips() {
             plan.id,
             &start(Some(false)),
             &launch_start("ci-1"),
-            "u",
-            true,
+            &fastproof_store::launch_trust::LaunchCaller {
+                name: "u",
+                key: None,
+                can_sync: true,
+            },
             &limits,
         )
         .await
@@ -922,8 +925,11 @@ async fn runnable_version_and_skips() {
             plan.id,
             &start(None),
             &launch_start("ci-2"),
-            "u",
-            true,
+            &fastproof_store::launch_trust::LaunchCaller {
+                name: "u",
+                key: None,
+                can_sync: true,
+            },
             &limits,
         )
         .await

@@ -3,7 +3,8 @@
 //!
 //! - `fastproof_project_pass_rate{project,branch,environment}`: passed / (total - skipped) of
 //!   the newest finished launch of each branch and environment in the last 30 days (0 to 1;
-//!   for `other`, of the newest launches of the branches in it together);
+//!   for `other`, of the newest launches of the branches in it together); in a project with
+//!   trusted pipelines only trusted launches count for protected branches;
 //! - `fastproof_project_flaky_tests{project}`: series flaky within a run in the last 20
 //!   launches;
 //! - `fastproof_launch_duration_seconds{project}`: histogram of finished launch durations.
@@ -66,7 +67,11 @@ pub fn buckets(
 pub async fn refresh(s: &AppState) -> anyhow::Result<()> {
     let cfg = &s.cfg.integrations;
     for p in s.store.projects().await?.into_iter().take(MAX_PROJECTS) {
-        let rows = s.store.quality_rows(p.id, WINDOW_DAYS).await?;
+        let mut rows = s.store.quality_rows(p.id, WINDOW_DAYS).await?;
+        if rows.iter().any(|(r, _)| !r.trusted) && s.store.has_trusted_pipelines(p.id).await? {
+            let protected = super::vcs::ProtectedBranches::of(s, p.id).await?;
+            rows.retain(|(r, _)| r.trusted || !protected.contains(&r.branch));
+        }
         for ((branch, env), (passed, executed)) in buckets(
             &rows,
             cfg.metrics_top_branches,
@@ -114,6 +119,7 @@ mod tests {
                 passed,
                 total,
                 skipped: 0,
+                trusted: false,
             },
             n,
         )

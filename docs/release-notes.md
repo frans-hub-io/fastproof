@@ -3,20 +3,25 @@
 ## 0.2.4
 
 Security release. Read [Upgrading](operations/upgrading.md#024-trace-viewer-on-its-own-address-trusted-launches) first: the
-trace viewer needs an address of its own, and everybody signs in once more.
+trace viewer needs an address of its own, everybody signs in once more, and every browser has to load the new UI once
+before it opens links to `/trace/`.
 
 - **Trace viewer on its own address.** Playwright traces open on a second host name, apart from the application
   (`FASTPROOF_TRACE_VIEWER_URL`, `traceViewer.url` in the chart). Without it the UI offers the download and the
-  `npx playwright show-trace` command.
-- **Trusted launches stay trusted.** A launch started with a `cases:sync` token takes results, uploads and joins only from
-  tokens with that permission. Baselines, `newErrors`, the pass rate metric and commit statuses of protected branches
-  follow the trusted launches (`FASTPROOF_LAUNCH_TRUST`).
+  `npx playwright show-trace` command. The first page after the upgrade removes what the old viewer left in the browser.
+- **Trusted launches stay trusted.** A launch started with a `cases:sync` token takes results, uploads, attachments, log lines,
+  changes and joins only from tokens with that permission, and such a token never continues a launch started without it: it
+  gets its own. Once a project has such launches, baselines, `newErrors`, the pass rate metric and commit statuses of
+  protected branches follow only them (`FASTPROOF_LAUNCH_TRUST`).
+- **Media URLs.** The address of an attachment is encrypted, so it does not show who asked for it.
+- **Logs.** Errors of the S3 store are logged without the address of the request.
 - **Names.** Attachment names from all report formats are kept on one line without direction marks; titles of tests and
   steps lose characters that reorder text.
 - **Content types.** The same file attached with different content types in one upload keeps each of them.
 - **CLI.** Git and job addresses from the CI environment are sent without user info, query and fragment. Direct uploads
   go only to https addresses (http when the server is configured with http) and follow no redirects.
-- **Times.** Durations outside 0 to 10 years and times that do not fit are left out.
+- **Times.** Durations outside 0 to 10 years and times that do not fit are left out. A result that starts more than five
+  minutes in the future gets the time it arrived.
 - **Jobs.** A job that stops with an internal error releases its lease at once and is tried again.
 - **Video preparation** reads files with very many boxes within its memory limit.
 

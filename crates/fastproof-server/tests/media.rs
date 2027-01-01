@@ -757,41 +757,127 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// A server process of its own whose log is read; it ends with the test, also with a failed one.
+struct Logged {
+    child: std::process::Child,
+    dir: tempfile::TempDir,
+    port: u16,
+    ops: u16,
+}
+
+impl Drop for Logged {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Logged {
+    fn start(db: &TestDb, level: &str, vars: &[(&str, &str)]) -> Self {
+        fastproof_blob::install_crypto_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = dir.path().join("tokens");
+        std::fs::write(&tokens, format!("admin:admin:{ADMIN_TOKEN}\n")).unwrap();
+        let log = std::fs::File::create(dir.path().join("log")).unwrap();
+        let (port, ops) = (free_port(), free_port());
+        let child = Command::new(env!("CARGO_BIN_EXE_fastproof"))
+            .arg("serve")
+            .env_clear()
+            .env("FASTPROOF_DATABASE_URL", &db.url)
+            .env("FASTPROOF_LISTEN", format!("127.0.0.1:{port}"))
+            .env("FASTPROOF_OPS_LISTEN", format!("127.0.0.1:{ops}"))
+            .env("FASTPROOF_BLOB_DIR", dir.path().join("blobs"))
+            .env("FASTPROOF_SPOOL_DIR", dir.path().join("spool"))
+            .env("FASTPROOF_ADMIN_TOKENS_FILE", &tokens)
+            .env("FASTPROOF_LOG_FORMAT", "text")
+            .env("RUST_LOG", level)
+            .envs(vars.iter().copied())
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            dir,
+            port,
+            ops,
+        }
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("log")).unwrap()
+    }
+
+    /// Waits for `line` in the log.
+    async fn wait_for(&mut self, line: &str) {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while !self.text().contains(line) {
+            let ended = self.child.try_wait().unwrap();
+            assert!(
+                ended.is_none() && Instant::now() < deadline,
+                "no {line:?} in the log of the server (ended: {ended:?}):\n{}",
+                self.text()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    async fn ready(&mut self) {
+        let url = format!("http://127.0.0.1:{}/readyz", self.ops);
+        let http = reqwest::Client::new();
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while !matches!(http.get(&url).send().await, Ok(r) if r.status().is_success()) {
+            let ended = self.child.try_wait().unwrap();
+            assert!(
+                ended.is_none() && Instant::now() < deadline,
+                "the server did not start in three minutes (ended: {ended:?}):\n{}",
+                self.text()
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+/// The server checks the store with a signed address of its own; when that fails, the log says why
+/// without the address, at every level.
 #[tokio::test]
-async fn the_token_is_not_logged() {
-    fastproof_blob::install_crypto_provider();
+async fn signed_store_addresses_are_not_logged() {
     let Some(db) = TestDb::new().await else {
         return;
     };
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = dir.path().join("tokens");
-    std::fs::write(&tokens, format!("admin:admin:{ADMIN_TOKEN}\n")).unwrap();
-    let log_path = dir.path().join("log");
-    let log = std::fs::File::create(&log_path).unwrap();
-    let (port, ops) = (free_port(), free_port());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fastproof"))
-        .arg("serve")
-        .env_clear()
-        .env("FASTPROOF_DATABASE_URL", &db.url)
-        .env("FASTPROOF_LISTEN", format!("127.0.0.1:{port}"))
-        .env("FASTPROOF_OPS_LISTEN", format!("127.0.0.1:{ops}"))
-        .env("FASTPROOF_BLOB_DIR", dir.path().join("blobs"))
-        .env("FASTPROOF_SPOOL_DIR", dir.path().join("spool"))
-        .env("FASTPROOF_ADMIN_TOKENS_FILE", &tokens)
-        .env("FASTPROOF_LOG_FORMAT", "text")
-        .env("RUST_LOG", "debug")
-        .stdout(Stdio::from(log.try_clone().unwrap()))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .unwrap();
-    let base = format!("http://127.0.0.1:{port}");
-    let http = reqwest::Client::new();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while !matches!(http.get(format!("http://127.0.0.1:{ops}/readyz")).send().await, Ok(r) if r.status().is_success())
-    {
-        assert!(Instant::now() < deadline, "the server did not start");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    let store = format!("http://127.0.0.1:{}", free_port());
+    let mut server = Logged::start(
+        &db,
+        "trace",
+        &[
+            ("FASTPROOF_BLOB_BACKEND", "s3"),
+            ("FASTPROOF_S3_ENDPOINT", &store),
+            ("FASTPROOF_S3_BUCKET", "results"),
+            ("FASTPROOF_S3_ACCESS_KEY", "test"),
+            ("FASTPROOF_S3_SECRET_KEY", "test-secret"),
+            ("FASTPROOF_DIRECT_UPLOADS", "true"),
+            ("FASTPROOF_DIRECT_UPLOAD_ALLOW_HTTP", "true"),
+        ],
+    );
+    server
+        .wait_for("checking the S3 store for direct uploads failed")
+        .await;
+    let text = server.text();
+    assert!(text.contains("probing the store"));
+    for secret in ["X-Amz-Signature", "X-Amz-Credential", "test-secret"] {
+        assert!(!text.contains(secret), "{secret} is in the log");
     }
+}
+
+#[tokio::test]
+async fn the_token_is_not_logged() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let mut server = Logged::start(&db, "debug", &[]);
+    server.ready().await;
+    let base = format!("http://127.0.0.1:{}", server.port);
+    let http = reqwest::Client::new();
     let post = |path: String, body: Option<Value>| {
         let mut rb = http.post(format!("{base}{path}")).bearer_auth(ADMIN_TOKEN);
         if let Some(b) = body {
@@ -841,7 +927,7 @@ async fn the_token_is_not_logged() {
         .unwrap()
         .to_string();
     let token = url["/api/v1/media/".len()..].to_string();
-    let payload = token.split('.').next().unwrap().to_string();
+    let (_, sealed) = token.split_once('.').unwrap();
     let ok = http
         .get(format!("{base}{url}?x=secret-query"))
         .send()
@@ -850,7 +936,8 @@ async fn the_token_is_not_logged() {
     assert_eq!(ok.status(), StatusCode::OK);
     let bad = http.get(format!("{base}{url}x")).send().await.unwrap();
     assert_eq!(bad.status(), StatusCode::NOT_FOUND);
-    let blob = dir
+    let blob = server
+        .dir
         .path()
         .join("blobs/projects/logs/attachments")
         .join(&sha[..2])
@@ -861,9 +948,7 @@ async fn the_token_is_not_logged() {
     let gone_head = http.head(format!("{base}{url}")).send().await.unwrap();
     assert_eq!(gone_head.status(), StatusCode::NOT_FOUND);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    child.kill().unwrap();
-    let _ = child.wait();
-    let text = std::fs::read_to_string(&log_path).unwrap();
+    let text = server.text();
     assert!(
         text.contains("attachment blob is missing"),
         "no event inside the request:\n{text}"
@@ -873,7 +958,7 @@ async fn the_token_is_not_logged() {
         "the redacted path is logged:\n{text}"
     );
     assert!(!text.contains(&token), "the token is in the log");
-    assert!(!text.contains(&payload), "the token payload is in the log");
+    assert!(!text.contains(sealed), "the sealed part is in the log");
     assert!(!text.contains("secret-query"));
     assert!(!text.contains("/api/v1/media/garbage"));
 }

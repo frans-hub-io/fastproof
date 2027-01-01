@@ -24,7 +24,7 @@ use super::types::{
     ErrorSort, ErrorState, ErrorStateChange, ErrorSummary, ErrorTest, ErrorTimelinePoint,
     LaunchCtx, MemoryEntry, NEW_ERRORS_DAYS, OTHER_BRANCH, TRACKED_BRANCHES,
 };
-use crate::launch_trust::{TRUST_DAYS, TRUSTED};
+use crate::launch_trust::TRUSTED;
 use crate::tm::TmError;
 use crate::{Launch, Store, no_nul};
 
@@ -1357,9 +1357,7 @@ impl Store {
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "with t as materialized (select $6 \
                  and ($7 or exists (select 1 from launches l where l.id = $1 and {TRUSTED})) \
-                 and exists (select 1 from launches l where l.project_id = $3 and l.branch = $4 \
-                   and l.created_at <= $2 and l.created_at > $2 - make_interval(days => $8) \
-                   and not l.debug and {TRUSTED}) as only_trusted), \
+                 and exists (select 1 from projects where id = $3 and trusted_pipeline_at is not null) as only_trusted), \
              mine as (select distinct coalesce(f.alias_of, r.fingerprint) as canon from results r \
                left join failure_fingerprints f on f.project_id = r.project_id and f.fingerprint = r.fingerprint \
                where r.launch_id = $1 and r.launch_created_at = $2 and r.project_id = $3 \
@@ -1383,7 +1381,6 @@ impl Store {
         .bind(NEW_ERRORS_DAYS as i32)
         .bind(self.launch_trust())
         .bind(baseline.is_some())
-        .bind(TRUST_DAYS)
         .fetch_one(&self.pool)
         .await?)
     }

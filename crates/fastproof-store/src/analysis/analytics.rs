@@ -213,11 +213,7 @@ pub fn step_durations(steps: &[Step], out: &mut Vec<(String, i64)>) {
                 return;
             }
             *seen += 1;
-            let d = s.duration_ms.or(match (s.start, s.stop) {
-                (Some(a), Some(b)) if b >= a => Some(b - a),
-                _ => None,
-            });
-            if let Some(d) = d {
+            if let Some(d) = s.shown_duration() {
                 out.push((s.name.clone(), d));
             }
             walk(&s.steps, seen, out);

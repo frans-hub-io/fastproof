@@ -339,10 +339,17 @@ fn s3_client(c: &S3Config, endpoint: Option<&str>) -> anyhow::Result<AmazonS3> {
 }
 
 /// A pre-signed PUT: the URL and the headers the request must carry exactly.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PresignedPut {
+    /// A secret until it expires.
     pub url: String,
     pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for PresignedPut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PresignedPut").finish_non_exhaustive()
+    }
 }
 
 /// The content type every direct upload is stored with (bound to its URL): stored objects are
@@ -682,14 +689,14 @@ impl BlobStore {
             for (k, v) in &p.headers {
                 rb = rb.header(k, v);
             }
-            rb.send()
+            async move {
+                // The error names the address, which is signed.
+                let r = rb.send().await.map_err(reqwest::Error::without_url);
+                Ok::<_, anyhow::Error>(r.context("probing the store")?.status())
+            }
         };
-        let refused = !put(wrong)
-            .await
-            .context("probing the store")?
-            .status()
-            .is_success();
-        let right = put(good).await.context("probing the store")?.status();
+        let refused = !put(wrong).await?.is_success();
+        let right = put(good).await?;
         let _ = self.delete(key).await;
         if !right.is_success() {
             bail!("the store answered {right} to a signed PUT of the declared body");

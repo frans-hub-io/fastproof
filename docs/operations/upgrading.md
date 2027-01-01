@@ -10,31 +10,50 @@ This page lists what needs attention per release.
 ## 0.2.4: trace viewer on its own address, trusted launches
 
 0.2.4 is a security release; upgrade from 0.2.3 by replacing the image (or the chart's `image.tag`). Migration `1201`
-signs everybody out once. It changes no other data.
+signs everybody out once; `1202` notes which projects have launches of tokens with `cases:sync`. They change no
+other data.
 
 - **The trace viewer moved.** Playwright traces are not shown under the address of FastProof any more, to isolate
   what they contain from the application. After the upgrade the UI offers the download of a trace and the command
   `npx playwright show-trace <file>`. To keep opening traces in the browser, give the viewer a host name of its own:
-  1. Choose a second host name, for example `fastproof-traces.example.com`, with DNS and a certificate, routed
-     to the same service with its `Host` header unchanged.
-  2. Set `FASTPROOF_TRACE_VIEWER_URL=https://fastproof-traces.example.com`; `FASTPROOF_PUBLIC_URL` must be set too. In
+  1. Choose a second host name, for example `fastproof-traces.example.net`, with DNS and a certificate, routed
+     to the same service with its `Host` header unchanged. Take another domain than that of FastProof if you can.
+  2. Set `FASTPROOF_TRACE_VIEWER_URL=https://fastproof-traces.example.net`; `FASTPROOF_PUBLIC_URL` must be set too. In
      the Helm chart set `traceViewer.url`: the chart adds the host to its HTTPRoute or Ingress, and you add it to the
      listener or `ingress.tls`.
 
   See [Trace viewer](security.md#trace-viewer). Links to `/trace/` answer a page that says so.
-- **Everybody signs in again.** The migration ends the browser sessions, so that every browser loads the new
-  UI, which removes what the old viewer left in it. API tokens are not affected. People who sign in with a token close
-  their FastProof tabs and open them again.
+- **Load the new UI first.** A browser that opened traces with an older release keeps a part of the old viewer until it
+  has loaded the new UI once. The sign-out alone does not remove it. Tell everybody who uses FastProof:
+  1. After the upgrade close all FastProof tabs.
+  2. Open FastProof by typing its address or from a bookmark of its start page, and sign in. Do this before you follow any
+     link to `/trace/`, for example in a chat or a ticket.
+  3. If that is not certain, clear the site data of the FastProof address in the browser settings.
+
+  The first page and the first sign-in also ask the browser to delete what FastProof stored in it. This happens once per browser
+  and resets the color scheme and the table settings; a tab that was signed in with an API token needs the token again.
+
+  When results come from pipelines you do not trust, give FastProof a new host name instead (`FASTPROOF_PUBLIC_URL`, the
+  redirect address at the OIDC provider, the addresses in CI) and do not serve the UI under the old one. Then nothing in the
+  browsers has to be removed.
+- **Everybody signs in again.** The migration ends all browser sessions. API tokens are not affected: look through the ones
+  created lately (**Settings → API tokens**, `token.create` in the audit log), and revoke those nobody knows.
 - **Replace all replicas.** Finish the rolling update soon: replicas of 0.2.3 still serve the old viewer. Delete
   copies of `/trace/` in a cache or CDN in front of FastProof.
+- **Media URLs** issued by 0.2.3 stop working with the upgrade, and replicas of 0.2.3 do not know the new ones. Reload a page whose
+  video or trace does not load.
 - **One pipeline, one kind of token.** A launch that a token with `cases:sync` (for example the `uploader` role) started
-  takes results, uploads, joins by `externalId` and the finish only from tokens with that permission; others get `409`
-  with the code `launch_trusted`. Parallel jobs with the same token, or with tokens of the same role, work as before. If
-  jobs of one pipeline use tokens with and without `cases:sync` for one launch, give them the same role.
-- **Comparisons and commit statuses.** On a branch with trusted launches, launches of tokens without `cases:sync` are no
-  longer the baseline of other launches and set no commit status on protected branches. Projects whose tokens all lack
-  the permission work as before. If a protected branch reports with both kinds of tokens, give its pipeline a token
-  with `cases:sync`. See [Pipelines of merge requests](security.md#pipelines-of-merge-requests).
+  takes results, uploads, attachments, log lines, changes, joins by `externalId` and the finish only from tokens with that
+  permission; others get `409` with the code `launch_trusted`. Parallel jobs with the same token, or with tokens of the same
+  role, work as before. If jobs of one pipeline use tokens with and without `cases:sync` for one launch, give them the same
+  role: when the job without it starts first, the others get a launch of their own.
+- **Comparisons and commit statuses.** In a project that had a launch of a token with `cases:sync`, launches of tokens without it
+  are no longer the baseline of trusted launches and of gate rules, and set no commit status on protected branches. Projects
+  whose tokens all lack the permission work as before. If a protected branch reports with both kinds of tokens, or only with
+  a token without the permission, give its pipeline a token with `cases:sync`. The `vcs` token must be able to read the
+  repository (GitHub: **Contents** read); otherwise launches of tokens without `cases:sync` get no commit status. See
+  [Pipelines of merge requests](security.md#pipelines-of-merge-requests).
+- **Times ahead of the server.** A result that starts more than five minutes in the future is stored with the time it arrived.
 - **Direct uploads over http.** The CLI uses an `http://` upload URL only when `FASTPROOF_URL` is http too. With an https
   server and an http store it sends the files in the archive; give the store an https address to upload directly.
 - **Way back.** `FASTPROOF_LAUNCH_TRUST=off` (`server.launchTrust: "off"`) restores the behaviour of 0.2.3 for

@@ -21,21 +21,21 @@ tests:
 
   - it: adds the host of the trace viewer to the route
     set:
-      traceViewer.url: https://fastproof-traces.example.com
+      traceViewer.url: https://fastproof-traces.example.net
       httpRoute.enabled: true
       httpRoute.parentRefs: [{name: gateway}]
       httpRoute.hostnames: [fastproof.example.com]
     asserts:
       - equal:
           path: spec.hostnames
-          value: [fastproof.example.com, fastproof-traces.example.com]
+          value: [fastproof.example.com, fastproof-traces.example.net]
 
   - it: does not repeat a host that is listed already
     set:
-      traceViewer.url: https://fastproof-traces.example.com/
+      traceViewer.url: https://fastproof-traces.example.net/
       httpRoute.enabled: true
       httpRoute.parentRefs: [{name: gateway}]
-      httpRoute.hostnames: [fastproof.example.com, fastproof-traces.example.com]
+      httpRoute.hostnames: [fastproof.example.com, fastproof-traces.example.net]
     asserts:
       - lengthEqual:
           path: spec.hostnames
@@ -43,13 +43,13 @@ tests:
 
   - it: adds the host of the trace viewer to the ingress
     set:
-      traceViewer.url: https://fastproof-traces.example.com
+      traceViewer.url: https://fastproof-traces.example.net
       ingress.enabled: true
       ingress.hosts: [fastproof.example.com]
     asserts:
       - equal:
           path: spec.rules[1].host
-          value: fastproof-traces.example.com
+          value: fastproof-traces.example.net
       - equal:
           path: spec.rules[1].http.paths[0].backend.service.name
           value: fp-fastproof

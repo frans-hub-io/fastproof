@@ -214,6 +214,16 @@ pub struct Step {
 }
 
 impl Step {
+    /// The duration people see: the given one, else from start to stop, within the range of
+    /// [`crate::time::duration`].
+    pub fn shown_duration(&self) -> Option<i64> {
+        match (self.duration_ms, self.start, self.stop) {
+            (Some(d), _, _) => crate::time::duration(d),
+            (None, Some(a), Some(b)) => crate::time::span(a, b),
+            _ => None,
+        }
+    }
+
     /// Number of steps in this subtree including the step itself.
     pub fn count(&self) -> usize {
         1 + self.steps.iter().map(Step::count).sum::<usize>()
@@ -443,4 +453,27 @@ pub struct Category {
 
 pub(crate) fn is_false(b: &bool) -> bool {
     !*b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_shows_only_durations_that_fit() {
+        let step = |start, stop, duration_ms| Step {
+            start,
+            stop,
+            duration_ms,
+            ..Step::default()
+        };
+        assert_eq!(step(Some(5), Some(9), None).shown_duration(), Some(4));
+        assert_eq!(step(Some(5), Some(9), Some(7)).shown_duration(), Some(7));
+        assert_eq!(step(Some(5), None, None).shown_duration(), None);
+        assert_eq!(step(None, None, Some(-1)).shown_duration(), None);
+        assert_eq!(
+            step(Some(i64::MIN), Some(i64::MAX), None).shown_duration(),
+            None
+        );
+    }
 }

@@ -1397,7 +1397,7 @@ export interface paths {
         };
         get: operations["launches_list"];
         put?: never;
-        /** @description Creates a launch, or joins the one with the same `externalId`. A caller without `cases:sync` cannot join a launch that a caller with it started (409 `launch_trusted`). */
+        /** @description Creates a launch, or joins the one with the same `externalId`. A caller without `cases:sync` cannot join a launch that a caller with it started (409 `launch_trusted`). A caller with it never joins a launch that was started without it: that launch loses its `externalId` and is renamed, and a new launch is created. */
         post: operations["launches_create"];
         delete?: never;
         options?: never;
@@ -1451,6 +1451,7 @@ export interface paths {
         delete: operations["launches_delete"];
         options?: never;
         head?: never;
+        /** @description Changes the name, the attributes or the `important` mark of a launch. Needs `launches:write`. A caller without `cases:sync` and `results:triage` changes only a running launch that was started without `cases:sync` and a finished one it created (else 409 `launch_trusted`, `launch_finished`). */
         patch: operations["launches_patch"];
         trace?: never;
     };
@@ -16840,6 +16841,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `launch_finished`, `launch_trusted` or `launch_merged` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
     analysis_launch_status: {
@@ -16931,6 +16941,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `launch_finished`, `launch_trusted` or `launch_merged` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Payload Too Large */
             413: {
                 headers: {
@@ -17003,6 +17022,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description `launch_finished`, `launch_trusted` or `launch_merged` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Not Implemented */
             501: {
                 headers: {
@@ -17063,7 +17091,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
-            /** @description `not_uploaded` (PUT first) or `verification_in_progress` (retry) */
+            /** @description `not_uploaded` (PUT first) or `verification_in_progress` (retry), `launch_finished`, `launch_trusted` or `launch_merged` */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -17821,6 +17849,15 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `launch_finished`, `launch_trusted` or `launch_merged` */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

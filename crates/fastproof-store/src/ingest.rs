@@ -384,6 +384,22 @@ fn shown_steps(steps: &[Step]) -> Vec<Step> {
     out
 }
 
+/// How far the clock of a test machine may be ahead.
+const CLOCK_SKEW_MS: i64 = 5 * 60_000;
+
+/// A result that starts later than the clocks allow starts when it arrives, with its duration: the
+/// attempt that started last decides the outcome of a test, and no result may claim that place.
+fn not_in_the_future(r: &mut ParsedResult, now: i64) {
+    let Some(start) = r.start.filter(|s| *s > now + CLOCK_SKEW_MS) else {
+        return;
+    };
+    r.stop = r
+        .stop
+        .and_then(|stop| time::span(start, stop))
+        .and_then(|d| time::end(now, d));
+    r.start = Some(now);
+}
+
 fn duration(r: &ParsedResult) -> Option<i64> {
     match r.duration_ms {
         Some(d) => time::duration(d),
@@ -419,10 +435,14 @@ impl Store {
         &self,
         launch: &LaunchRef,
         upload_id: Option<Uuid>,
-        attempts: Vec<NewAttempt>,
+        mut attempts: Vec<NewAttempt>,
     ) -> anyhow::Result<PersistOutcome> {
         if attempts.is_empty() {
             return Ok(PersistOutcome::default());
+        }
+        let now = Utc::now().timestamp_millis();
+        for a in &mut attempts {
+            not_in_the_future(&mut a.result, now);
         }
         ensure_launch_partition(&self.pool, launch.created_at).await;
         let mut conn = self.pool.acquire().await?;
@@ -485,8 +505,8 @@ impl Store {
             kids.dedup();
             children.push(json_no_nul(serde_json::to_value(kids)?));
             fixtures.push(codec::encode(&ContainerFixtures {
-                befores: c.befores.clone(),
-                afters: c.afters.clone(),
+                befores: shown_steps(&c.befores),
+                afters: shown_steps(&c.afters),
             })?);
             starts.push(c.start);
         }

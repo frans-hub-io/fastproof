@@ -1057,8 +1057,7 @@ impl Store {
         plan_id: Uuid,
         req: &StartPlanLaunch,
         start: &LaunchStart,
-        by: &str,
-        can_sync: bool,
+        by: &crate::launch_trust::LaunchCaller<'_>,
         limits: &TmLimits,
     ) -> TmResult<StartedPlanLaunch> {
         let mut tx = self.pool.begin().await?;
@@ -1113,7 +1112,7 @@ impl Store {
             return Err(TmError::limit("maxRunItems", limits.max_run_items as u64));
         }
         if include_manual && row.plan.counts.manual > 0 {
-            check_open_plan_launches(&mut tx, project.id, by, limits).await?;
+            check_open_plan_launches(&mut tx, project.id, by.name, limits).await?;
         }
         let rule =
             super::runs::RunnableRule::of(&mut tx, project.id, req.include_unapproved).await?;
@@ -1159,8 +1158,14 @@ impl Store {
                 None => manual.push((id, number, name, runnable.unwrap_or(1), assignee)),
             }
         }
-        let Some(launch_id) =
-            crate::launches::insert_launch(&mut tx, project, start, by, can_sync).await?
+        let Some(launch_id) = crate::launches::insert_launch(
+            &mut tx,
+            project,
+            start,
+            by,
+            crate::launches::Origin::Plan,
+        )
+        .await?
         else {
             return Err(TmError::conflict(
                 "launch_exists",
@@ -1185,7 +1190,7 @@ impl Store {
                     version,
                     assignee: match req.assign {
                         PlanAssign::Plan => assignee,
-                        PlanAssign::Me => Some(by.to_string()),
+                        PlanAssign::Me => Some(by.name.to_string()),
                         PlanAssign::None => None,
                     },
                 },

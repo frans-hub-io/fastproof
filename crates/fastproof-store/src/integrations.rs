@@ -137,6 +137,8 @@ pub struct QualityRow {
     pub passed: i64,
     pub total: i64,
     pub skipped: i64,
+    /// The launch is trusted (`launch_trust`).
+    pub trusted: bool,
 }
 
 type SecretMetaRow = (
@@ -466,7 +468,8 @@ impl Store {
     }
 
     /// The newest finished, non-debug launch on `branch` (and the same environment) created
-    /// before `before`, other than `exclude`, and whether it is trusted (`launch_trust`).
+    /// before `before`, other than `exclude`, and whether it is trusted (`launch_trust`);
+    /// `trusted_only`: the newest trusted one.
     pub async fn baseline_launch(
         &self,
         project_id: Uuid,
@@ -474,12 +477,13 @@ impl Store {
         env_key: Option<&str>,
         exclude: Uuid,
         before: DateTime<Utc>,
+        trusted_only: bool,
     ) -> anyhow::Result<Option<(Launch, bool)>> {
         let select =
             LAUNCH_SELECT.replacen("select ", &format!("select {TRUSTED} as trusted, "), 1);
         let r = sqlx::query(sqlx::AssertSqlSafe(format!(
             "{select} where l.project_id = $1 and l.branch = $2 and l.env_key is not distinct from $3 \
-             and l.id <> $4 and l.created_at <= $5 and l.status <> 'running' and not l.debug \
+             and l.id <> $4 and l.created_at <= $5 and l.status <> 'running' and not l.debug and (not $6 or {TRUSTED}) \
              order by l.created_at desc, l.number desc limit 1"
         )))
         .bind(project_id)
@@ -487,6 +491,7 @@ impl Store {
         .bind(env_key.map(no_nul))
         .bind(exclude)
         .bind(before)
+        .bind(trusted_only)
         .fetch_optional(&self.pool)
         .await?;
         Ok(match r {
@@ -918,8 +923,8 @@ impl Store {
         project_id: Uuid,
         days: i64,
     ) -> anyhow::Result<Vec<(QualityRow, i64)>> {
-        let rows: Vec<(String, String, i32, i32, i32, i64)> = sqlx::query_as(
-            "select distinct on (b, e) b, e, count_passed, count_total, count_skipped, n from \
+        let rows: Vec<(String, String, i32, i32, i32, i64, bool)> = sqlx::query_as(
+            "select distinct on (b, e) b, e, count_passed, count_total, count_skipped, n, trusted from \
              (select coalesce(branch, '') as b, coalesce(env_key, '') as e, count_passed, count_total, count_skipped, \
              $3 and created_by_can_sync and not sync_blocked as trusted, created_at, count(*) over (partition by coalesce(branch, ''), coalesce(env_key, '')) as n \
              from launches where project_id = $1 and status = 'finished' and not debug \
@@ -932,18 +937,21 @@ impl Store {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(branch, environment, passed, total, skipped, n)| {
-                (
-                    QualityRow {
-                        branch,
-                        environment,
-                        passed: passed as i64,
-                        total: total as i64,
-                        skipped: skipped as i64,
-                    },
-                    n,
-                )
-            })
+            .map(
+                |(branch, environment, passed, total, skipped, n, trusted)| {
+                    (
+                        QualityRow {
+                            branch,
+                            environment,
+                            passed: passed as i64,
+                            total: total as i64,
+                            skipped: skipped as i64,
+                            trusted,
+                        },
+                        n,
+                    )
+                },
+            )
             .collect())
     }
 

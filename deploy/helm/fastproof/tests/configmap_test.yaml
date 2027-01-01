@@ -134,12 +134,12 @@ tests:
     documentIndex: 0
     set:
       publicUrl: https://fastproof.example.com
-      traceViewer.url: https://fastproof-traces.example.com
+      traceViewer.url: https://fastproof-traces.example.net
       server.launchTrust: "off"
     asserts:
       - equal:
           path: data.FASTPROOF_TRACE_VIEWER_URL
-          value: https://fastproof-traces.example.com
+          value: https://fastproof-traces.example.net
       - equal:
           path: data.FASTPROOF_LAUNCH_TRUST
           value: "off"
@@ -154,7 +154,7 @@ tests:
 
   - it: refuses a trace viewer without a public URL
     set:
-      traceViewer.url: https://fastproof-traces.example.com
+      traceViewer.url: https://fastproof-traces.example.net
     asserts:
       - failedTemplate:
           errorPattern: "traceViewer.url needs publicUrl"

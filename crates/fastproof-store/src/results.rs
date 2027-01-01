@@ -830,10 +830,7 @@ fn step_view(s: &Step) -> StepView {
         .to_string(),
         started_at: ts_ms(s.start),
         stopped_at: ts_ms(s.stop),
-        duration_ms: s.duration_ms.or(match (s.start, s.stop) {
-            (Some(a), Some(b)) if b >= a => Some(b - a),
-            _ => None,
-        }),
+        duration_ms: s.shown_duration(),
         error: error_view(
             d.message.as_deref(),
             d.trace.as_deref(),

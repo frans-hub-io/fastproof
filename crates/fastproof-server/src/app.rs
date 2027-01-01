@@ -272,7 +272,12 @@ pub fn router(state: AppState) -> Router {
     if state.cfg.ui {
         app = app.merge(crate::ui::router::<AppState>());
     }
-    let app = app.with_state(state.clone());
+    let app = app
+        .with_state(state.clone())
+        .layer(middleware::from_fn_with_state(
+            served_over_https(&state),
+            crate::trace::forget_old_viewer,
+        ));
     let inner = common_layers(app.merge(swagger), &state);
     let mut outer = Router::new().fallback_service(inner);
     if let Some(host) = state
@@ -293,6 +298,16 @@ pub fn router(state: AppState) -> Router {
     outer.layer(middleware::from_fn(api::media::redact_path))
 }
 
+/// Whether browsers reach the server over https, here or through a proxy.
+fn served_over_https(state: &AppState) -> bool {
+    state.cfg.tls.is_some()
+        || state
+            .cfg
+            .public_url
+            .as_ref()
+            .is_some_and(|u| u.scheme() == "https")
+}
+
 /// The guards, security headers, metrics and request ids of every host this process serves.
 fn common_layers(router: Router, state: &AppState) -> Router {
     router
@@ -303,14 +318,9 @@ fn common_layers(router: Router, state: &AppState) -> Router {
         ))
         .layer(middleware::from_fn_with_state(
             Arc::new(SecurityHeaders {
-                // Served over https (here or behind a proxy): browsers keep to https for a year.
-                hsts: (state.cfg.tls.is_some()
-                    || state
-                        .cfg
-                        .public_url
-                        .as_ref()
-                        .is_some_and(|u| u.scheme() == "https"))
-                .then(|| std::time::Duration::from_secs(365 * 24 * 3600)),
+                // Browsers keep to https for a year.
+                hsts: served_over_https(state)
+                    .then(|| std::time::Duration::from_secs(365 * 24 * 3600)),
                 ..SecurityHeaders::default()
             }),
             security_headers,
@@ -529,6 +539,23 @@ async fn start_inner(cfg: Config, pool: PgPool, boot: Boot) -> anyhow::Result<Ru
     let blobs = BlobStore::open(&cfg.blob).context("opening the blob store")?;
     if let Err(e) = blobs.check().await {
         tracing::error!(error = %format!("{e:#}"), "the blob store is not reachable; readiness will fail until it is");
+    }
+    if let (Some(viewer), Some(app)) = (
+        cfg.trace_viewer_url.as_ref().and_then(|u| u.host_str()),
+        cfg.public_url.as_ref().and_then(|u| u.host_str()),
+    ) && app != "localhost"
+        && (viewer.ends_with(&format!(".{app}")) || app.ends_with(&format!(".{viewer}")))
+    {
+        tracing::warn!(
+            viewer,
+            app,
+            "FASTPROOF_TRACE_VIEWER_URL is a name below FASTPROOF_PUBLIC_URL or above it, so the two can share cookies; use another domain"
+        );
+    }
+    if !cfg.launch_trust {
+        tracing::warn!(
+            "FASTPROOF_LAUNCH_TRUST=off: callers without cases:sync write into every running launch and speak for every branch"
+        );
     }
     let store = Store::new(pool.clone())
         .with_log_chunk_events(cfg.log_chunk_events)

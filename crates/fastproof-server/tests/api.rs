@@ -997,6 +997,10 @@ async fn the_trace_viewer_is_served_only_on_its_own_host() {
     assert!(
         sw.contains("opens only traces of its FastProof server") && sw.contains("snapshotServer")
     );
+    assert!(
+        sw.contains("frame-src 'self' data:; base-uri http: https:; connect-src 'self'"),
+        "snapshots frame and reach nothing outside the viewer"
+    );
 
     let r = get(viewer, &media).await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
@@ -1182,11 +1186,14 @@ async fn uploaded_values_are_stored_readable() {
     let lid = launch["id"].as_str().unwrap();
     let result = json!({"uuid": "u1", "name": "pays\n\u{202e}twice", "fullName": "shop.Cart#pays",
         "status": "passed", "start": i64::MIN, "stop": i64::MAX,
-        "steps": [{"name": "open\u{202e}", "status": "passed"}],
+        "steps": [{"name": "open\u{202e}", "status": "passed", "start": i64::MIN, "stop": i64::MAX}],
         "attachments": [
             {"name": "page\u{202e}lmth", "source": "a.bin", "type": "text/html"},
             {"name": "page", "source": "a.bin", "type": "text/plain"},
             {"name": "page again", "source": "a.bin", "type": "text/html"}]})
+    .to_string();
+    let container = json!({"uuid": "c1", "children": ["u1"], "start": 1, "stop": 2,
+        "befores": [{"name": "set\u{202e}up\nthe shop", "status": "passed", "start": i64::MIN, "stop": i64::MAX}]})
     .to_string();
     let u = s
         .ingest(
@@ -1194,6 +1201,7 @@ async fn uploaded_values_are_stored_readable() {
             lid,
             zip_of(&[
                 ("u1-result.json", result.as_bytes()),
+                ("c1-container.json", container.as_bytes()),
                 ("a.bin", b"the same bytes"),
             ]),
             "",
@@ -1230,6 +1238,7 @@ async fn uploaded_values_are_stored_readable() {
         assert!(ct.starts_with(want), "{ct} for {a}");
     }
     assert!(!full.to_string().contains('\u{202e}'), "{full}");
+    assert!(full.to_string().contains("setup the shop"), "{full}");
 }
 
 /// The upgrade that moved the trace viewer ends the browser sessions of the older release once.
@@ -1264,4 +1273,53 @@ async fn the_viewer_move_signs_everybody_out_once() {
     sign_in().await;
     Server::start(&db).await.stop().await;
     assert_eq!(sessions().await, 1, "a restart does not");
+}
+
+/// The first page or sign-in of a browser removes what older releases stored in it; a cookie keeps it
+/// to one time, and nothing else carries the header.
+#[tokio::test]
+async fn the_first_page_clears_old_site_data_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start_with(&db, &[]).await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let get = |path: &'static str, headers: &'static [(&'static str, &'static str)]| {
+        let mut rb = http.get(format!("{}{path}", s.base));
+        for (k, v) in headers {
+            rb = rb.header(*k, *v);
+        }
+        async move {
+            let r = rb.send().await.unwrap();
+            let h = |k: &str| {
+                r.headers()
+                    .get(k)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
+            };
+            (h("clear-site-data"), h("set-cookie"))
+        }
+    };
+    for path in ["/", "/sign-in", "/auth/login?return=/p/x", "/trace/"] {
+        let (clear, cookie) = get(path, &[("sec-fetch-dest", "document")]).await;
+        assert_eq!(clear.as_deref(), Some("\"storage\""), "{path}");
+        let cookie = cookie.unwrap();
+        assert!(
+            cookie.starts_with("fp_storage_cleared=1;") && cookie.contains("HttpOnly"),
+            "{cookie}"
+        );
+        let (clear, cookie) = get(path, &[("cookie", "a=b; fp_storage_cleared=1")]).await;
+        assert_eq!((clear, cookie), (None, None), "{path}");
+    }
+    for (path, headers) in [
+        ("/api/v1/version", &[][..]),
+        ("/healthz", &[]),
+        ("/trace/sw.bundle.js", &[]),
+        ("/", &[("sec-fetch-dest", "iframe")]),
+    ] {
+        assert_eq!(get(path, headers).await, (None, None), "{path}");
+    }
 }

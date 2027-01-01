@@ -42,6 +42,8 @@ struct FakeState {
     journal: Mutex<Vec<Value>>,
     trace_filter: AtomicUsize,
     journal_delay_ms: AtomicUsize,
+    /// The repository cannot be read.
+    vcs_closed: std::sync::atomic::AtomicBool,
 }
 
 /// A fake GitLab, GitHub, webhook receiver, Slack, Teams Workflows, Telegram and FastMock
@@ -136,6 +138,28 @@ async fn handle(
         ("POST", ["api", "v4", "projects", _, "statuses", _]) => {
             (AxStatus::CREATED, axum::Json(json!({}))).into_response()
         }
+        ("GET", ["api", "v4", "projects", ..] | ["repos", ..])
+            if st.vcs_closed.load(Ordering::SeqCst) =>
+        {
+            AxStatus::FORBIDDEN.into_response()
+        }
+        ("GET", ["api", "v4", "projects", _] | ["repos", _, _]) => {
+            json_body(json!({"default_branch": "trunk"}))
+        }
+        ("GET", ["repos", _, _, "git", "matching-refs", "heads", prefix @ ..]) => {
+            let prefix = prefix.join("/");
+            json_body(Value::Array(
+                ["main", "mainline", "trunk", "feature", "release/1"]
+                    .iter()
+                    .filter(|b| b.starts_with(&prefix))
+                    .map(|b| json!({"ref": format!("refs/heads/{b}")}))
+                    .collect(),
+            ))
+        }
+        ("GET", ["repos", _, _, "compare", range]) => {
+            let inside = range.contains("...bb") && range.starts_with("release%2F1");
+            json_body(json!({"status": if inside { "behind" } else { "diverged" }}))
+        }
         (
             "GET",
             [
@@ -149,7 +173,7 @@ async fn handle(
                 "refs",
             ],
         ) => json_body(
-            json!([{"type": "branch", "name": if sha.starts_with("dd") { "main" } else { "feature" }}]),
+            json!([{"type": "branch", "name": match &sha[..2] { "dd" => "main", "bb" => "release/1", _ => "feature" }}]),
         ),
         ("GET", ["repos", _, _, "commits", sha, "branches-where-head"]) => {
             json_body(json!([{"name": if sha.starts_with("dd") { "main" } else { "feature" }}]))
@@ -776,7 +800,7 @@ async fn vcs_comments_are_created_then_updated() {
 }
 
 /// A launch of a token without `cases:sync` sets no status on a protected branch or on commits
-/// of it, as long as trusted launches report for the branch; its own commits get theirs.
+/// of it once the project has trusted pipelines; its own commits get theirs.
 #[tokio::test]
 async fn untrusted_launches_set_no_status_on_protected_branches() {
     let Some(db) = TestDb::new().await else {
@@ -877,6 +901,37 @@ async fn untrusted_launches_set_no_status_on_protected_branches() {
         }
         let d = run(mr.clone(), "feature", own_sha).await;
         assert_eq!(d["status"], "delivered", "{d}");
+
+        // Nobody trusted reported for these branches: the default one the provider names and one
+        // that is protected by a pattern.
+        settings(
+            &db,
+            project,
+            json!({"vcs": {"provider": provider, "url": fake.url(), "repository": "group/app",
+                           "tokenSecretRef": "vcs-token", "comment": false},
+                   "caseSync": {"branches": ["main", "release/*"]}}),
+        )
+        .await;
+        let release_sha = "bb23456789abcdef0123456789abcdef01234567";
+        for (branch, sha) in [
+            ("trunk", own_sha),
+            ("release/2", own_sha),
+            ("feature", release_sha),
+        ] {
+            let d = run(mr.clone(), branch, sha).await;
+            assert_eq!(d["status"], "failed", "{provider} {branch} {sha}: {d}");
+            assert!(d.to_string().contains("no commit status"), "{d}");
+        }
+        let d = run(mr.clone(), "feature", own_sha).await;
+        assert_eq!(d["status"], "delivered", "{d}");
+        // No answer about the commit, no status.
+        fake.st.vcs_closed.store(true, Ordering::SeqCst);
+        let d = run(mr.clone(), "feature", own_sha).await;
+        assert_eq!(d["status"], "failed", "{d}");
+        assert!(d.to_string().contains("no commit status"), "{d}");
+        let d = run(ADMIN_TOKEN.to_string(), "main", main_sha).await;
+        assert_eq!(d["status"], "delivered", "{d}");
+        fake.st.vcs_closed.store(false, Ordering::SeqCst);
         fake.st.log.lock().unwrap().clear();
     }
 }

@@ -167,7 +167,8 @@ async fn rp_uuid_of(
     };
     s.store
         .rp_launch_insert(project.id, &uuid, launch.id, creator)
-        .await?;
+        .await?
+        .ok_or_else(|| RpError::not_found("launch"))?;
     Ok(uuid)
 }
 
@@ -205,7 +206,9 @@ pub async fn start(
             let launch = s.launch_of(&p, id).await?;
             s.refuse_merged(&launch)?;
             let creator = s.store.launch_creator(id).await?.unwrap_or_default();
-            if creator != who {
+            let key = crate::limits::caller_key(&auth);
+            let caller = s.launch_caller(&auth, &p.key, &key);
+            if !s.store.created_launch(p.id, id, &caller).await? {
                 return Err(RpError::conflict(
                     "rerun: only the creator of a launch may open it again",
                 ));
@@ -223,7 +226,16 @@ pub async fn start(
             return Ok(started(&uuid, launch.number));
         }
     }
-    if let Some(u) = &rq.uuid {
+    let external_id = rq.uuid.as_ref().map(|u| format!("rp:{u}"));
+    let trusted = auth.principal.allowed(&s.perms.cases_sync, Some(&p.key));
+    let replaces = trusted
+        && match &external_id {
+            Some(e) => s.store.external_gives_way(p.id, e).await?,
+            None => false,
+        };
+    if let Some(u) = &rq.uuid
+        && !replaces
+    {
         // A uuid that names a launch joins it (or is refused); only an unknown one starts one.
         match s.rp_launch_info(&auth, &p, u).await {
             Ok(info) => {
@@ -243,7 +255,7 @@ pub async fn start(
         .as_deref()
         .is_some_and(|m| m.eq_ignore_ascii_case("debug"));
     let start = LaunchStart {
-        external_id: rq.uuid.as_ref().map(|u| format!("rp:{u}")),
+        external_id,
         name: cut(&name, 300),
         attributes: Some(attributes),
         ci,
@@ -252,15 +264,8 @@ pub async fn start(
         debug: Some(debug),
     };
     crate::api::launches::validate_start(&start)?;
-    let can_sync = auth
-        .principal
-        .denial(&s.perms.cases_sync, Some(&p.key))
-        .is_none();
-    let (launch, created) = s.store.start_launch_as(&p, &start, &who, can_sync).await?;
+    let (launch, created) = s.start_launch(&auth, &p, &start, Some("rp")).await?;
     if created {
-        s.store
-            .set_launch_owner_key(launch.id, &crate::limits::caller_key(&auth))
-            .await?;
         let now = now_ms();
         if rq.start_time.is_number() || rq.start_time.is_string() {
             let t = bounded_or_now(&rq.start_time, now);
@@ -268,22 +273,16 @@ pub async fn start(
                 s.store.rp_set_started_at(p.id, launch.id, at).await?;
             }
         }
-        s.audit(
-            &auth,
-            "launch.create",
-            Some(&p.key),
-            json!({"launchId": launch.id, "number": launch.number, "name": launch.name,
-                "externalId": launch.external_id, "debug": launch.debug, "source": "rp"}),
-        )
-        .await;
-    } else {
-        s.joined_launch(&auth, &p, &launch).await?;
     }
     let uuid = rq.uuid.clone().unwrap_or_else(|| launch.id.to_string());
     let creator = s.store.launch_creator(launch.id).await?.unwrap_or(who);
     s.store
         .rp_launch_insert(p.id, &uuid, launch.id, &creator)
-        .await?;
+        .await?
+        .ok_or_else(|| RpError::not_found("launch"))?;
+    if replaces {
+        s.rp.launches.remove(&(p.id, uuid.clone()));
+    }
     if created && batches_logs(&rq.attributes) {
         s.store.rp_set_hold(p.id, &uuid).await?;
     }

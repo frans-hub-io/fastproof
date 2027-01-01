@@ -249,7 +249,7 @@ async fn upgrade_from_the_tm_level_keeps_data_and_queries() {
         applied,
         std::iter::once(920)
             .chain(1000..=1012)
-            .chain([1020, 1200, 1201])
+            .chain([1020, 1200, 1201, 1202])
             .collect::<Vec<i64>>()
     );
     fastproof_store::check_schema(&db.pool).await.unwrap();

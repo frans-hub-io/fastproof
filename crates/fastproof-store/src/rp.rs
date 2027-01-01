@@ -262,27 +262,35 @@ impl Store {
         Ok(rows.iter().map(launch_row).collect::<Result<_, _>>()?)
     }
 
-    /// Records the ReportPortal uuid of a launch (the existing row wins).
+    /// Records the ReportPortal uuid of a launch (the existing row wins). `None` when the launch
+    /// lost the uuid to another one meanwhile ([`crate::launch_trust`]).
     pub async fn rp_launch_insert(
         &self,
         project_id: Uuid,
         uuid: &str,
         launch_id: Uuid,
         creator: &str,
-    ) -> anyhow::Result<RpLaunch> {
+    ) -> anyhow::Result<Option<RpLaunch>> {
+        let mut tx = self.pool.begin().await?;
+        // Waits for a start that takes the uuid away, which the next statement then sees.
+        sqlx::query("select 1 from launches where id = $1 for share")
+            .bind(launch_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(
-            "insert into rp_launches (project_id, uuid, launch_id, creator) values ($1, $2, $3, $4) \
+            "insert into rp_launches (project_id, uuid, launch_id, creator) select $1, $2, $3, $4 \
+             where not exists (select 1 from launches h where h.project_id = $1 and h.external_id = 'rp:' || $2 \
+               and h.id <> $3 and h.merged_into is null) \
              on conflict (project_id, uuid) do nothing",
         )
         .bind(project_id)
         .bind(no_nul(uuid))
         .bind(launch_id)
         .bind(no_nul(creator))
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        self.rp_launch(project_id, uuid)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("rp launch vanished after insert"))
+        tx.commit().await?;
+        self.rp_launch(project_id, uuid).await
     }
 
     /// Notes calls into a launch: `items` more items and the time of the last call (for the

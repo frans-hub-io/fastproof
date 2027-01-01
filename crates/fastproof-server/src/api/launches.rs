@@ -127,7 +127,8 @@ pub fn validate_start(b: &LaunchStart) -> ApiResult<()> {
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches", tag = "launches", operation_id = "launches_create", request_body = LaunchStart,
     description = "Creates a launch, or joins the one with the same `externalId`. A caller without `cases:sync` cannot join a launch \
-        that a caller with it started (409 `launch_trusted`).",
+        that a caller with it started (409 `launch_trusted`). A caller with it never joins a launch that was started without it: \
+        that launch loses its `externalId` and is renamed, and a new launch is created.",
     params(("key" = String, Path)),
     responses((status = 201, description = "created", body = Launch),
         (status = 200, description = "a launch with this externalId exists", body = Launch),
@@ -141,29 +142,7 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<Launch>)> {
     let project = s.project_for(&auth, &key, &s.perms.launches_write).await?;
     validate_start(&body)?;
-    let can_sync = auth
-        .principal
-        .denial(&s.perms.cases_sync, Some(&project.key))
-        .is_none();
-    let (launch, created) = s
-        .store
-        .start_launch_as(&project, &body, &auth.principal.name, can_sync)
-        .await?;
-    if created {
-        s.store
-            .set_launch_owner_key(launch.id, &crate::limits::caller_key(&auth))
-            .await?;
-        s.audit(
-            &auth,
-            "launch.create",
-            Some(&project.key),
-            serde_json::json!({"launchId": launch.id, "number": launch.number, "name": launch.name,
-                "externalId": launch.external_id, "debug": launch.debug}),
-        )
-        .await;
-    } else {
-        s.joined_launch(&auth, &project, &launch).await?;
-    }
+    let (launch, created) = s.start_launch(&auth, &project, &body, None).await?;
     Ok((
         if created {
             StatusCode::CREATED

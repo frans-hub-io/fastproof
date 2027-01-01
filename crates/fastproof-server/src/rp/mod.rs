@@ -347,6 +347,9 @@ pub struct LaunchInfo {
     pub held: Arc<AtomicBool>,
     /// The launch was done when this replica read it: an item that starts in it opens it again.
     pub done: bool,
+    /// Started without `cases:sync`: a caller with it may have taken the uuid on another replica, so
+    /// such callers do not use the cached launch.
+    pub untrusted: bool,
 }
 
 impl LaunchInfo {
@@ -678,7 +681,13 @@ impl AppState {
             return Err(RpError::not_found("launch"));
         }
         let key = (project.id, uuid.to_string());
-        if let Some(l) = self.rp.launches.get(&key) {
+        if let Some(l) = self.rp.launches.get(&key)
+            && !(l.untrusted
+                && record.is_some_and(|a| {
+                    a.principal
+                        .allowed(&self.perms.cases_sync, Some(&project.key))
+                }))
+        {
             return Ok(l);
         }
         let row = self.store.rp_launch(project.id, uuid).await?;
@@ -715,7 +724,8 @@ impl AppState {
                 Some(
                     self.store
                         .rp_launch_insert(project.id, uuid, launch.id, &creator)
-                        .await?,
+                        .await?
+                        .ok_or_else(|| RpError::not_found("launch"))?,
                 )
             }
             (None, None) => None,
@@ -733,6 +743,7 @@ impl AppState {
             contributors: Arc::new(Mutex::new(HashMap::new())),
             held: Arc::new(AtomicBool::new(false)),
             done: rl.as_ref().is_some_and(|r| r.done),
+            untrusted: !self.store.launch_started_with_sync(launch_id).await?,
         };
         if rl.is_some() {
             self.rp.launches.put(key, info.clone());

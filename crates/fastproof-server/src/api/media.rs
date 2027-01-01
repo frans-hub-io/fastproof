@@ -1,11 +1,11 @@
 //! Signed media URLs: a short-lived URL that serves one attachment without a header or cookie, so
 //! that `<video>` and `<img>` can load content with an API token.
 //!
-//! The token is `<payload>.<mac>` (base64url, no padding). The payload names the project, the
-//! SHA-256 of the attachment, the expiry and the principal that asked; the MAC is HMAC-SHA256 under
-//! a key derived from the shared `media-url` row of `stream_keys` (created on first use, the same
-//! way as the Kafka signing key) with its own domain separation. Every request checks the
-//! signature, the expiry, that the attachment is still in the project and that the principal still
+//! The token is `<key id>.<sealed>` (base64url, no padding): the project, the SHA-256 of the
+//! attachment, the expiry and the principal that asked, encrypted with AES-256-GCM, so the address
+//! tells its readers nothing. The key is derived from the shared `media-url` row of `stream_keys`
+//! (created on first use, the same way as the Kafka signing key) with its own domain separation.
+//! Every request checks the token, the expiry, that the attachment is still in the project and that the principal still
 //! holds `launches:read` there. The token never reaches logs: [`redact_path`] removes it from the
 //! request URI before anything else sees it.
 
@@ -27,7 +27,7 @@ use franshub_access::{Binding, Principal, PrincipalKind, Scopes, Subject};
 use franshub_auth::{Auth, AuthMethod, TokenStatus};
 use franshub_http::{ApiError, ApiResult};
 use franshub_oidc::session::{Lifetimes, SessionStore, digest as session_digest};
-use ring::{digest, hkdf, hmac};
+use ring::{aead, digest, hkdf};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -48,8 +48,8 @@ pub const DEFAULT_TTL_SECONDS: u64 = 300;
 pub const MAX_TTL_SECONDS: u64 = 3600;
 const EXPIRY_SKEW_MS: i64 = 60_000;
 const PREFIX: &str = "/api/v1/media/";
-const MAC_DOMAIN: &[u8] = b"fastproof-media-url-v2\0";
-const HKDF_INFO: &[u8] = b"fastproof/media-url/v2";
+const SEAL_DOMAIN: &[u8] = b"fastproof-media-url-v3\0";
+const HKDF_INFO: &[u8] = b"fastproof/media-url/v3";
 const KID_LABEL: &[u8] = b"fastproof-media-kid\0";
 /// The one limit on the length of a token, for issuing and for verifying.
 pub const MAX_TOKEN_LEN: usize = 2048;
@@ -70,25 +70,32 @@ impl hkdf::KeyType for Len32 {
 
 struct SigningKey {
     kid: String,
-    key: hmac::Key,
+    key: aead::LessSafeKey,
 }
 
 /// HKDF-SHA256 with the shared database secret as salt and the secret held outside the
 /// database as input keying material, so neither alone yields the key.
-fn derive(db_secret: &[u8], outside_secret: &[u8]) -> SigningKey {
+fn derive(db_secret: &[u8], outside_secret: &[u8]) -> anyhow::Result<SigningKey> {
     let prk = hkdf::Salt::new(hkdf::HKDF_SHA256, db_secret).extract(outside_secret);
     let mut k = [0u8; 32];
-    if let Ok(okm) = prk.expand(&[HKDF_INFO], Len32) {
-        let _ = okm.fill(&mut k);
-    }
+    prk.expand(&[HKDF_INFO], Len32)
+        .and_then(|okm| okm.fill(&mut k))
+        .map_err(|_| anyhow::anyhow!("deriving the media key failed"))?;
     let mut ctx = digest::Context::new(&digest::SHA256);
     ctx.update(KID_LABEL);
     ctx.update(&k);
     let kid = hex::encode(&ctx.finish().as_ref()[..4]);
-    SigningKey {
+    let key = aead::UnboundKey::new(&aead::AES_256_GCM, &k)
+        .map_err(|_| anyhow::anyhow!("the media key is unusable"))?;
+    Ok(SigningKey {
         kid,
-        key: hmac::Key::new(hmac::HMAC_SHA256, &k),
-    }
+        key: aead::LessSafeKey::new(key),
+    })
+}
+
+/// What a sealed token is bound to besides its content.
+fn sealed_for(kid: &str) -> aead::Aad<Vec<u8>> {
+    aead::Aad::from([SEAL_DOMAIN, kid.as_bytes()].concat())
 }
 
 struct Keys {
@@ -137,12 +144,20 @@ pub struct MediaUrl {
 }
 
 fn sign_with(k: &SigningKey, c: &Claims) -> anyhow::Result<String> {
-    let payload = B64.encode(serde_json::to_vec(c)?);
-    let tag = hmac::sign(
-        &k.key,
-        &[MAC_DOMAIN, k.kid.as_bytes(), b".", payload.as_bytes()].concat(),
-    );
-    Ok(format!("{}.{payload}.{}", k.kid, B64.encode(tag.as_ref())))
+    let nonce: [u8; aead::NONCE_LEN] = rand::random();
+    let mut text = serde_json::to_vec(c)?;
+    k.key
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            sealed_for(&k.kid),
+            &mut text,
+        )
+        .map_err(|_| anyhow::anyhow!("sealing a media token failed"))?;
+    Ok(format!(
+        "{}.{}",
+        k.kid,
+        B64.encode([&nonce[..], &text].concat())
+    ))
 }
 
 /// Builds a token the way the server does, from the database secret and the outside secret; for
@@ -157,7 +172,7 @@ pub fn mint(
     name: &str,
 ) -> anyhow::Result<String> {
     sign_with(
-        &derive(db_secret, outside_secret),
+        &derive(db_secret, outside_secret)?,
         &Claims {
             p: project,
             s: sha256.to_string(),
@@ -178,8 +193,8 @@ async fn read_keys(store: &Store, outside: &[u8]) -> anyhow::Result<Keys> {
             .fetch_optional(store.pool())
             .await?;
     Ok(Keys {
-        current: derive(&current, outside),
-        previous: previous.map(|p| derive(&p, outside)),
+        current: derive(&current, outside)?,
+        previous: previous.map(|p| derive(&p, outside)).transpose()?,
     })
 }
 
@@ -255,23 +270,21 @@ impl Media {
         if token.len() > MAX_TOKEN_LEN {
             return None;
         }
-        let mut parts = token.splitn(3, '.');
-        let (kid, payload, mac) = (parts.next()?, parts.next()?, parts.next()?);
-        let mac = B64.decode(mac).ok()?;
-        {
-            let keys = self.keys.read().unwrap_or_else(|e| e.into_inner());
-            let key = [Some(&keys.current), keys.previous.as_ref()]
-                .into_iter()
-                .flatten()
-                .find(|k| k.kid == kid)?;
-            hmac::verify(
-                &key.key,
-                &[MAC_DOMAIN, kid.as_bytes(), b".", payload.as_bytes()].concat(),
-                &mac,
-            )
+        let (kid, sealed) = token.split_once('.')?;
+        let sealed = B64.decode(sealed).ok()?;
+        let (nonce, text) = sealed.split_at_checked(aead::NONCE_LEN)?;
+        let nonce = aead::Nonce::try_assume_unique_for_key(nonce).ok()?;
+        let mut text = text.to_vec();
+        let keys = self.keys.read().unwrap_or_else(|e| e.into_inner());
+        let key = [Some(&keys.current), keys.previous.as_ref()]
+            .into_iter()
+            .flatten()
+            .find(|k| k.kid == kid)?;
+        let plain = key
+            .key
+            .open_in_place(nonce, sealed_for(kid), &mut text)
             .ok()?;
-        }
-        let c: Claims = serde_json::from_slice(&B64.decode(payload).ok()?).ok()?;
+        let c: Claims = serde_json::from_slice(plain).ok()?;
         valid_sha256(&c.s).then_some(c)
     }
 
@@ -653,8 +666,8 @@ mod tests {
     fn media(db: &[u8], out: &[u8], prev: Option<&[u8]>) -> Media {
         Media {
             keys: RwLock::new(Keys {
-                current: derive(db, out),
-                previous: prev.map(|p| derive(p, out)),
+                current: derive(db, out).unwrap(),
+                previous: prev.map(|p| derive(p, out).unwrap()),
             }),
             outside_secret: out.to_vec(),
             ttl: Duration::from_secs(60),
@@ -703,13 +716,34 @@ mod tests {
     }
 
     #[test]
+    fn the_token_tells_nothing_about_its_reader() {
+        let m = media(&[7; 32], b"outside-secret-0123456789", None);
+        let mut c = claims();
+        c.n = "person@example.com".into();
+        c.g = vec!["/teams/payments".into()];
+        let t = m.sign(&c).unwrap();
+        for part in t.split('.') {
+            let bytes = B64.decode(part).unwrap_or_default();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("person") && !text.contains("payments") && !text.contains(&c.s));
+        }
+        assert_ne!(t, m.sign(&c).unwrap());
+        let back = m.verify(&t).unwrap();
+        assert_eq!((back.n, back.g), (c.n, c.g));
+    }
+
+    #[test]
     fn the_database_secret_alone_is_not_enough() {
         let m = media(&[7; 32], b"outside-secret-0123456789", None);
         for guess in [&b""[..], b"outside-secret-0123456780", &[7u8; 32]] {
-            let forged = sign_with(&derive(&[7; 32], guess), &claims()).unwrap();
+            let forged = sign_with(&derive(&[7; 32], guess).unwrap(), &claims()).unwrap();
             assert!(m.verify(&forged).is_none());
         }
-        let right = sign_with(&derive(&[7; 32], b"outside-secret-0123456789"), &claims()).unwrap();
+        let right = sign_with(
+            &derive(&[7; 32], b"outside-secret-0123456789").unwrap(),
+            &claims(),
+        )
+        .unwrap();
         assert!(m.verify(&right).is_some());
     }
 

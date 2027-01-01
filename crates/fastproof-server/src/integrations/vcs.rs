@@ -5,8 +5,8 @@
 //! written by uploaders, so a launch that names another repository is refused. Calls carry the
 //! token in `Authorization` and never follow redirects. Text from launches is escaped so a
 //! comment cannot carry links, images, mentions or HTML. A launch that is not trusted
-//! (`fastproof_store::launch_trust`) sets no status on commits of branches trusted launches
-//! report for ([`status_refusal`]).
+//! (`fastproof_store::launch_trust`) sets no status on commits of protected branches, nor when
+//! the provider does not say which branches have the commit ([`status_refusal`]).
 
 use fastproof_store::analysis::settings::CaseSyncSettings;
 use reqwest::Method;
@@ -338,16 +338,74 @@ struct BranchRef {
     name: String,
 }
 
-/// Branches of one answer about a commit, at most; a commit on that many is not a merge
-/// request's own.
+#[derive(Deserialize)]
+struct RepositoryInfo {
+    default_branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GitRef {
+    #[serde(rename = "ref")]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Comparison {
+    status: String,
+}
+
+/// Branches of one answer, at most; an answer with that many is not complete.
 const MAX_COMMIT_BRANCHES: usize = 100;
+/// Protected branches a commit is compared with, at most.
+const MAX_COMPARED: usize = 20;
+
+/// Why no commit status is sent.
+enum Refusal {
+    /// The commit or its branch is this protected branch.
+    Protected(String),
+    /// More branches than are looked at.
+    TooMany,
+    /// The provider did not say what the decision needs.
+    Unknown(Outcome),
+}
+
+impl From<Outcome> for Refusal {
+    fn from(o: Outcome) -> Self {
+        Refusal::Unknown(o)
+    }
+}
 
 impl Api<'_> {
-    /// The branches the provider knows for a commit: GitLab names those that contain it,
-    /// GitHub those whose head it is. `None` when the provider does not say (the token may not
-    /// read the repository).
-    async fn branches_of(&self, repo: &str, sha: &str) -> Option<Vec<String>> {
-        let path = if self.settings.provider == "gitlab" {
+    fn gitlab(&self) -> bool {
+        self.settings.provider == "gitlab"
+    }
+
+    async fn read<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T, Outcome> {
+        let r = self.call(Method::GET, path, None).await?;
+        r.json().map_err(|e| Outcome::Retry(e.to_string(), None))
+    }
+
+    async fn default_branch(&self, repo: &str) -> Result<String, Outcome> {
+        let path = if self.gitlab() {
+            format!("/projects/{}", enc(repo))
+        } else {
+            format!("/repos/{repo}")
+        };
+        self.read::<RepositoryInfo>(&path)
+            .await?
+            .default_branch
+            .filter(|b| !b.is_empty())
+            .ok_or_else(|| Outcome::Fail("the provider names no default branch".into(), None))
+    }
+
+    /// The protected branch a commit is on, as the provider knows it.
+    async fn protected_branch_of(
+        &self,
+        repo: &str,
+        sha: &str,
+        protected: &ProtectedBranches,
+    ) -> Result<Option<String>, Refusal> {
+        let path = if self.gitlab() {
             format!(
                 "/projects/{}/repository/commits/{sha}/refs?type=branch&per_page={MAX_COMMIT_BRANCHES}",
                 enc(repo)
@@ -355,22 +413,71 @@ impl Api<'_> {
         } else {
             format!("/repos/{repo}/commits/{sha}/branches-where-head")
         };
-        let r = self.call(Method::GET, &path, None).await.ok()?;
-        let refs: Vec<BranchRef> = r.json().ok()?;
-        Some(refs.into_iter().map(|b| b.name).collect())
+        let known: Vec<BranchRef> = self.read(&path).await?;
+        if known.len() >= MAX_COMMIT_BRANCHES {
+            return Err(Refusal::TooMany);
+        }
+        if let Some(b) = known.into_iter().find(|b| protected.contains(&b.name)) {
+            return Ok(Some(b.name));
+        }
+        if self.gitlab() {
+            return Ok(None);
+        }
+        // GitHub named only the branches that end at the commit: ask whether the protected ones
+        // contain it.
+        let mut branches = std::collections::BTreeSet::new();
+        for prefix in protected.prefixes() {
+            let refs: Vec<GitRef> = self
+                .read(&format!(
+                    "/repos/{repo}/git/matching-refs/heads/{}?per_page={MAX_COMMIT_BRANCHES}",
+                    enc_path(&prefix)
+                ))
+                .await?;
+            if refs.len() >= MAX_COMMIT_BRANCHES {
+                return Err(Refusal::TooMany);
+            }
+            branches.extend(
+                refs.iter()
+                    .filter_map(|r| r.name.strip_prefix("refs/heads/"))
+                    .filter(|b| protected.contains(b))
+                    .map(str::to_string),
+            );
+        }
+        if branches.len() > MAX_COMPARED {
+            return Err(Refusal::TooMany);
+        }
+        for b in branches {
+            // The second page has no file list.
+            let c: Comparison = self
+                .read(&format!(
+                    "/repos/{repo}/compare/{}...{sha}?per_page=1&page=2",
+                    enc(&b)
+                ))
+                .await?;
+            if matches!(c.status.as_str(), "behind" | "identical") {
+                return Ok(Some(b));
+            }
+        }
+        Ok(None)
     }
 }
 
-/// The branches whose commits only trusted launches may judge: those of `caseSync.branches`,
-/// the baselines of the gates and the default branch.
-struct ProtectedBranches {
+/// [`enc`] that keeps the slashes.
+fn enc_path(s: &str) -> String {
+    s.split('/').map(enc).collect::<Vec<_>>().join("/")
+}
+
+/// The branches only trusted launches speak for: those of `caseSync.branches`, the baselines of
+/// the gates and the default branch.
+pub struct ProtectedBranches {
     sync: CaseSyncSettings,
     baselines: Vec<String>,
     default: Option<String>,
 }
 
 impl ProtectedBranches {
-    async fn of(st: &AppState, project_id: uuid::Uuid) -> anyhow::Result<Self> {
+    /// The default branch is the one trusted launches reported, if any did.
+    pub async fn of(st: &AppState, project_id: uuid::Uuid) -> anyhow::Result<Self> {
         let doc = st.store.project_settings_json(project_id).await?;
         let gates = super::settings::IntegrationSettings::parse(&doc)
             .map(|s| s.gates)
@@ -386,51 +493,87 @@ impl ProtectedBranches {
         })
     }
 
-    fn contains(&self, branch: &str) -> bool {
-        self.sync
-            .branch_trusted(Some(branch), self.default.as_deref())
+    pub fn contains(&self, branch: &str) -> bool {
+        self.default.as_deref() == Some(branch)
+            || self.sync.branch_trusted(Some(branch), None)
             || self.baselines.iter().any(|b| b == branch)
+    }
+
+    /// What the names of these branches begin with: a name, or a pattern up to its first `*`.
+    fn prefixes(&self) -> std::collections::BTreeSet<String> {
+        self.sync
+            .branches
+            .iter()
+            .chain(&self.baselines)
+            .chain(&self.default)
+            .map(|p| p.split('*').next().unwrap_or_default().to_string())
+            .collect()
     }
 }
 
-/// Why a launch may not set the status of its commit: it is not trusted, and its branch or its
-/// commit belongs to a protected branch that trusted launches report for.
+/// Why a launch may not set the status of its commit: the project has trusted pipelines, the launch
+/// is not of one, and its branch or its commit is on a protected branch or may be.
 async fn status_refusal(
     api: &Api<'_>,
     project_id: uuid::Uuid,
     repo: &str,
     sha: &str,
     s: &Summary,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<Refusal>> {
     let store = &api.st.store;
-    if store.launch_is_trusted(s.launch.id).await? {
+    if !store.has_trusted_pipelines(project_id).await?
+        || store.launch_is_trusted(s.launch.id).await?
+    {
         return Ok(None);
     }
-    let protected = ProtectedBranches::of(api.st, project_id).await?;
-    let mut candidates: Vec<String> = s.launch.branch.iter().cloned().collect();
-    candidates.extend(store.trusted_branches_of_commit(project_id, sha).await?);
-    let reported = candidates.len();
-    if let Some(known) = api.branches_of(repo, sha).await {
-        if known.len() >= MAX_COMMIT_BRANCHES {
-            return Ok(Some(
-                "no commit status: the commit is on many branches and the token of the launch lacks cases:sync".into(),
-            ));
-        }
-        candidates.extend(known);
-    }
-    tracing::debug!(launch = %s.launch.id, reported, known = candidates.len() - reported, "branches of the commit");
-    for b in candidates.iter().filter(|b| protected.contains(b)) {
-        if store
-            .branch_has_trusted(project_id, b, chrono::Utc::now())
-            .await?
-        {
-            return Ok(Some(format!(
-                "no commit status: the commit or branch is {}, for which only launches of tokens with cases:sync set one",
-                plain(b, 100)
-            )));
+    let mut protected = ProtectedBranches::of(api.st, project_id).await?;
+    if protected.default.is_none() {
+        match api.default_branch(repo).await {
+            Ok(b) => protected.default = Some(b),
+            Err(o) => return Ok(Some(Refusal::Unknown(o))),
         }
     }
-    Ok(None)
+    let mut reported: Vec<String> = s.launch.branch.iter().cloned().collect();
+    reported.extend(store.trusted_branches_of_commit(project_id, sha).await?);
+    if let Some(b) = reported.into_iter().find(|b| protected.contains(b)) {
+        return Ok(Some(Refusal::Protected(b)));
+    }
+    Ok(match api.protected_branch_of(repo, sha, &protected).await {
+        Ok(b) => b.map(Refusal::Protected),
+        Err(r) => Some(r),
+    })
+}
+
+/// The outcome of a delivery whose commit status is refused; a provider that may answer later
+/// is asked again.
+fn refused(r: Refusal) -> Outcome {
+    const WHO: &str = "the token of the launch lacks cases:sync";
+    match r {
+        Refusal::Protected(b) => Outcome::Fail(
+            format!(
+                "no commit status: the commit or branch is {}, and {WHO}",
+                plain(&b, 100)
+            ),
+            None,
+        ),
+        Refusal::TooMany => Outcome::Fail(
+            format!("no commit status: there are too many branches to check, and {WHO}"),
+            None,
+        ),
+        Refusal::Unknown(o) => {
+            let text = |why: String| {
+                format!(
+                    "no commit status: the provider did not say which branches have the commit ({why}), and {WHO}"
+                )
+            };
+            match o {
+                Outcome::Retry(why, code) => Outcome::Retry(text(why), code),
+                Outcome::Throttled(why, code, d) => Outcome::Throttled(text(why), code, d),
+                Outcome::Fail(why, code) => Outcome::Fail(text(why), code),
+                Outcome::Delivered(code) => Outcome::Fail(text("no answer".into()), code),
+            }
+        }
+    }
 }
 
 /// Whether a launch has anything to post (a merge request number or a commit) and its branch
@@ -508,7 +651,16 @@ pub async fn deliver(
     {
         match status_refusal(&api, project_id, &repo, sha, s).await {
             Ok(None) => {}
-            Ok(Some(reason)) => return Outcome::Fail(reason, None),
+            Ok(Some(r)) => {
+                let o = refused(r);
+                if let Outcome::Fail(why, _)
+                | Outcome::Retry(why, _)
+                | Outcome::Throttled(why, ..) = &o
+                {
+                    tracing::warn!(launch = %s.launch.id, "{why}");
+                }
+                return o;
+            }
             Err(e) => {
                 tracing::warn!(launch = %s.launch.id, error = %format!("{e:#}"), "checking who may set a commit status failed");
                 return Outcome::Retry("internal error".into(), None);

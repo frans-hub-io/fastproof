@@ -320,8 +320,7 @@ async fn baseline_for(
             new_failures: n,
             new_errors,
             note: c.skipped_untrusted.then(|| {
-                "newer launches of the branch are not used: their tokens lack cases:sync"
-                    .to_string()
+                "launches of the branch whose tokens lack cases:sync are not used".to_string()
             }),
         },
         names,

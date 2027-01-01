@@ -46,7 +46,8 @@ pub mod wire;
 
 use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::request::Parts;
-use fastproof_store::launch_trust::Contribution;
+use fastproof_store::launch_trust::{Contribution, LaunchCaller};
+use fastproof_store::launches::LaunchStart;
 use fastproof_store::{Launch, Project};
 use franshub_access::Permission;
 use franshub_auth::{Auth, require};
@@ -381,9 +382,11 @@ impl AppState {
         launch: &Launch,
         mark: bool,
     ) -> ApiResult<()> {
+        let key = crate::limits::caller_key(auth);
+        let caller = self.launch_caller(auth, &project.key, &key);
         match self
             .store
-            .untrusted_contributor(project.id, launch.id, &auth.principal.name, mark)
+            .untrusted_contributor(project.id, launch.id, &caller, mark)
             .await?
         {
             None => Err(ApiError::not_found("launch")),
@@ -391,57 +394,122 @@ impl AppState {
             Some(Contribution::Trusted) => Err(ApiError::new(
                 axum::http::StatusCode::CONFLICT,
                 "launch_trusted",
-                "a caller with cases:sync started this launch, so a caller without it cannot add to it: \
+                "a caller with cases:sync started this launch, so a caller without it cannot write to it: \
                  use the same token in every job of a pipeline, or another externalId",
             )),
             Some(Contribution::Finished) => Err(ApiError::new(
                 axum::http::StatusCode::CONFLICT,
                 "launch_finished",
-                "the launch is finished: only its creator or a caller with cases:sync may add to it",
+                "the launch is finished: only its creator or a caller with cases:sync may write to it",
             )),
         }
     }
 
-    /// A caller joined an existing launch by its external id. Without `cases:sync` it may not
-    /// join a launch of a caller that has it (409 `launch_trusted`); with it, a launch that a
-    /// caller without it started becomes the caller's (`Store::take_over_launch`). A finished
-    /// launch is only named by a join; every write into it has its own check.
+    /// Every other write into a launch (attachments, uploads past the server, log lines): a merged
+    /// launch takes none (409 `launch_merged`); a caller without `cases:sync` writes only into a
+    /// finished launch it created (else 409 `launch_finished`) and never into one that a caller with
+    /// it started (409 `launch_trusted`).
+    pub async fn launch_contributor(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        launch: &Launch,
+    ) -> ApiResult<()> {
+        self.refuse_merged(launch)?;
+        if auth
+            .principal
+            .allowed(&self.perms.cases_sync, Some(&project.key))
+        {
+            return Ok(());
+        }
+        self.untrusted_contributor(auth, project, launch, false)
+            .await
+    }
+
+    /// A change of the launch itself (name, attributes, `important`): the rule of
+    /// [`AppState::launch_contributor`], and holders of `results:triage` may do it too.
+    pub async fn launch_editor(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        launch: &Launch,
+    ) -> ApiResult<()> {
+        self.refuse_merged(launch)?;
+        if auth
+            .principal
+            .allowed(&self.perms.results_triage, Some(&project.key))
+        {
+            return Ok(());
+        }
+        self.launch_contributor(auth, project, launch).await
+    }
+
+    /// The caller as the store knows who starts a launch; `key`: [`crate::limits::caller_key`].
+    pub fn launch_caller<'a>(
+        &self,
+        auth: &'a Auth,
+        project: &str,
+        key: &'a str,
+    ) -> LaunchCaller<'a> {
+        LaunchCaller {
+            name: &auth.principal.name,
+            key: Some(key),
+            can_sync: auth
+                .principal
+                .allowed(&self.perms.cases_sync, Some(project)),
+        }
+    }
+
+    /// Creates a launch or joins the one with the same external id (`false`); `source` names the
+    /// API in the audit log. Without `cases:sync` a caller may not join a running launch of a caller
+    /// that has it (409 `launch_trusted`); with it, it never joins a launch started without it
+    /// (`Store::start_launch_by`). A finished launch is only named by a join; every write into
+    /// it has its own check.
+    pub async fn start_launch(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        start: &LaunchStart,
+        source: Option<&str>,
+    ) -> ApiResult<(Launch, bool)> {
+        let key = crate::limits::caller_key(auth);
+        let caller = self.launch_caller(auth, &project.key, &key);
+        let started = self.store.start_launch_by(project, start, &caller).await?;
+        let launch = started.launch;
+        if !started.created {
+            self.joined_launch(auth, project, &launch).await?;
+            return Ok((launch, false));
+        }
+        let mut detail = serde_json::json!({"launchId": launch.id, "number": launch.number, "name": launch.name,
+            "externalId": launch.external_id, "debug": launch.debug});
+        if let Some(source) = source {
+            detail["source"] = source.into();
+        }
+        if let Some(old) = started.set_aside {
+            detail["setAside"] = serde_json::json!({"launchId": old.id, "number": old.number});
+        }
+        self.audit(auth, "launch.create", Some(&project.key), detail)
+            .await;
+        Ok((launch, true))
+    }
+
+    /// A caller names a launch that exists: see [`AppState::start_launch`].
     pub async fn joined_launch(
         &self,
         auth: &Auth,
         project: &Project,
         launch: &Launch,
     ) -> ApiResult<()> {
-        if !self.store.launch_trust() || launch.finished_at.is_some() {
+        if !self.store.launch_trust()
+            || launch.finished_at.is_some()
+            || auth
+                .principal
+                .allowed(&self.perms.cases_sync, Some(&project.key))
+        {
             return Ok(());
         }
-        let trusted = auth
-            .principal
-            .allowed(&self.perms.cases_sync, Some(&project.key));
-        if !trusted {
-            return self
-                .untrusted_contributor(auth, project, launch, false)
-                .await;
-        }
-        if self
-            .store
-            .take_over_launch(
-                project.id,
-                launch.id,
-                &auth.principal.name,
-                &crate::limits::caller_key(auth),
-            )
-            .await?
-        {
-            self.audit(
-                auth,
-                "launch.takeover",
-                Some(&project.key),
-                serde_json::json!({"launchId": launch.id, "number": launch.number}),
-            )
-            .await;
-        }
-        Ok(())
+        self.untrusted_contributor(auth, project, launch, false)
+            .await
     }
 
     /// Whether the caller has `cases:review` in the project.

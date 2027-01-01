@@ -1685,18 +1685,6 @@ impl Store {
         .collect())
     }
 
-    /// Records the stable key of the caller that created a launch.
-    pub async fn set_launch_owner_key(&self, launch_id: Uuid, key: &str) -> anyhow::Result<()> {
-        sqlx::query(
-            "update launches set created_by_key = $2 where id = $1 and created_by_key is null",
-        )
-        .bind(launch_id)
-        .bind(no_nul(key))
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
     /// Whether any of these results of the project belongs to a launch merged into another.
     pub async fn results_in_merged_launches(
         &self,

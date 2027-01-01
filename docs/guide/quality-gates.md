@@ -51,9 +51,9 @@ other metrics become the difference to that launch: `{"metric": "failed", "op": 
 distinct baselines. When the comparison branch has no finished launch yet, `newFailures` counts every
 failure as new, and the other rules with a `baseline` hold; both carry a `note` in the result.
 
-When tokens with `cases:sync` report for the comparison branch, only their launches are its baseline: a launch of a
-merge request token that names the branch is passed over, and the rule says so in its `note`. Comparisons of an
-untrusted launch with earlier launches of its own branch use all of them. See
+In a project with launches of tokens with `cases:sync`, only such launches are a baseline of gate rules: a launch of a
+merge request token that names the branch is passed over, and the rule says so in its `note`. When the branch has no other
+launch, there is no baseline. Comparisons of an untrusted launch with earlier launches of its own branch use all of them. See
 [Pipelines of merge requests](../operations/security.md#pipelines-of-merge-requests).
 
 ## New errors, to investigate and total

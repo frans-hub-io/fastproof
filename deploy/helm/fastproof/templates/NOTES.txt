@@ -5,7 +5,7 @@ Service: {{ include "fastproof.fullname" . }} (http {{ .Values.service.port }}, 
 Public URL: {{ . }}
 {{- end }}
 {{- if include "fastproof.traceViewerHost" . }}
-Trace viewer: {{ .Values.traceViewer.url }} (the host name needs DNS and a certificate like the public URL)
+Trace viewer: {{ .Values.traceViewer.url }} (the host name needs DNS and a certificate like the public URL, and is best on another domain)
 {{- end }}
 
 Try it locally:

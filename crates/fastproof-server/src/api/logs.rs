@@ -105,7 +105,7 @@ pub fn validate(l: &mut LogLine, max_line: usize) -> Result<(), String> {
         content((Vec<LogLine> = "application/json"), (inline(super::wire::Ndjson) = "application/x-ndjson"),
             (inline(super::wire::Ndjson) = "application/ndjson"), (inline(super::wire::Ndjson) = "application/jsonl"))),
     responses((status = 202, body = LogIngestSummary), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody), (status = 413, body = ErrorBody), (status = 415, body = ErrorBody),
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "`launch_finished`, `launch_trusted` or `launch_merged`"), (status = 413, body = ErrorBody), (status = 415, body = ErrorBody),
         (status = 503, body = ErrorBody)))]
 pub async fn ingest(
     State(s): State<AppState>,
@@ -115,7 +115,7 @@ pub async fn ingest(
 ) -> ApiResult<(StatusCode, Json<LogIngestSummary>)> {
     let project = s.project_for(&auth, &key, &s.perms.launches_write).await?;
     let launch = s.launch_of(&project, id).await?;
-    s.refuse_merged(&launch)?;
+    s.launch_contributor(&auth, &project, &launch).await?;
     identity_encoding(&req)?;
     let ct = req
         .headers()

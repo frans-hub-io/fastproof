@@ -7,6 +7,8 @@ use sqlx::{Postgres, QueryBuilder, Row};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::ingest::{TX_ATTEMPTS, retry_pause, retryable};
+use crate::launch_trust::{LaunchCaller, SetAside, set_aside};
 use crate::{
     Attribute, Counts, Launch, LaunchCi, LaunchEnvironment, LaunchVcs, Page, Store, UploadCounts,
     json_no_nul, no_nul,
@@ -178,10 +180,18 @@ pub(crate) async fn insert_launch(
     conn: &mut sqlx::PgConnection,
     project: &crate::Project,
     start: &LaunchStart,
-    created_by: &str,
-    can_sync: bool,
+    by: &LaunchCaller<'_>,
+    origin: Origin,
 ) -> anyhow::Result<Option<Uuid>> {
-    insert_launch_with(conn, project, start, created_by, can_sync, true).await
+    insert_launch_with(conn, project, start, by, origin, true).await
+}
+
+/// What a new launch comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Pipeline,
+    Plan,
+    History,
 }
 
 /// [`insert_launch`], with `announce` false for no `launch.created` event and notification
@@ -190,24 +200,27 @@ pub(crate) async fn insert_launch_with(
     conn: &mut sqlx::PgConnection,
     project: &crate::Project,
     start: &LaunchStart,
-    created_by: &str,
-    can_sync: bool,
+    by: &LaunchCaller<'_>,
+    origin: Origin,
     announce: bool,
 ) -> anyhow::Result<Option<Uuid>> {
     let project_id = project.id;
     let number: i64 = sqlx::query_scalar(
         "update projects set launch_seq = launch_seq + 1, launch_count = launch_count + 1, \
-             last_launch_at = now() where id = $1 returning launch_seq",
+             last_launch_at = now(), \
+             trusted_pipeline_at = coalesce(trusted_pipeline_at, case when $2 then now() end) \
+           where id = $1 returning launch_seq",
     )
     .bind(project_id)
+    .bind(by.can_sync && origin == Origin::Pipeline && !start.debug.unwrap_or(false))
     .fetch_one(&mut *conn)
     .await?;
     let to_json = |v: Option<serde_json::Value>| v.map(json_no_nul);
     let id = Uuid::now_v7();
     let inserted: Option<Uuid> = sqlx::query_scalar(
             "insert into launches (id, project_id, number, external_id, name, debug, ci, vcs, environment, \
-             attributes, branch, env_key, created_by, created_by_can_sync) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+             attributes, branch, env_key, created_by, created_by_can_sync, created_by_key) \
+             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) \
              on conflict (project_id, external_id) do nothing returning id",
         )
         .bind(id)
@@ -236,8 +249,9 @@ pub(crate) async fn insert_launch_with(
                 .and_then(|e| e.key.as_deref())
                 .map(no_nul),
         )
-        .bind(no_nul(created_by))
-        .bind(can_sync)
+        .bind(no_nul(by.name))
+        .bind(by.can_sync)
+        .bind(by.key.map(no_nul))
         .fetch_optional(&mut *conn)
         .await?;
     if inserted.is_none() {
@@ -255,6 +269,16 @@ pub(crate) async fn insert_launch_with(
     .await?;
     crate::events::notify_launch(&mut *conn, &project.key, id).await?;
     Ok(Some(id))
+}
+
+/// The answer to a start request.
+#[derive(Debug)]
+pub struct StartedLaunch {
+    pub launch: Launch,
+    /// False when the request joined an existing launch.
+    pub created: bool,
+    /// The launch that held the external id before.
+    pub set_aside: Option<SetAside>,
 }
 
 impl Store {
@@ -278,28 +302,84 @@ impl Store {
         created_by: &str,
         can_sync: bool,
     ) -> anyhow::Result<(Launch, bool)> {
-        let project_id = project.id;
-        if let Some(ext) = &start.external_id
-            && let Some(l) = self.launch_by_external(project_id, ext).await?
-        {
-            return Ok((self.joined(l, start, can_sync).await?, false));
+        let by = LaunchCaller {
+            name: created_by,
+            key: None,
+            can_sync,
+        };
+        let s = self.start_launch_by(project, start, &by).await?;
+        Ok((s.launch, s.created))
+    }
+
+    /// Creates a launch, or returns the existing one with the same external id. A caller with
+    /// `cases:sync` does not continue a launch that was started without it: in one transaction
+    /// that launch loses the external id ([`crate::launch_trust`]) and a new one gets it. Of several
+    /// such callers at the same time one creates the launch and the others join it.
+    pub async fn start_launch_by(
+        &self,
+        project: &crate::Project,
+        start: &LaunchStart,
+        by: &LaunchCaller<'_>,
+    ) -> anyhow::Result<StartedLaunch> {
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            if let Some(ext) = &start.external_id
+                && let Some((l, gives_way)) = self.external_launch(project.id, ext).await?
+                && self.continues(by, gives_way)
+            {
+                return Ok(StartedLaunch {
+                    launch: self.joined(l, start, by.can_sync).await?,
+                    created: false,
+                    set_aside: None,
+                });
+            }
+            match self.create_launch(project, start, by).await {
+                Ok(Some((id, set_aside))) => {
+                    let launch = self
+                        .launch(project.id, id)
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("launch vanished after insert"))?;
+                    return Ok(StartedLaunch {
+                        launch,
+                        created: true,
+                        set_aside,
+                    });
+                }
+                // Another caller took the external id meanwhile: look again.
+                Ok(None) if attempt < TX_ATTEMPTS => {}
+                Ok(None) => anyhow::bail!("the external id changed hands too often"),
+                Err(e) if attempt < TX_ATTEMPTS && retryable(&e).is_some() => {
+                    retry_pause("start", &e, attempt).await;
+                }
+                Err(e) => return Err(e),
+            }
         }
+    }
+
+    async fn create_launch(
+        &self,
+        project: &crate::Project,
+        start: &LaunchStart,
+        by: &LaunchCaller<'_>,
+    ) -> anyhow::Result<Option<(Uuid, Option<SetAside>)>> {
         let mut tx = self.pool.begin().await?;
-        let Some(id) = insert_launch(&mut tx, project, start, created_by, can_sync).await? else {
+        let mut aside = None;
+        if let Some(ext) = &start.external_id
+            && !self.continues(by, true)
+        {
+            sqlx::query("select 1 from projects where id = $1 for no key update")
+                .bind(project.id)
+                .execute(&mut *tx)
+                .await?;
+            aside = set_aside(&mut tx, project, ext).await?;
+        }
+        let Some(id) = insert_launch(&mut tx, project, start, by, Origin::Pipeline).await? else {
             tx.rollback().await?;
-            let ext = start.external_id.as_deref().unwrap_or_default();
-            let l = self
-                .launch_by_external(project_id, ext)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("launch vanished after a conflict"))?;
-            return Ok((self.joined(l, start, can_sync).await?, false));
+            return Ok(None);
         };
         tx.commit().await?;
-        let l = self
-            .launch(project_id, id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("launch vanished after insert"))?;
-        Ok((l, true))
+        Ok(Some((id, aside)))
     }
 
     /// An existing launch a start request joined: a plan launch joined by a token with

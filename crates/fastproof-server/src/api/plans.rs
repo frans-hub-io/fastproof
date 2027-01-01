@@ -451,18 +451,11 @@ pub async fn start_plan_launch(
     if let Some(ci) = ci {
         return start_in_ci(&s, &auth, &p, id, &body, ci, start, permit).await;
     }
-    let can_sync = auth.principal.allowed(&s.perms.cases_sync, Some(&p.key));
+    let caller_key = crate::limits::caller_key(&auth);
+    let caller = s.launch_caller(&auth, &p.key, &caller_key);
     let started = s
         .store
-        .start_plan_launch(
-            &p,
-            id,
-            &body,
-            &start,
-            &auth.principal.name,
-            can_sync,
-            &s.cfg.tm,
-        )
+        .start_plan_launch(&p, id, &body, &start, &caller, &s.cfg.tm)
         .await
         .map_err(tm_error)?;
     let launch = started.launch;
@@ -640,7 +633,8 @@ async fn start_in_ci(
     {
         return Err(refused(r));
     }
-    let can_sync = auth.principal.allowed(&s.perms.cases_sync, Some(&p.key));
+    let caller_key = crate::limits::caller_key(auth);
+    let caller = s.launch_caller(auth, &p.key, &caller_key);
     let mut launches: Vec<Launch> = Vec::new();
     let mut first: Option<fastproof_store::tm::plans::StartedPlanLaunch> = None;
     let mut failure: Option<ApiError> = None;
@@ -662,15 +656,7 @@ async fn start_in_ci(
         }
         match s
             .store
-            .start_plan_launch(
-                p,
-                plan_id,
-                body,
-                &st,
-                &auth.principal.name,
-                can_sync,
-                &s.cfg.tm,
-            )
+            .start_plan_launch(p, plan_id, body, &st, &caller, &s.cfg.tm)
             .await
         {
             Ok(started) if !started.created => {

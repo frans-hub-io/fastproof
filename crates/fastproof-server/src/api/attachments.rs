@@ -79,7 +79,7 @@ pub fn inline_safe(ct: &str) -> bool {
     request_body(description = "the raw file (any content type; it is kept with the file)",
         content((inline(super::wire::Binary) = "application/octet-stream"), (inline(super::wire::Binary) = "*/*"))),
     responses((status = 201, body = AttachmentCreated), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
-        (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)))]
+        (status = 409, body = ErrorBody, description = "`launch_finished`, `launch_trusted` or `launch_merged`"), (status = 413, body = ErrorBody), (status = 503, body = ErrorBody)))]
 pub async fn upload(
     State(s): State<AppState>,
     auth: Auth,
@@ -88,7 +88,7 @@ pub async fn upload(
 ) -> ApiResult<(StatusCode, Json<AttachmentCreated>)> {
     let project = s.project_for(&auth, &key, &s.perms.launches_write).await?;
     let launch = s.launch_of(&project, id).await?;
-    s.refuse_merged(&launch)?;
+    s.launch_contributor(&auth, &project, &launch).await?;
     let (limit, max) = if s.limits.max_entry_bytes < s.cfg.max_upload_bytes {
         ("max_entry_bytes", s.limits.max_entry_bytes)
     } else {

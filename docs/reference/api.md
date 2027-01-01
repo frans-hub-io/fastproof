@@ -106,7 +106,7 @@ no `Authorization` header and no cookie and serve like the content route, ranges
 `Cache-Control: private, max-age=<seconds until expiresAt>`; headers with credentials are ignored.
 
 The token is opaque and URL-safe and carries the project, the SHA-256, the expiry and the principal that asked,
-signed with HMAC-SHA256 under a key that combines a database secret with `FASTPROOF_MEDIA_URL_KEY`. A URL is
+encrypted with AES-256-GCM under a key that combines a database secret with `FASTPROOF_MEDIA_URL_KEY`. A URL is
 valid until `expiresAt`: `FASTPROOF_MEDIA_URL_TTL_SECONDS` after the request (300 by default, 3600 at most), or
 the end of the caller's session or bearer token when that comes first. A URL stops working when the attachment
 is deleted or when the principal that asked no longer reads the project (a revoked or expired API token, a
@@ -215,8 +215,8 @@ management routes answer:
 | 409 | `run_item_not_final` | A defect on a run item without a final status |
 | 409 | `no_issue_tracker` | A new-issue link when the project has no matching issue tracker |
 | 403 | `ai_self_review` | The creator of an unreviewed AI case reviews or activates it, or the author of a suggestion accepts it |
-| 409 | `launch_trusted` | Joining, results, uploads or the finish of a launch that a caller with `cases:sync` started, by a caller without it |
-| 409 | `launch_finished` | Uploads, results or a second finish into a finished launch by a caller that neither created it nor has `cases:sync` |
+| 409 | `launch_trusted` | Joining, results, uploads, attachments, log lines, changes or the finish of a launch that a caller with `cases:sync` started, by a caller without it |
+| 409 | `launch_finished` | Uploads, results, attachments, log lines, changes or a second finish of a finished launch by a caller that neither created it nor has `cases:sync` |
 | 409 | `import_busy` | Another import of the project is running |
 | 409 | `history_import_busy`, `history_import_quota` | An import of Allure history is queued or running in the project (or two on the server), or the project started 20 in 24 hours |
 | 409 | `export_busy` | Too many zip exports of the caller (2) or the project (4) are queued or running; `details {limit, max}` |
@@ -248,5 +248,6 @@ curl -fsS -X POST "$api/launches/$launch/uploads?fileName=junit.xml" \
 curl -fsS -X POST "$api/launches/$launch/finish" -H "$auth" -H 'Content-Type: application/json' -d '{}'
 ```
 
-Starting the launch again with the same `externalId` returns the existing launch (`200` instead of `201`),
+Starting the launch again with the same `externalId` returns the existing launch (`200` instead of `201`; a token with
+`cases:sync` gets a new launch when the existing one was started without it),
 so every shard can run the first call safely.

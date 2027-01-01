@@ -1,5 +1,6 @@
 // Runs before the vendored service worker of the trace viewer: the viewer opens only traces this
-// FastProof server signed, and files and snapshots of a trace get a policy of their own.
+// FastProof server signed, and files and snapshots of a trace get a policy of their own. A snapshot
+// needs the base address of its page: without it the styles and images it recorded are not found.
 (() => {
   const here = self.location.origin;
   const signed = (v) => {
@@ -20,7 +21,7 @@
     const file = path.startsWith('/file/') || path === '/file';
     if (!file && !path.startsWith('/snapshot/')) return r;
     const headers = new Headers(r.headers);
-    headers.append('Content-Security-Policy', file ? "sandbox; default-src 'none'" : "object-src 'none'; form-action 'none'");
+    headers.append('Content-Security-Policy', file ? "sandbox; default-src 'none'" : "object-src 'none'; form-action 'none'; frame-src 'self' data:; base-uri http: https:; connect-src 'self'");
     headers.set('X-Content-Type-Options', 'nosniff');
     return new Response(r.body, { status: r.status, statusText: r.statusText, headers });
   };

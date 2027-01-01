@@ -127,6 +127,46 @@ pub async fn by_host(State(v): State<ViewerHost>, req: Request, next: Next) -> R
     }
 }
 
+/// Remembers that [`forget_old_viewer`] was sent to this browser.
+const CLEARED: &str = "fp_storage_cleared";
+
+/// Middleware of the application: the first page a browser loads, and the first sign-in, carry
+/// `Clear-Site-Data: "storage"`, which removes service workers older releases left. It also removes
+/// what the UI keeps in the browser (the color scheme, table settings, a token of a tab), so it is sent
+/// once: a cookie remembers it. `secure`: the application is served over https.
+pub async fn forget_old_viewer(State(secure): State<bool>, req: Request, next: Next) -> Response {
+    let h = req.headers();
+    let done = h
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .any(|c| c.trim().split_once('=').is_some_and(|(k, _)| k == CLEARED));
+    let page = req.method() == axum::http::Method::GET
+        && h.get("sec-fetch-dest").is_none_or(|d| d == "document");
+    let auth = matches!(req.uri().path(), "/auth/login" | "/auth/callback");
+    let mut r = next.run(req).await;
+    let html = r
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/html"));
+    if done || !page || !(auth || html) {
+        return r;
+    }
+    r.headers_mut()
+        .insert("clear-site-data", HeaderValue::from_static("\"storage\""));
+    r.headers_mut().append(
+        header::SET_COOKIE,
+        HeaderValue::from_static(if secure {
+            "fp_storage_cleared=1; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax; Secure"
+        } else {
+            "fp_storage_cleared=1; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax"
+        }),
+    );
+    r
+}
+
 /// `/trace/` of the application, where releases before 0.2.4 had the viewer: a page that says
 /// so, and a service worker that removes the one those releases left in browsers.
 pub fn legacy_router<S: Clone + Send + Sync + 'static>() -> Router<S> {

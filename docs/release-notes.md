@@ -2,28 +2,90 @@
 
 ## 0.2.4
 
-Security release. Read [Upgrading](operations/upgrading.md#024-trace-viewer-on-its-own-address-trusted-launches) first: the
-trace viewer needs an address of its own, everybody signs in once more, and every browser has to load the new UI once
-before it opens links to `/trace/`.
+Published as `docker.io/franshub/fastproof:0.2.4` for `linux/amd64` and `linux/arm64`; Helm chart
+`fastproof` 0.2.4. Security release with three migrations, and new versions of the reporters.
 
-- **Trace viewer on its own address.** Playwright traces open on a second host name, apart from the application
+Before the upgrade read [Upgrading](operations/upgrading.md#024-trace-viewer-on-its-own-address-trusted-launches). What
+needs somebody:
+
+- **Trace viewer.** To keep opening Playwright traces in the browser, give the viewer a host name of its own.
+- **People.** Everybody signs in once more, and opens FastProof itself before any link to `/trace/`.
+- **Pipelines.** Jobs of one pipeline need the same kind of token: all with `cases:sync` or all without it. Protected
+  branches report with `cases:sync`.
+- **Commit statuses.** The `vcs` token must be able to read the repository.
+- **Single sign-on.** Each user name belongs to one identity of the provider: accounts that share a name need names of
+  their own. Set `FASTPROOF_TRUSTED_PROXIES` when a proxy is in front.
+- **Helm.** With a Service of type `LoadBalancer` or `NodePort`, scrape metrics from `<release>-fastproof-ops`.
+- **Reporters.** Update the packages, and send saved sessions of older ones with `flush`.
+
+Reports and attachments:
+
+- **Trace viewer on its own address.** Traces open on a second host name, apart from the application
   (`FASTPROOF_TRACE_VIEWER_URL`, `traceViewer.url` in the chart). Without it the UI offers the download and the
   `npx playwright show-trace` command. The first page after the upgrade removes what the old viewer left in the browser.
-- **Trusted launches stay trusted.** A launch started with a `cases:sync` token takes results, uploads, attachments, log lines,
-  changes and joins only from tokens with that permission, and such a token never continues a launch started without it: it
-  gets its own. Once a project has such launches, baselines, `newErrors`, the pass rate metric and commit statuses of
-  protected branches follow only them (`FASTPROOF_LAUNCH_TRUST`).
-- **Media URLs.** The address of an attachment is encrypted, so it does not show who asked for it.
-- **Logs.** Errors of the S3 store are logged without the address of the request.
-- **Names.** Attachment names from all report formats are kept on one line without direction marks; titles of tests and
-  steps lose characters that reorder text.
-- **Content types.** The same file attached with different content types in one upload keeps each of them.
-- **CLI.** Git and job addresses from the CI environment are sent without user info, query and fragment. Direct uploads
-  go only to https addresses (http when the server is configured with http) and follow no redirects.
+- **Deleted content is gone at once.** An attachment that only a deleted launch, a purged test case or a deleted project
+  used answers `404` from then on, in the API and under media URLs, and so do exports of a deleted launch. Content that
+  another launch, case or manual run uses stays.
+- **Media URLs** are encrypted, so they do not show who asked for them.
+- **Names and types.** Attachment names from all report formats stay on one line without direction marks, and titles of
+  tests and steps lose characters that reorder text. The same file attached with different content types in one upload
+  keeps each of them. Attachments do not load as scripts, workers, style sheets or plugins.
 - **Times.** Durations outside 0 to 10 years and times that do not fit are left out. A result that starts more than five
   minutes in the future gets the time it arrived.
-- **Jobs.** A job that stops with an internal error releases its lease at once and is tried again.
-- **Video preparation** reads files with very many boxes within its memory limit.
+
+Launches:
+
+- **Trusted launches stay trusted.** A launch started with a `cases:sync` token takes joins and writes only from tokens with
+  that permission (`409 launch_trusted`), and such a token never continues a launch started without it: it gets its own. Once
+  a project has such launches, baselines, `newErrors`, the pass rate metric and commit statuses of protected branches follow
+  only them. See [Pipelines of merge requests](operations/security.md#pipelines-of-merge-requests).
+- **Finished launches take writes by one rule.** Attachments, direct uploads, log lines and `PATCH` follow the rule of
+  uploads and results: the caller that created the launch or one with `cases:sync`, otherwise `409 launch_finished`. `PATCH`
+  is also open to `results:triage`. See [Finished launches](reference/api.md#finished-launches).
+- **The creator of a launch is the token or the person, not the name.** A new token with the name of a revoked one is
+  another caller.
+
+Sign-in and administration:
+
+- **A user name belongs to one identity of the provider.** The first sign-in or bearer JWT with a name records its `sub`;
+  another identity with that name is refused until an administrator releases it. See
+  [User names belong to one identity](operations/security.md#user-names-belong-to-one-identity).
+- **End the sessions of a person** with `DELETE /api/v1/admin/users/{name}/sessions`, for example after a role was taken away
+  at the provider.
+- **Sign-ins under way** are kept in an encrypted cookie instead of on the server, and have no limit any more. Requests to
+  the provider are limited at a time, with a line of its own for each client. See
+  [Sign-in](operations/configuration.md#sign-in).
+- **The sign-in page** says why a single sign-on did not work and whom to ask.
+
+Integrations and operation:
+
+- **Webhook signing keys have an origin.** Writing a secret with the purpose `webhook` names the origin it is for. See
+  [Project secrets](guide/notifications.md#project-secrets).
+- **Tracker webhooks.** Only calls that prove the secret count towards the limit of 120 a minute.
+- **Outbound calls.** A denied call to a name that only a wildcard lists gives one error text; the server log has the exact
+  reason.
+- **Helm.** The `ops` port is not on a Service of type `LoadBalancer` or `NodePort`; it has a headless Service of its own.
+- **Logs.** Errors of the S3 store are logged without the address of the request.
+- **Jobs.** A job that stops with an internal error releases its lease at once and is tried again. Video preparation reads
+  files with very many boxes within its memory limit.
+
+CLI and reporters:
+
+- **Addresses.** Repository and job addresses from the CI system are sent without user name, password, query and fragment.
+  Direct uploads go only to `https://` addresses (`http://` when `FASTPROOF_URL` is http too) and, from the CLI, follow no
+  redirects.
+- **A run sends only its own saved sessions**: those the same user recorded for the same `FASTPROOF_URL` and project with the
+  same token. It says how many others stay, why, and what to do; `flush` does the same and ends with exit code 1 when a
+  session is left. See [Offline spool](guide/reporters.md#offline-spool).
+- **The spool directory is private** (mode 0700, with a `.gitignore`) and cannot be a link.
+- **A reporter never fails a test.** Odd arguments, unreadable files, a full disk and unexpected answers of the server give a
+  warning. A result or attachment that can be neither sent nor saved is always named.
+- **The end of a run** keeps to `FASTPROOF_FLUSH_TIMEOUT_MS` also when the server answers slowly; results without an answer
+  are saved. The time limit for an attachment sent through the server grows with its size.
+- **Plain logs.** Text from the server and from saved sessions is printed as one plain line in the CI log.
+- **Warnings** when a token is sent over `http://` to another machine, or given to the Java reporters as a system property.
+- **Packages.** Version 0.1.1 of all reporters except `@franshub/fastproof-vitest`, which stays at 0.1.0 and gets the
+  changes with `@franshub/fastproof-playwright` 0.1.1. They work with servers 0.2.3 and 0.2.4.
 
 ## 0.2.3
 

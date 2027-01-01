@@ -1,6 +1,13 @@
 FastProof {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
 
+{{- if eq .Values.service.type "ClusterIP" }}
 Service: {{ include "fastproof.fullname" . }} (http {{ .Values.service.port }}, ops {{ .Values.service.opsPort }}: /metrics, /healthz, /readyz)
+{{- else }}
+Service: {{ include "fastproof.fullname" . }} (http {{ .Values.service.port }}); inside the cluster {{ include "fastproof.fullname" . }}-ops (ops {{ .Values.service.opsPort }}: /metrics, /healthz, /readyz)
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+Every pod of the cluster can read the metrics; networkPolicy.enabled limits them to the monitoring namespace.
+{{- end }}
 {{- with .Values.publicUrl }}
 Public URL: {{ . }}
 {{- end }}

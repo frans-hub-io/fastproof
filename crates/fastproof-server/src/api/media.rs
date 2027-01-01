@@ -22,7 +22,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use chrono::{SecondsFormat, TimeZone, Utc};
 use fastproof_blob::valid_sha256;
-use fastproof_store::{Store, StoredAttachment};
+use fastproof_store::Store;
 use franshub_access::{Binding, Principal, PrincipalKind, Scopes, Subject};
 use franshub_auth::{Auth, AuthMethod, TokenStatus};
 use franshub_http::{ApiError, ApiResult};
@@ -56,9 +56,6 @@ pub const MAX_TOKEN_LEN: usize = 2048;
 const MAX_GROUPS: usize = 32;
 const CACHE_TTL: Duration = Duration::from_secs(5);
 const CACHE_MAX: usize = 4096;
-
-/// An attachment with the key of its project.
-type ProjectAttachment = (String, StoredAttachment);
 
 struct Len32;
 
@@ -103,14 +100,13 @@ struct Keys {
     previous: Option<SigningKey>,
 }
 
-/// Signing keys, limits and short-lived caches of media URLs.
+/// Signing keys, limits and the short-lived cache of allowed principals of media URLs.
 pub struct Media {
     keys: RwLock<Keys>,
     outside_secret: Vec<u8>,
     ttl: Duration,
     sessions: Option<(Arc<dyn SessionStore>, Lifetimes)>,
     grants: Mutex<HashMap<String, Instant>>,
-    attachments: Mutex<HashMap<(Uuid, String), (Instant, ProjectAttachment)>>,
     streams: Arc<Semaphore>,
     stream_timeout: Duration,
 }
@@ -221,7 +217,6 @@ impl Media {
             ttl: cfg.media_url_ttl,
             sessions,
             grants: Mutex::new(HashMap::new()),
-            attachments: Mutex::new(HashMap::new()),
             streams: Arc::new(Semaphore::new(cfg.media_max_streams)),
             stream_timeout: cfg.media_stream_timeout,
         })
@@ -302,35 +297,6 @@ impl Media {
             }
         }
         g.insert(key, Instant::now());
-    }
-
-    async fn attachment(
-        &self,
-        store: &Store,
-        project: Uuid,
-        sha: &str,
-    ) -> anyhow::Result<Option<(String, StoredAttachment)>> {
-        let k = (project, sha.to_string());
-        {
-            let c = self.attachments.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((t, v)) = c.get(&k)
-                && t.elapsed() < CACHE_TTL
-            {
-                return Ok(Some(v.clone()));
-            }
-        }
-        let found = store.attachment_by_sha(project, sha).await?;
-        if let Some(v) = &found {
-            let mut c = self.attachments.lock().unwrap_or_else(|e| e.into_inner());
-            if c.len() >= CACHE_MAX {
-                c.retain(|_, (t, _)| t.elapsed() < CACHE_TTL);
-                if c.len() >= CACHE_MAX {
-                    c.clear();
-                }
-            }
-            c.insert(k, (Instant::now(), v.clone()));
-        }
-        Ok(found)
     }
 }
 
@@ -623,7 +589,7 @@ async fn serve_token(
     if c.e <= now {
         return Err(rejected("expired"));
     }
-    let Some((project_key, a)) = s.media.attachment(&s.store, c.p, &c.s).await? else {
+    let Some((project_key, a)) = s.store.attachment_by_sha(c.p, &c.s).await? else {
         return Err(rejected("gone"));
     };
     if !principal_allowed(s, &c, &project_key).await? {
@@ -673,7 +639,6 @@ mod tests {
             ttl: Duration::from_secs(60),
             sessions: None,
             grants: Mutex::new(HashMap::new()),
-            attachments: Mutex::new(HashMap::new()),
             streams: Arc::new(Semaphore::new(1)),
             stream_timeout: Duration::from_secs(1),
         }

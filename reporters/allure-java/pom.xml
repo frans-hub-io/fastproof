@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>io.franshub.fastproof</groupId>
   <artifactId>fastproof-allure-java</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <name>fastproof-allure-java</name>
   <description>Streams allure-java results (JUnit 5, TestNG) to FastProof live while allure-results are still written.</description>
   <licenses>

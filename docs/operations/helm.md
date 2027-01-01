@@ -7,7 +7,7 @@ resource requests and limits, startup, readiness and liveness probes on the oper
 policies (Pod Security `restricted`, Kyverno best-practice policies).
 
 ```sh
-git clone --branch v0.2.3 --depth 1 https://github.com/frans-hub-io/fastproof.git
+git clone --branch v0.2.4 --depth 1 https://github.com/frans-hub-io/fastproof.git
 cd fastproof
 helm repo add cnpg https://cloudnative-pg.github.io/charts
 helm repo add valkey https://valkey.io/valkey-helm/
@@ -205,6 +205,9 @@ digest:
 | `auth.adminTokens.existingSecret` / `tokens` / `generate` | none | Static tokens file |
 | `auth.access.roles`, `auth.access.bindings` or `existingConfigMap` | none | Access file |
 | `oidc.*` | off | OIDC sign-in; `clientSecret.existingSecret` (key `client-secret`); `insecureCookie` only for local development |
+| `oidc.bindIdentity` | `true` | A user name belongs to the identity that signed in with it first (`FASTPROOF_OIDC_BIND_IDENTITY`) |
+| `oidc.pairwiseSubjects` | `false` | Only for a provider that gives one person another `sub` per client (`FASTPROOF_OIDC_PAIRWISE_SUBJECTS`) |
+| `server.trustedProxies` | `[]` | IP addresses and CIDR ranges of the gateway or ingress in front (`FASTPROOF_TRUSTED_PROXIES`). Set it with single sign-on: it keeps the [sign-ins](configuration.md#sign-in) of one client from delaying the others. List only the proxies, never a network that clients are in too: these clients could then write their own address |
 | `tls.existingSecret`, `tls.clientCa` | none | TLS on the main listener |
 | `integrations.egressAllow` | `[]` | Hosts integrations may call (`FASTPROOF_EGRESS_ALLOW`); empty denies every outbound call |
 | `integrations.egressAllowByFeature.vcs`, `trackers`, `ci`, `notifications`, `imports`, `fastmock` | `null` | The list of one feature (`FASTPROOF_EGRESS_ALLOW_<FEATURE>`); `null` uses `integrations.egressAllow`, `[]` denies every call of the feature. See [Egress per feature](configuration.md#egress-per-feature) |
@@ -213,7 +216,7 @@ digest:
 | `integrations.telegramApiUrl` | none (`https://api.telegram.org`) | `FASTPROOF_TELEGRAM_API_URL` |
 | `integrations.delivery.maxAttempts`, `backoffSeconds` | `6`, `30` | Notification retries (`FASTPROOF_DELIVERY_*`) |
 | `otel.endpoint`, `otel.protocol` | none | OTLP traces |
-| `service.port`, `service.opsPort` | `8080`, `9090` | Service ports `http` and `ops` |
+| `service.type`, `service.port`, `service.opsPort` | `ClusterIP`, `8080`, `9090` | Service type and its ports `http` and `ops`. With `LoadBalancer` or `NodePort` the Service has only `http`; `ops` is then on the headless Service `<release>-fastproof-ops` |
 | `httpRoute.*` | off | Gateway API HTTPRoute (`parentRefs`, `hostnames`, `timeouts`) |
 | `ingress.*` | off | Ingress (`className`, `hosts`, `tls`, `annotations`) |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator ServiceMonitor on the `ops` port |
@@ -291,7 +294,10 @@ gateway. Never route port 9090 outside the cluster.
 
 ## NetworkPolicy
 
-With `networkPolicy.enabled: true` the chart allows:
+The policies are off by default, because a Prometheus outside the `monitoring` namespace would be cut off: every pod
+of the cluster can then reach the `ops` port and read the metrics. Set `networkPolicy.ingress.metrics` to where your
+Prometheus runs, then turn the policies on; `networkPolicy.egress.enabled: false` limits ingress only. With
+`networkPolicy.enabled: true` the chart allows:
 
 - ingress to port 8080 from `networkPolicy.ingress.from` (any source when empty), and to port 9090 only from
   the namespace selected by `networkPolicy.ingress.metrics.namespaceSelector` (default `monitoring`);
@@ -430,7 +436,8 @@ lower the budget first: `ci/bigdata-values.yaml` runs them in 384 MiB with a 32 
 ## Monitoring
 
 Port 9090 serves `/metrics` (Prometheus), `/healthz` and `/readyz`. Enable
-`metrics.serviceMonitor.enabled` with the Prometheus Operator, or scrape the `ops` port of the Service.
+`metrics.serviceMonitor.enabled` with the Prometheus Operator, or scrape the `ops` port of the Service
+(of `<release>-fastproof-ops` with split roles or a Service of type `LoadBalancer` or `NodePort`).
 
 ## Uninstall
 

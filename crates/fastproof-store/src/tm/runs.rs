@@ -1550,9 +1550,10 @@ impl Store {
         if let Some(ids) = &attachments
             && !ids.is_empty()
         {
-            let n: i64 = sqlx::query_scalar(
-                "select count(*) from attachments where project_id = $1 and id = any($2)",
-            )
+            let n: i64 = sqlx::query_scalar(concat!(
+                "select count(*) from attachments a where a.project_id = $1 and a.id = any($2) and ",
+                attachment_in_use!()
+            ))
             .bind(project.id)
             .bind(ids)
             .fetch_one(&mut *tx)

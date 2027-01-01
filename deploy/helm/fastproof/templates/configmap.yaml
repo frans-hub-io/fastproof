@@ -77,6 +77,9 @@ data:
   {{- if eq (.Values.server.launchTrust | default "enforce") "off" }}
   FASTPROOF_LAUNCH_TRUST: "off"
   {{- end }}
+  {{- with .Values.server.trustedProxies }}
+  FASTPROOF_TRUSTED_PROXIES: {{ join "," . | quote }}
+  {{- end }}
   FASTPROOF_MAX_UPLOAD_BYTES: {{ .Values.server.maxUploadBytes | int64 | quote }}
   FASTPROOF_INGEST_WORKERS: {{ .Values.server.ingestWorkers | quote }}
   FASTPROOF_RETAIN_UPLOADS: {{ .Values.server.retainUploads | quote }}
@@ -209,6 +212,12 @@ data:
   {{- end }}
   {{- if $o.insecureCookie }}
   FASTPROOF_OIDC_INSECURE_COOKIE: "true"
+  {{- end }}
+  {{- if eq (toString $o.bindIdentity) "false" }}
+  FASTPROOF_OIDC_BIND_IDENTITY: "false"
+  {{- end }}
+  {{- if $o.pairwiseSubjects }}
+  FASTPROOF_OIDC_PAIRWISE_SUBJECTS: "true"
   {{- end }}
   {{- if or $o.ca.existingSecret $o.ca.existingConfigMap }}
   FASTPROOF_OIDC_CA_FILE: /etc/fastproof/ca/oidc.crt

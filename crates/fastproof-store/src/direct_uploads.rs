@@ -459,15 +459,10 @@ impl Store {
             return Ok(HashSet::new());
         }
         let rows: Vec<String> = sqlx::query_scalar(
-            "select a.sha256 from attachments a where a.project_id = $1 and a.sha256 = any($2) \
-               and (exists (select 1 from attachment_links l where l.attachment_id = a.id) \
-                 or exists (select 1 from case_attachments c where c.attachment_id = a.id) \
-                 or exists (select 1 from run_step_results s where s.attachment_ids @> array[a.id]) \
-                 or exists (select 1 from attachment_refs r join run_step_results s \
-                   on s.attachment_ids @> array[r.id] where r.attachment_id = a.id) \
-                 or exists (select 1 from run_iteration_step_results s where s.attachment_ids @> array[a.id]) \
-                 or exists (select 1 from attachment_refs r join run_iteration_step_results s \
-                   on s.attachment_ids @> array[r.id] where r.attachment_id = a.id))",
+            concat!(
+                "select a.sha256 from attachments a where a.project_id = $1 and a.sha256 = any($2) and ",
+                attachment_in_use!()
+            ),
         )
         .bind(project_id)
         .bind(sha256)

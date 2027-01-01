@@ -48,6 +48,9 @@ pub enum Command {
     Serve,
     /// Apply database migrations and exit (needs only the database settings).
     Migrate,
+    /// Release user names that belong to an identity of the sign-in provider, and end their
+    /// sessions (needs only the database settings). For one name there is also the admin API.
+    ReleaseUser(ReleaseUserArgs),
     /// Upload a report file, an archive or a results directory into a launch.
     Upload(UploadArgs),
     /// Upload new result files from a directory while tests run.
@@ -104,6 +107,41 @@ pub enum Command {
     Bench(bench::BenchCli),
     /// Print the version.
     Version,
+}
+
+#[derive(Args, Debug)]
+pub struct ReleaseUserArgs {
+    /// The user name.
+    #[arg(required_unless_present = "all")]
+    pub name: Option<String>,
+    /// Every user name, for example after the provider was set up anew and every person has a
+    /// new identity.
+    #[arg(long, conflicts_with = "name")]
+    pub all: bool,
+}
+
+/// Releases one user name or all, and records it in the audit log; returns the count.
+async fn release_user(pool: sqlx::PgPool, name: Option<&str>) -> anyhow::Result<u64> {
+    use franshub_access::AuditStore;
+    use franshub_oidc::{IdentityStore, SessionStore};
+    let store = franshub_store_pg::PgPlatformStore::new(pool);
+    let n = match name {
+        Some(name) => {
+            let n = store.release_name(name).await?;
+            store.delete_sessions_of(name).await?;
+            n
+        }
+        None => store.release_all_names().await?,
+    };
+    store
+        .append(&franshub_access::AuditEvent::anonymous(
+            "fastproof release-user",
+            None,
+            "user.identity.release",
+            serde_json::json!({"user": name, "all": name.is_none(), "released": n}),
+        ))
+        .await?;
+    Ok(n)
 }
 
 #[derive(Args, Debug)]
@@ -428,6 +466,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<i32> {
             crate::db::migrate(&pool).await?;
             tracing::info!("migrations are up to date");
             telemetry.shutdown();
+            Ok(0)
+        }
+        Command::ReleaseUser(a) => {
+            let env = |k: &str| std::env::var(k).ok();
+            let db = crate::db::DbSettings::from_lookup(&env)?;
+            let pool = db.connect_waiting(&env).await?;
+            let n = release_user(pool, a.name.as_deref()).await?;
+            println!("released {n}");
             Ok(0)
         }
         Command::Launch {

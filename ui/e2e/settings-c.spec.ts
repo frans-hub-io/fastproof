@@ -101,6 +101,13 @@ test('secrets are write-only', async ({ page }) => {
   await expect(page.getByText('Required for this purpose')).toBeVisible();
   await page.getByTestId('secret-purpose').click();
   await page.getByRole('option', { name: 'Webhook signing key or URL' }).click();
+  await expect(page.getByText('Required for this purpose')).toBeVisible();
+  await expect(page.getByTestId('secret-save')).toBeDisabled();
+  await page.getByTestId('secret-value').fill('https://hooks.example.com/T1/s3cr3t');
+  await expect(page.getByText('Taken from the URL in the value')).toBeVisible();
+  await expect(page.getByTestId('secret-save')).toBeEnabled();
+  await page.getByTestId('secret-value').fill('s3cr3t-value-e2e');
+  await page.getByTestId('secret-origin').fill('https://hooks.example.com');
   await page.getByTestId('secret-save').click();
   await expect(page.getByTestId('secret-row').filter({ hasText: 'ops-token' })).toContainText('webhook');
   await expect(page.getByTestId('secret-value')).toHaveValue('');

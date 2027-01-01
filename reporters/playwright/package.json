@@ -1,6 +1,6 @@
 {
   "name": "@franshub/fastproof-playwright",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Playwright reporter for FastProof: live results, logs, attempts, attachments, trace correlation and an offline spool.",
   "license": "Apache-2.0",
   "type": "commonjs",

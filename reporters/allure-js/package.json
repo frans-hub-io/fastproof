@@ -1,6 +1,6 @@
 {
   "name": "@franshub/fastproof-allure-js",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Streams Allure JavaScript results (allure-playwright and other allure-js-commons adapters) to FastProof live, with attempts, traceparent and secret masking, while allure-results are still written.",
   "license": "Apache-2.0",
   "type": "commonjs",
@@ -31,7 +31,7 @@
     "prepack": "npm run build"
   },
   "peerDependencies": {
-    "@franshub/fastproof-playwright": ">=0.1.0 <0.2.0",
+    "@franshub/fastproof-playwright": ">=0.1.1 <0.2.0",
     "allure-js-commons": ">=3.0.0 <4",
     "allure-playwright": ">=3.0.0 <4"
   },

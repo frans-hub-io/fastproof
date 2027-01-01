@@ -1,6 +1,6 @@
 {
   "name": "@franshub/fastproof-cypress",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cypress plugin for FastProof: live results, retries as attempts, traceparent, secret masking, offline spool, test plans, screenshots and video.",
   "license": "Apache-2.0",
   "type": "commonjs",
@@ -31,7 +31,7 @@
     "prepack": "npm run build"
   },
   "peerDependencies": {
-    "@franshub/fastproof-playwright": ">=0.1.0 <0.2.0",
+    "@franshub/fastproof-playwright": ">=0.1.1 <0.2.0",
     "cypress": ">=13.0.0"
   },
   "devDependencies": {

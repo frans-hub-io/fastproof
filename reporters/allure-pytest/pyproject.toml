@@ -4,12 +4,12 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fastproof-allure-pytest"
-version = "0.1.0"
+version = "0.1.1"
 description = "Streams allure-pytest results to FastProof live (attempts, steps, logs, traceparent, masking) while allure-results are still written."
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
-dependencies = ["pytest>=7.0", "allure-pytest>=2.13,<3", "pytest-fastproof>=0.1.0,<0.2"]
+dependencies = ["pytest>=7.0", "allure-pytest>=2.13,<3", "pytest-fastproof>=0.1.1,<0.2"]
 classifiers = [
   "Framework :: Pytest",
   "Programming Language :: Python :: 3",

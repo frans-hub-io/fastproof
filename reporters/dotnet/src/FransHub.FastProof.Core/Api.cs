@@ -57,7 +57,7 @@ internal sealed class Response
 
 internal sealed class Api
 {
-    public const string Version = "0.1.0";
+    public const string Version = "0.1.1";
     /// <summary>Largest answer read from the server; its answers are small JSON documents.</summary>
     public const int MaxAnswerBytes = 4 * 1024 * 1024;
     public static readonly string UserAgent = $"fastproof-dotnet/{Version}";

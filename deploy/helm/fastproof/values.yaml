@@ -20,6 +20,7 @@ server:
   logFilter: info
   ui: true
   launchTrust: enforce
+  trustedProxies: []
   maxUploadBytes: 1073741824
   mediaUrlTtlSeconds: 300
   mediaMaxStreams: 256
@@ -307,6 +308,8 @@ oidc:
   cookieName: ""
   postLogoutRedirect: ""
   insecureCookie: false
+  bindIdentity: true
+  pairwiseSubjects: false
   ca:
     existingSecret: ""
     existingConfigMap: ""

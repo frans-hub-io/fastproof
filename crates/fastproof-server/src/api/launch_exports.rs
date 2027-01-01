@@ -261,6 +261,8 @@ async fn own_export(
     if job.launch_id != launch || owner != caller_key(auth) {
         return Err(ApiError::not_found("export"));
     }
+    // The export goes with its launch.
+    s.launch_of(project, launch).await?;
     Ok((job, blob))
 }
 

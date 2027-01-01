@@ -37,6 +37,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{name}/identity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Releases a user name that belongs to an identity (`sub`) of the provider: the sessions of the name end, and the next identity that signs in with it gets the name with everything bound to it (role bindings, tokens it created). Use it when the provider gave a person a new identity. Needs `settings:write` without a project scope. */
+        delete: operations["admin_release_identity"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{name}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Ends every session of a user of single sign-on, on all replicas. The user can sign in again and then has the groups and roles of that moment. API tokens stay: revoke them with `DELETE /api/v1/tokens/{id}`. Needs `settings:write` without a project scope. */
+        delete: operations["admin_end_sessions"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/analytics/portfolio": {
         parameters: {
             query?: never;
@@ -96,7 +130,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Receives the webhook of a tracker with `sync: webhook` (no bearer token). The request must prove the secret named by `webhookSecretRef` (purpose `tracker-webhook`): GitHub `X-Hub-Signature-256` and Jira `X-Hub-Signature` (`sha256=` HMAC of the body), GitLab `X-Gitlab-Token`, Azure DevOps basic authentication with the secret as the password. A verified call only schedules a read of the issue it names through the tracker's API (at most one per issue per 5 seconds); its payload is never taken as the state; an issue that backs off after failed reads or is being read is left alone. Every refusal is the same `401` after the same minimum time. At most 120 calls per project and tracker per minute (`429`). Body at most 256 KiB. */
+        /** @description Receives the webhook of a tracker with `sync: webhook` (no bearer token). The request must prove the secret named by `webhookSecretRef` (purpose `tracker-webhook`): GitHub `X-Hub-Signature-256` and Jira `X-Hub-Signature` (`sha256=` HMAC of the body), GitLab `X-Gitlab-Token`, Azure DevOps basic authentication with the secret as the password. A verified call only schedules a read of the issue it names through the tracker's API (at most one per issue per 5 seconds); its payload is never taken as the state; an issue that backs off after failed reads or is being read is left alone. Every refusal is the same `401` after the same minimum time. At most 120 verified calls per project and tracker per minute (`429`). Body at most 256 KiB. */
         post: operations["tracker_webhook"];
         delete?: never;
         options?: never;
@@ -2698,7 +2732,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** @description Creates or replaces a secret, encrypted at rest with `FASTPROOF_SECRETS_KEY_FILE` and bound to a purpose and, optionally, the origin it may be sent to. Settings refer to it by name (`secretRef`, `targetSecretRef`, `tokenSecretRef`); a reference with another purpose, or a URL on another origin, is refused. */
+        /** @description Creates or replaces a secret, encrypted at rest with `FASTPROOF_SECRETS_KEY_FILE` and bound to a purpose and the origin it may be sent to (`origin`, see there when it is required). Settings refer to it by name (`secretRef`, `targetSecretRef`, `tokenSecretRef`); a reference with another purpose, or a URL on another origin, is refused. */
         put: operations["integrations_put_secret"];
         post?: never;
         delete: operations["integrations_delete_secret"];
@@ -2887,7 +2921,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Pushes signals about test attempts from a browser grid (`source: grid`: `session_crashed`, `browser_oom`, `startup_timeout`, `node_lost`, `evicted`), a CI system (`ci`: `runner_oom`, `pod_evicted`, `job_cancelled`) or Kubernetes (`k8s`: `pod_evicted`, `oom_killed`, `node_not_ready`). Each item names its attempt by `traceId` (32 hex characters, the trace id of the attempt's `traceparent`; optionally with `launchId`) or by `launchId` + `resultClientId` (the client id the reporter gave the attempt). A signal is matched to its attempt at once when the attempt exists, otherwise later (it waits at most two days). 1 to 1000 items, body at most 1 MiB, `at` within the last 7 days, `detail` a flat object of strings, numbers and booleans of at most 4 KiB, shown as text; at most 50 signals per attempt; duplicates (same source, kind, `at` and addressing) are refused per item. Refused items are listed with their index and code (`unknown_kind`, `bad_address`, `too_old`, `detail_too_large`, `attempt_full`, `duplicate`). Signals never change a defect. 409 `analysis_disabled` while Analysis is off; 429 `rate_limited` beyond `FASTPROOF_ANALYSIS_SIGNALS_PER_MINUTE` signals a minute per project. Needs `launches:write`. */
+        /** @description Pushes signals about test attempts from a browser grid (`source: grid`: `session_crashed`, `browser_oom`, `startup_timeout`, `node_lost`, `evicted`), a CI system (`ci`: `runner_oom`, `pod_evicted`, `job_cancelled`) or Kubernetes (`k8s`: `pod_evicted`, `oom_killed`, `node_not_ready`). Each item names its attempt by `traceId` (32 hex characters, the trace id of the attempt's `traceparent`; optionally with `launchId`) or by `launchId` + `resultClientId` (the client id the reporter gave the attempt). A signal is matched to its attempt at once when the attempt exists, otherwise later (it waits at most two days). 1 to 1000 items, body at most 1 MiB, `at` within the last 7 days, `detail` a flat object of strings, numbers and booleans of at most 4 KiB, shown as text; at most 50 signals per attempt; duplicates (same source, kind, `at` and addressing) are refused per item. Refused items are listed with their index and code (`unknown_kind`, `bad_address`, `too_old`, `detail_too_large`, `attempt_full`, `duplicate`). Signals never change a defect, and a finished launch takes them from every caller with `launches:write`: grids and clusters report after the tests end. 409 `analysis_disabled` while Analysis is off; 429 `rate_limited` beyond `FASTPROOF_ANALYSIS_SIGNALS_PER_MINUTE` signals a minute per project. Needs `launches:write`. */
         post: operations["signals_push"];
         delete?: never;
         options?: never;
@@ -5337,6 +5371,14 @@ export interface components {
             items: components["schemas"]["DurationRegression"][];
             window: components["schemas"]["AnalyticsWindow"];
         };
+        /** @description What ending the sessions of a user did. */
+        EndedSessions: {
+            /**
+             * Format: int64
+             * @description Sessions that were open.
+             */
+            ended: number;
+        };
         /** @description The results of one environment of a launch. */
         EnvironmentCounts: {
             counts: components["schemas"]["Counts"];
@@ -7761,6 +7803,11 @@ export interface components {
             index: number;
             message: string;
         };
+        /** @description What releasing a user name did. */
+        ReleasedName: {
+            /** @description The name belonged to an identity of the provider; `false`: it was free already. */
+            released: boolean;
+        };
         /** @description The test-management level a replica reported. */
         ReplicaLevel: {
             /**
@@ -9072,9 +9119,11 @@ export interface components {
         SecretValue: {
             /**
              * @description The only origin (`https://host[:port]`) the secret may be sent to. Required for `vcs`
-             *     (the GitLab base URL or GitHub API URL) and `fastmock` (the admin URL); taken from the
-             *     URL for `teams` (the value is the workflow URL, which must be `https`); optional for the
-             *     others (for `slack` and a webhook URL it must then be the origin of the URL itself).
+             *     (the GitLab base URL or GitHub API URL), `fastmock` (the admin URL) and a `webhook`
+             *     signing key (where the webhook goes; it may be left out when the settings already name
+             *     the key with one such target); taken from the URL for `teams` (the value is the workflow
+             *     URL, which must be `https`) and for a webhook URL; optional for the others (for `slack`
+             *     it must then be the origin of the URL itself).
              *     Changing the URL in the settings needs the secret written again for the new origin.
              */
             origin?: string | null;
@@ -10375,6 +10424,124 @@ export interface operations {
             };
             /** @description Forbidden */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    admin_release_identity: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the user name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasedName"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sso_disabled` */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    admin_end_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description the user name */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EndedSessions"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description `sso_disabled` */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

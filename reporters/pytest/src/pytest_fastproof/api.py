@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from .safe import printable
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 USER_AGENT = f"pytest-fastproof/{VERSION}"
 #: Largest answer read from the server; its answers are small JSON documents.
 MAX_ANSWER_BYTES = 4 * 1024 * 1024

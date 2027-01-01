@@ -296,13 +296,15 @@ A launch is trusted when all of these hold:
 - every upload and results batch in it also came from callers with `cases:sync`.
 
 When a caller without `cases:sync` (for example a merge-request token with the `mr-uploader` role below)
-starts a launch or posts results into it, the launch is reported as usual but becomes untrusted for good: its
-tests stay unlinked and it changes no case, even if a syncing token adds to it later. A launch that a caller with
-`cases:sync` started takes joins by `externalId`, uploads, results, attachments, log lines, changes and the finish only from such
-callers; others
-get `409 launch_trusted` and need an `externalId` of their own. A finished launch accepts them only from the caller that
-created it or a caller with `cases:sync`; anyone else gets `409 launch_finished`. Launches started from a test plan
-take results from every caller with `launches:write`. A caller with `cases:sync` that names the `externalId` of a launch started
+starts a launch, uploads or posts results into one, the launch is reported as usual but becomes untrusted for good: its
+tests stay unlinked and it changes no case, even if a syncing token adds to it later.
+
+A launch that a caller with `cases:sync` started takes joins by `externalId`, uploads, results, attachments, log lines,
+changes and the finish only from such callers; others get `409 launch_trusted` and need an `externalId` of their own.
+Once any launch is finished, it takes uploads, results, attachments, log lines, changes and a second finish only from the
+caller that created it or a caller with `cases:sync`; anyone else gets `409 launch_finished` (see
+[Finished launches](../reference/api.md#finished-launches)). Launches started from a test plan take results from every
+caller with `launches:write` while they run. A caller with `cases:sync` that names the `externalId` of a launch started
 without it gets a new launch.
 
 An untrusted launch changes nothing in cases: its new tests stay **unlinked** and appear on the

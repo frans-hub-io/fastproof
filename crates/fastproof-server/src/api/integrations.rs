@@ -56,9 +56,11 @@ pub struct SecretValue {
     /// What the secret is for; it is refused for anything else.
     pub purpose: SecretPurpose,
     /// The only origin (`https://host[:port]`) the secret may be sent to. Required for `vcs`
-    /// (the GitLab base URL or GitHub API URL) and `fastmock` (the admin URL); taken from the
-    /// URL for `teams` (the value is the workflow URL, which must be `https`); optional for the
-    /// others (for `slack` and a webhook URL it must then be the origin of the URL itself).
+    /// (the GitLab base URL or GitHub API URL), `fastmock` (the admin URL) and a `webhook`
+    /// signing key (where the webhook goes; it may be left out when the settings already name
+    /// the key with one such target); taken from the URL for `teams` (the value is the workflow
+    /// URL, which must be `https`) and for a webhook URL; optional for the others (for `slack`
+    /// it must then be the origin of the URL itself).
     /// Changing the URL in the settings needs the secret written again for the new origin.
     #[serde(default)]
     pub origin: Option<String>,
@@ -91,8 +93,32 @@ pub async fn secrets(
     }))
 }
 
+/// The one origin the settings already send the webhook signing key `name` to.
+async fn webhook_origin(
+    s: &AppState,
+    project: uuid::Uuid,
+    name: &str,
+) -> ApiResult<Option<String>> {
+    let doc = s.store.project_settings_json(project).await?;
+    let settings =
+        crate::integrations::settings::IntegrationSettings::parse(&doc).unwrap_or_default();
+    let mut origins: Vec<String> = settings
+        .secret_uses()
+        .into_iter()
+        .filter(|u| u.purpose == SecretPurpose::Webhook && u.name == name)
+        .filter_map(|u| origin_of(&u.destination?))
+        .collect();
+    origins.sort();
+    origins.dedup();
+    Ok(if origins.len() == 1 {
+        origins.pop()
+    } else {
+        None
+    })
+}
+
 #[utoipa::path(put, path = "/api/v1/projects/{key}/secrets/{name}", tag = "integrations", operation_id = "integrations_put_secret", request_body = SecretValue,
-    description = "Creates or replaces a secret, encrypted at rest with `FASTPROOF_SECRETS_KEY_FILE` and bound to a purpose and, optionally, the origin it may be sent to. Settings refer to it by name (`secretRef`, `targetSecretRef`, `tokenSecretRef`); a reference with another purpose, or a URL on another origin, is refused.",
+    description = "Creates or replaces a secret, encrypted at rest with `FASTPROOF_SECRETS_KEY_FILE` and bound to a purpose and the origin it may be sent to (`origin`, see there when it is required). Settings refer to it by name (`secretRef`, `targetSecretRef`, `tokenSecretRef`); a reference with another purpose, or a URL on another origin, is refused.",
     params(("key" = String, Path), ("name" = String, Path)),
     responses((status = 201, description = "created"), (status = 204, description = "replaced"),
         (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
@@ -135,6 +161,12 @@ pub async fn put_secret(
             ));
         }
         origin = Some(o);
+    }
+    if body.purpose == SecretPurpose::Webhook && origin.is_none() {
+        origin = match origin_of(&body.value) {
+            Some(o) => Some(o),
+            None => webhook_origin(&s, project.id, &name).await?,
+        };
     }
     if body.purpose.needs_origin() && origin.is_none() {
         return Err(ApiError::bad_request(format!(

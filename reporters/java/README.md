@@ -14,7 +14,7 @@ Live results, logs and attempts for JUnit 5 (Jupiter) and TestNG. Maven multi-mo
 <dependency>
   <groupId>io.franshub</groupId>
   <artifactId>fastproof-junit5</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <scope>test</scope>
 </dependency>
 ```

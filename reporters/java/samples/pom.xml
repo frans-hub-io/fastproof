@@ -8,7 +8,7 @@
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-    <fastproof.version>0.1.0</fastproof.version>
+    <fastproof.version>0.1.1</fastproof.version>
     <junit.version>5.14.4</junit.version>
     <testng.version>7.12.0</testng.version>
   </properties>

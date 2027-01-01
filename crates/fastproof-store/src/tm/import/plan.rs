@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use super::super::cases::draft_when_required_missing;
 use super::super::cases::{
-    CaseCtx, NewCaseMeta, create_case_in, lock_case_by_number, prepare_write, reserve_numbers,
-    update_case_in, valid_link_url, valid_step_id,
+    CaseCtx, NewCaseMeta, create_case_in, lock_case_by_number, prepare_write, prepare_write_stored,
+    reserve_numbers, update_case_stored, valid_link_url, valid_step_id,
 };
 use super::super::fields::{
     ImportColumn, MAX_IMPORT_COLUMNS, field_defs, import_field_name, valid_date,
@@ -874,7 +874,9 @@ impl Planner {
                 let cur = lock_case_by_number(conn, ctx.project_id, number, None).await?;
                 let mut w = self.write_of(c, folder, fields, attachments, Some(&cur));
                 self.draft_if_required_missing(c, &mut w, Some(&cur));
-                let after = update_case_in(conn, ctx, &cur, &w, VersionSource::Import).await?;
+                let stored = stored_for(c, attachments);
+                let after =
+                    update_case_stored(conn, ctx, &cur, &w, VersionSource::Import, &stored).await?;
                 if after.revision == cur.revision {
                     self.report.skip += 1;
                 } else {
@@ -885,7 +887,8 @@ impl Planner {
             None => {
                 let mut w = self.write_of(c, folder, fields, attachments, None);
                 self.draft_if_required_missing(c, &mut w, None);
-                let snap = prepare_write(conn, ctx, &w, None, &self.defs).await?;
+                let stored = stored_for(c, attachments);
+                let snap = prepare_write_stored(conn, ctx, &w, None, &self.defs, &stored).await?;
                 let number = match c.number {
                     Some(n) if self.keep_numbers && n > 0 && self.used_numbers.insert(n) => {
                         Some((n, false))
@@ -1106,6 +1109,14 @@ pub async fn code_identity(
     Ok(())
 }
 
+/// The attachments the import stored for a case.
+fn stored_for(c: &ImportedCase, attachments: &HashMap<String, Uuid>) -> Vec<Uuid> {
+    c.attachments
+        .iter()
+        .filter_map(|a| attachments.get(&a.source).copied())
+        .collect()
+}
+
 async fn link_case_attachments(
     conn: &mut PgConnection,
     ctx: &CaseCtx<'_>,
@@ -1291,7 +1302,8 @@ impl Store {
             planner.ensure_shared_refs(tx, ctx.project_id, c).await?;
             let mut w = planner.write_of(c, folder, fields, attachments, None);
             planner.draft_if_required_missing(c, &mut w, None);
-            match prepare_write(tx, ctx, &w, None, &planner.defs).await {
+            let stored = stored_for(c, attachments);
+            match prepare_write_stored(tx, ctx, &w, None, &planner.defs, &stored).await {
                 Ok(snap) => {
                     pending_keys.extend(ks);
                     pending.push((c, snap));

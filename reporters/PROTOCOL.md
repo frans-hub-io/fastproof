@@ -225,7 +225,7 @@ flushing tool supports it.
 ## 7. Offline spool (format v1)
 
 ```
-<spool>/<session>/meta.json        {"v":1, "reporter":"pytest/0.1.0", "server":"<sha256>", "mac":"<hex>", "project":"shop", "launch":{LaunchStart},
+<spool>/<session>/meta.json        {"v":1, "reporter":"pytest/0.1.1", "server":"<sha256>", "mac":"<hex>", "project":"shop", "launch":{LaunchStart},
                                     "createdAt":"...", "pid":1234, "host":"ci-runner-3", "ended":true, "finish":"finished"}
 <spool>/<session>/results.ndjson   {"v":1, "result":{ReportResult}, "blobs":[{"sha256","name","contentType","size"}]}
 <spool>/<session>/blobs/<sha256>   attachment bytes (already masked)

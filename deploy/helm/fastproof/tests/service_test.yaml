@@ -1,0 +1,59 @@
+suite: services
+templates:
+  - templates/service.yaml
+  - templates/availability.yaml
+release:
+  name: fp
+  namespace: qa
+values:
+  - ../ci/minimal-fs-values.yaml
+tests:
+  - it: serves http and ops inside the cluster
+    template: templates/service.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - lengthEqual:
+          path: spec.ports
+          count: 2
+
+  - it: keeps the ops port inside the cluster when the Service is reachable from outside
+    template: templates/service.yaml
+    set:
+      service.type: LoadBalancer
+    asserts:
+      - hasDocuments:
+          count: 2
+      - lengthEqual:
+          path: spec.ports
+          count: 1
+      - equal:
+          path: spec.ports[0].name
+          value: http
+        documentIndex: 0
+      - equal:
+          path: metadata.name
+          value: fp-fastproof-ops
+        documentIndex: 1
+      - equal:
+          path: spec.type
+          value: ClusterIP
+        documentIndex: 1
+
+  - it: lets the ServiceMonitor follow the ops port
+    template: templates/availability.yaml
+    set:
+      service.type: NodePort
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels["fastproof.franshub.io/service"]
+          value: ops
+
+  - it: lets the ServiceMonitor select the one Service by default
+    template: templates/availability.yaml
+    set:
+      metrics.serviceMonitor.enabled: true
+    asserts:
+      - notExists:
+          path: spec.selector.matchLabels["fastproof.franshub.io/service"]

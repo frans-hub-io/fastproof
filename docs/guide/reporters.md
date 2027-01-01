@@ -26,7 +26,7 @@ More frameworks follow; until then, upload the files of the framework's own repo
 
     # Playwright: build a package file once, then install it in your test project
     cd reporters/playwright && npm ci && npm run build && npm pack
-    npm install --save-dev /path/to/fastproof/reporters/playwright/franshub-fastproof-playwright-0.1.0.tgz
+    npm install --save-dev /path/to/fastproof/reporters/playwright/franshub-fastproof-playwright-0.1.1.tgz
 
     # Vitest, Jest, Cypress: same steps in their folders; they need the Playwright package above as well,
     # because they share its core
@@ -364,7 +364,7 @@ public async Task Pays()
 <dependency>
   <groupId>io.franshub</groupId>
   <artifactId>fastproof-junit5</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <scope>test</scope>
 </dependency>
 ```
@@ -417,7 +417,7 @@ FastProof.attachFile(Path.of("target/screenshot.png"));
 - **Test plans.** `FASTPROOF_TESTPLAN` (an Allure `testplan.json`) selects tests by `pkg.Class#method`,
   `pkg.Class.method` (with or without parameter types) or by `fastproof.id:` tags and groups; unreadable plans
   are ignored with a warning.
-- **Spool.** `java -jar fastproof-core-0.1.0.jar flush [--spool DIR]` sends what an earlier run left;
+- **Spool.** `java -jar fastproof-core-0.1.1.jar flush [--spool DIR]` sends what an earlier run left;
   `list` shows it. The next run with the same server and token sends it too, and so does any other FastProof reporter's `flush`.
 
 The reporters were run for real (Surefire reruns, TestNG retries, parallel methods, plans, masking, a server
@@ -477,7 +477,7 @@ Add the jar to the test classpath next to `allure-junit-platform` or `allure-tes
 <dependency>
   <groupId>io.franshub.fastproof</groupId>
   <artifactId>fastproof-allure-java</artifactId>
-  <version>0.1.0</version>
+  <version>0.1.1</version>
   <scope>test</scope>
 </dependency>
 ```

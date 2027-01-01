@@ -10,8 +10,10 @@ This page lists what needs attention per release.
 ## 0.2.4: trace viewer on its own address, trusted launches
 
 0.2.4 is a security release; upgrade from 0.2.3 by replacing the image (or the chart's `image.tag`). Migration `1201`
-signs everybody out once; `1202` notes which projects have launches of tokens with `cases:sync`. They change no
-other data.
+signs everybody out once; `1202` notes which projects have launches of tokens with `cases:sync`; `0012` of the shared
+platform tables adds an empty table for user names and their identities. They change no other data.
+
+**Trace viewer and browsers**
 
 - **The trace viewer moved.** Playwright traces are not shown under the address of FastProof any more, to isolate
   what they contain from the application. After the upgrade the UI offers the download of a trace and the command
@@ -39,9 +41,13 @@ other data.
 - **Everybody signs in again.** The migration ends all browser sessions. API tokens are not affected: look through the ones
   created lately (**Settings → API tokens**, `token.create` in the audit log), and revoke those nobody knows.
 - **Replace all replicas.** Finish the rolling update soon: replicas of 0.2.3 still serve the old viewer. Delete
-  copies of `/trace/` in a cache or CDN in front of FastProof.
+  copies of `/trace/` in a cache or CDN in front of FastProof. A sign-in that begins on a new replica and comes back to an
+  old one has to start again.
 - **Media URLs** issued by 0.2.3 stop working with the upgrade, and replicas of 0.2.3 do not know the new ones. Reload a page whose
   video or trace does not load.
+
+**Pipelines and tokens**
+
 - **One pipeline, one kind of token.** A launch that a token with `cases:sync` (for example the `uploader` role) started
   takes results, uploads, attachments, log lines, changes, joins by `externalId` and the finish only from tokens with that
   permission; others get `409` with the code `launch_trusted`. Parallel jobs with the same token, or with tokens of the same
@@ -53,11 +59,42 @@ other data.
   a token without the permission, give its pipeline a token with `cases:sync`. The `vcs` token must be able to read the
   repository (GitHub: **Contents** read); otherwise launches of tokens without `cases:sync` get no commit status. See
   [Pipelines of merge requests](security.md#pipelines-of-merge-requests).
+- **Finished launches.** Attachments, direct uploads, log lines and `PATCH` of a finished launch need the caller that created it
+  or `cases:sync` (`PATCH` also takes `results:triage`), else `409 launch_finished`. All built-in roles that write have
+  `cases:sync` and see no change. A pipeline that writes with two tokens of a custom role without it finishes the launch
+  last. See [Finished launches](../reference/api.md#finished-launches).
+- **Replaced tokens.** The creator of a launch is the token, not its name: after a token is replaced, late writes to its
+  finished launches and a ReportPortal rerun of them need `cases:sync` or a new launch.
 - **Times ahead of the server.** A result that starts more than five minutes in the future is stored with the time it arrived.
 - **Direct uploads over http.** The CLI uses an `http://` upload URL only when `FASTPROOF_URL` is http too. With an https
   server and an http store it sends the files in the archive; give the store an https address to upload directly.
 - **Way back.** `FASTPROOF_LAUNCH_TRUST=off` (`server.launchTrust: "off"`) restores the behaviour of 0.2.3 for
-  launches, comparisons and commit statuses. Use it only while you change the tokens.
+  running launches, comparisons and commit statuses; the rules of finished launches stay. Use it only while you change the
+  tokens.
+- **Reporters.** Update the packages to 0.1.1; with `@franshub/fastproof-vitest` update `@franshub/fastproof-playwright`. A run
+  sends only sessions that the same user saved for the same server and project with the same token. Send what an older
+  reporter saved with its `flush` command ([Offline spool](../guide/reporters.md#offline-spool)). Jobs that run as different
+  users need a `FASTPROOF_SPOOL_DIR` each, and one that is a link must name the real directory.
+
+**Single sign-on**
+
+- **One identity for each user name.** People are recorded at their first sign-in after the upgrade, by the `sub` of the
+  provider; another identity with the same name is refused. This also counts for bearer JWTs: workloads that share one value
+  of `FASTPROOF_OIDC_USERNAME_CLAIM` need a name each, or API tokens.
+  - For a provider that gives one person another `sub` per client set `FASTPROOF_OIDC_PAIRWISE_SUBJECTS=true`
+    (`oidc.pairwiseSubjects`).
+  - For a provider without a stable `sub` set `FASTPROOF_OIDC_BIND_IDENTITY=false` (`oidc.bindIdentity`).
+  - When an account was created again, release its name with `DELETE /api/v1/admin/users/{name}/identity` or
+    `fastproof release-user <name>`. See [User names belong to one identity](security.md#user-names-belong-to-one-identity).
+- **Proxies.** Set `FASTPROOF_TRUSTED_PROXIES` (`server.trustedProxies`) to the addresses of the proxy in front, and only to
+  these, so that each client has its own line at [sign-in](configuration.md#sign-in).
+
+**Integrations and Helm**
+
+- **Webhook signing keys.** Scripts that write a secret with the purpose `webhook` must send `origin`, unless the value is a
+  URL or the saved settings already use the secret for one origin. Stored secrets keep working.
+- **Metrics with `LoadBalancer` or `NodePort`.** The main Service then has only the port `http`. The ServiceMonitor of the chart
+  follows by itself; change a scrape configuration of your own to the Service `<release>-fastproof-ops`.
 
 ## 0.2.3: new look of the web UI
 

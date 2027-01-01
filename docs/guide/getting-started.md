@@ -44,7 +44,7 @@ docker run -d --name fastproof --network fastproof \
   -e FASTPROOF_LOG_FORMAT=text \
   -v "$PWD/admin-tokens:/etc/fastproof/admin-tokens:ro" \
   -v fastproof-blobs:/var/lib/fastproof \
-  docker.io/franshub/fastproof:0.2.3
+  docker.io/franshub/fastproof:0.2.4
 ```
 
 FastProof runs its database migrations at start (`FASTPROOF_MIGRATE=auto`, guarded by an advisory lock).
@@ -148,7 +148,7 @@ the current directory.
       -e FASTPROOF_URL=http://fastproof:8080 \
       -e FASTPROOF_TOKEN -e FASTPROOF_PROJECT=web \
       -v "$PWD:/work:ro" -w /work \
-      docker.io/franshub/fastproof:0.2.3 upload junit.xml
+      docker.io/franshub/fastproof:0.2.4 upload junit.xml
     ```
 
 === "Option 2 (Docker Compose)"
@@ -158,7 +158,7 @@ the current directory.
       -e FASTPROOF_URL=http://fastproof:8080 \
       -e FASTPROOF_TOKEN -e FASTPROOF_PROJECT=web \
       -v "$PWD:/work:ro" -w /work \
-      docker.io/franshub/fastproof:0.2.3 upload junit.xml
+      docker.io/franshub/fastproof:0.2.4 upload junit.xml
     ```
 
     `fastproof_default` is the network Docker Compose creates for the project `fastproof`.
@@ -197,7 +197,7 @@ Any report format works the same way: a `junit.xml` file, a CTRF `ctrf-report.js
 The CLI is a static Linux binary inside the image. Copy it out once:
 
 ```sh
-id=$(docker create docker.io/franshub/fastproof:0.2.3)
+id=$(docker create docker.io/franshub/fastproof:0.2.4)
 docker cp "$id:/usr/local/bin/fastproof" ./fastproof
 docker rm "$id"
 ./fastproof version
@@ -206,7 +206,7 @@ docker rm "$id"
 Or add it to your CI image:
 
 ```dockerfile
-COPY --from=docker.io/franshub/fastproof:0.2.3 /usr/local/bin/fastproof /usr/local/bin/fastproof
+COPY --from=docker.io/franshub/fastproof:0.2.4 /usr/local/bin/fastproof /usr/local/bin/fastproof
 ```
 
 ## Run the server without a container

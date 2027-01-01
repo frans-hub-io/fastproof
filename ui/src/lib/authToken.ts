@@ -1,6 +1,8 @@
 // Sign-in with an API token: the token lives in sessionStorage (this tab only, gone when it
 // closes), is sent as `Authorization: Bearer` on same-origin API calls and is never put in a URL.
 
+import { takeLoginError } from './loginError';
+
 const KEY = 'fastproof.apiToken';
 export const SIGN_IN_PATH = '/sign-in';
 
@@ -61,8 +63,10 @@ export function signInUrl(from: string, reason?: 'expired'): string {
   if (from.startsWith('/auth/login')) {
     ret = new URL(from, window.location.origin).searchParams.get('return') ?? '/';
   }
-  const q = new URLSearchParams({ return: safeReturn(ret) });
+  const { path, code } = takeLoginError(safeReturn(ret));
+  const q = new URLSearchParams({ return: safeReturn(path) });
   if (reason) q.set('reason', reason);
+  if (code) q.set('loginError', code);
   return `${SIGN_IN_PATH}?${q.toString()}`;
 }
 

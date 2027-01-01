@@ -184,7 +184,7 @@ impl Store {
         Ok(())
     }
 
-    /// The subset of `ids` that are attachments (or attachment references) of the project:
+    /// The subset of `ids` that are attachments (or attachment references) in use in the project:
     /// `id -> (attachment id, size, content type, original name)`.
     pub async fn attachments_in_project(
         &self,
@@ -195,10 +195,15 @@ impl Store {
             return Ok(HashMap::new());
         }
         let rows: Vec<(Uuid, Uuid, i64, String, Option<String>)> = sqlx::query_as(
-            "select id, id, size, content_type, original_name from attachments where project_id = $1 and id = any($2) \
-             union all \
-             select r.id, a.id, a.size, r.content_type, r.original_name from attachment_refs r \
-               join attachments a on a.id = r.attachment_id where a.project_id = $1 and r.id = any($2)",
+            concat!(
+                "select a.id, a.id, a.size, a.content_type, a.original_name from attachments a \
+                 where a.project_id = $1 and a.id = any($2) and ",
+                attachment_in_use!(),
+                " union all \
+                 select r.id, a.id, a.size, r.content_type, r.original_name from attachment_refs r \
+                   join attachments a on a.id = r.attachment_id where a.project_id = $1 and r.id = any($2) and ",
+                attachment_in_use!()
+            ),
         )
         .bind(project_id)
         .bind(ids)
@@ -210,16 +215,19 @@ impl Store {
             .collect())
     }
 
-    /// An attachment by its id or the id of a reference to it (with the reference's content
-    /// type and name).
+    /// An attachment in use, by its id or the id of a reference to it (with the reference's
+    /// content type and name). What only a deleted launch or case used is not found.
     pub async fn attachment(
         &self,
         project_id: Uuid,
         id: Uuid,
     ) -> anyhow::Result<Option<StoredAttachment>> {
         let r = sqlx::query(
-            "select id, project_id, sha256, size, content_type, original_name, blob_key from attachments \
-             where project_id = $1 and id = $2",
+            concat!(
+                "select a.id, a.project_id, a.sha256, a.size, a.content_type, a.original_name, a.blob_key \
+                 from attachments a where a.project_id = $1 and a.id = $2 and ",
+                attachment_in_use!()
+            ),
         )
         .bind(project_id)
         .bind(id)
@@ -229,9 +237,12 @@ impl Store {
             Some(r) => r,
             None => {
                 let r = sqlx::query(
-                    "select r.id, a.project_id, a.sha256, a.size, r.content_type, r.original_name, a.blob_key \
-                     from attachment_refs r join attachments a on a.id = r.attachment_id \
-                     where a.project_id = $1 and r.id = $2",
+                    concat!(
+                        "select r.id, a.project_id, a.sha256, a.size, r.content_type, r.original_name, a.blob_key \
+                         from attachment_refs r join attachments a on a.id = r.attachment_id \
+                         where a.project_id = $1 and r.id = $2 and ",
+                        attachment_in_use!()
+                    ),
                 )
                 .bind(project_id)
                 .bind(id)
@@ -252,18 +263,19 @@ impl Store {
         }))
     }
 
-    /// An attachment of the project by its SHA-256 with the key of its (not deleted) project.
+    /// An attachment in use in the project by its SHA-256 with the key of its (not deleted) project.
     pub async fn attachment_by_sha(
         &self,
         project_id: Uuid,
         sha256: &str,
     ) -> anyhow::Result<Option<(String, StoredAttachment)>> {
-        let r = sqlx::query(
+        let r = sqlx::query(concat!(
             "select p.key as project_key, a.id, a.project_id, a.sha256, a.size, a.content_type, \
-                    a.original_name, a.blob_key \
-             from attachments a join projects p on p.id = a.project_id \
-             where a.project_id = $1 and a.sha256 = $2 and p.deleted_at is null",
-        )
+                        a.original_name, a.blob_key \
+                 from attachments a join projects p on p.id = a.project_id \
+                 where a.project_id = $1 and a.sha256 = $2 and p.deleted_at is null and ",
+            attachment_in_use!()
+        ))
         .bind(project_id)
         .bind(sha256)
         .fetch_optional(&self.pool)

@@ -6,7 +6,7 @@
     "license": {
       "name": "Apache-2.0"
     },
-    "version": "0.2.3"
+    "version": "0.2.4"
   },
   "paths": {
     "/api/v1/admin/jobs": {
@@ -69,6 +69,150 @@
           },
           "403": {
             "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{name}/identity": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Releases a user name that belongs to an identity (`sub`) of the provider: the sessions of the name end, and the next identity that signs in with it gets the name with everything bound to it (role bindings, tokens it created). Use it when the provider gave a person a new identity. Needs `settings:write` without a project scope.",
+        "operationId": "admin_release_identity",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "the user name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleasedName"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`sso_disabled`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{name}/sessions": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Ends every session of a user of single sign-on, on all replicas. The user can sign in again and then has the groups and roles of that moment. API tokens stay: revoke them with `DELETE /api/v1/tokens/{id}`. Needs `settings:write` without a project scope.",
+        "operationId": "admin_end_sessions",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "description": "the user name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndedSessions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`sso_disabled`",
             "content": {
               "application/json": {
                 "schema": {
@@ -355,7 +499,7 @@
         "tags": [
           "integrations"
         ],
-        "description": "Receives the webhook of a tracker with `sync: webhook` (no bearer token). The request must prove the secret named by `webhookSecretRef` (purpose `tracker-webhook`): GitHub `X-Hub-Signature-256` and Jira `X-Hub-Signature` (`sha256=` HMAC of the body), GitLab `X-Gitlab-Token`, Azure DevOps basic authentication with the secret as the password. A verified call only schedules a read of the issue it names through the tracker's API (at most one per issue per 5 seconds); its payload is never taken as the state; an issue that backs off after failed reads or is being read is left alone. Every refusal is the same `401` after the same minimum time. At most 120 calls per project and tracker per minute (`429`). Body at most 256 KiB.",
+        "description": "Receives the webhook of a tracker with `sync: webhook` (no bearer token). The request must prove the secret named by `webhookSecretRef` (purpose `tracker-webhook`): GitHub `X-Hub-Signature-256` and Jira `X-Hub-Signature` (`sha256=` HMAC of the body), GitLab `X-Gitlab-Token`, Azure DevOps basic authentication with the secret as the password. A verified call only schedules a read of the issue it names through the tracker's API (at most one per issue per 5 seconds); its payload is never taken as the state; an issue that backs off after failed reads or is being read is left alone. Every refusal is the same `401` after the same minimum time. At most 120 verified calls per project and tracker per minute (`429`). Body at most 256 KiB.",
         "operationId": "tracker_webhook",
         "parameters": [
           {
@@ -17837,7 +17981,7 @@
         "tags": [
           "integrations"
         ],
-        "description": "Creates or replaces a secret, encrypted at rest with `FASTPROOF_SECRETS_KEY_FILE` and bound to a purpose and, optionally, the origin it may be sent to. Settings refer to it by name (`secretRef`, `targetSecretRef`, `tokenSecretRef`); a reference with another purpose, or a URL on another origin, is refused.",
+        "description": "Creates or replaces a secret, encrypted at rest with `FASTPROOF_SECRETS_KEY_FILE` and bound to a purpose and the origin it may be sent to (`origin`, see there when it is required). Settings refer to it by name (`secretRef`, `targetSecretRef`, `tokenSecretRef`); a reference with another purpose, or a URL on another origin, is refused.",
         "operationId": "integrations_put_secret",
         "parameters": [
           {
@@ -19257,7 +19401,7 @@
         "tags": [
           "signals"
         ],
-        "description": "Pushes signals about test attempts from a browser grid (`source: grid`: `session_crashed`, `browser_oom`, `startup_timeout`, `node_lost`, `evicted`), a CI system (`ci`: `runner_oom`, `pod_evicted`, `job_cancelled`) or Kubernetes (`k8s`: `pod_evicted`, `oom_killed`, `node_not_ready`). Each item names its attempt by `traceId` (32 hex characters, the trace id of the attempt's `traceparent`; optionally with `launchId`) or by `launchId` + `resultClientId` (the client id the reporter gave the attempt). A signal is matched to its attempt at once when the attempt exists, otherwise later (it waits at most two days). 1 to 1000 items, body at most 1 MiB, `at` within the last 7 days, `detail` a flat object of strings, numbers and booleans of at most 4 KiB, shown as text; at most 50 signals per attempt; duplicates (same source, kind, `at` and addressing) are refused per item. Refused items are listed with their index and code (`unknown_kind`, `bad_address`, `too_old`, `detail_too_large`, `attempt_full`, `duplicate`). Signals never change a defect. 409 `analysis_disabled` while Analysis is off; 429 `rate_limited` beyond `FASTPROOF_ANALYSIS_SIGNALS_PER_MINUTE` signals a minute per project. Needs `launches:write`.",
+        "description": "Pushes signals about test attempts from a browser grid (`source: grid`: `session_crashed`, `browser_oom`, `startup_timeout`, `node_lost`, `evicted`), a CI system (`ci`: `runner_oom`, `pod_evicted`, `job_cancelled`) or Kubernetes (`k8s`: `pod_evicted`, `oom_killed`, `node_not_ready`). Each item names its attempt by `traceId` (32 hex characters, the trace id of the attempt's `traceparent`; optionally with `launchId`) or by `launchId` + `resultClientId` (the client id the reporter gave the attempt). A signal is matched to its attempt at once when the attempt exists, otherwise later (it waits at most two days). 1 to 1000 items, body at most 1 MiB, `at` within the last 7 days, `detail` a flat object of strings, numbers and booleans of at most 4 KiB, shown as text; at most 50 signals per attempt; duplicates (same source, kind, `at` and addressing) are refused per item. Refused items are listed with their index and code (`unknown_kind`, `bad_address`, `too_old`, `detail_too_large`, `attempt_full`, `duplicate`). Signals never change a defect, and a finished launch takes them from every caller with `launches:write`: grids and clusters report after the tests end. 409 `analysis_disabled` while Analysis is off; 429 `rate_limited` beyond `FASTPROOF_ANALYSIS_SIGNALS_PER_MINUTE` signals a minute per project. Needs `launches:write`.",
         "operationId": "signals_push",
         "parameters": [
           {
@@ -29229,6 +29373,21 @@
           }
         }
       },
+      "EndedSessions": {
+        "type": "object",
+        "description": "What ending the sessions of a user did.",
+        "required": [
+          "ended"
+        ],
+        "properties": {
+          "ended": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Sessions that were open.",
+            "minimum": 0
+          }
+        }
+      },
       "EnvironmentCounts": {
         "type": "object",
         "description": "The results of one environment of a launch.",
@@ -36154,6 +36313,19 @@
           }
         }
       },
+      "ReleasedName": {
+        "type": "object",
+        "description": "What releasing a user name did.",
+        "required": [
+          "released"
+        ],
+        "properties": {
+          "released": {
+            "type": "boolean",
+            "description": "The name belonged to an identity of the provider; `false`: it was free already."
+          }
+        }
+      },
       "ReplicaLevel": {
         "type": "object",
         "description": "The test-management level a replica reported.",
@@ -40200,7 +40372,7 @@
               "string",
               "null"
             ],
-            "description": "The only origin (`https://host[:port]`) the secret may be sent to. Required for `vcs`\n(the GitLab base URL or GitHub API URL) and `fastmock` (the admin URL); taken from the\nURL for `teams` (the value is the workflow URL, which must be `https`); optional for the\nothers (for `slack` and a webhook URL it must then be the origin of the URL itself).\nChanging the URL in the settings needs the secret written again for the new origin."
+            "description": "The only origin (`https://host[:port]`) the secret may be sent to. Required for `vcs`\n(the GitLab base URL or GitHub API URL), `fastmock` (the admin URL) and a `webhook`\nsigning key (where the webhook goes; it may be left out when the settings already name\nthe key with one such target); taken from the URL for `teams` (the value is the workflow\nURL, which must be `https`) and for a webhook URL; optional for the others (for `slack`\nit must then be the origin of the URL itself).\nChanging the URL in the settings needs the secret written again for the new origin."
           },
           "purpose": {
             "$ref": "#/components/schemas/SecretPurpose",

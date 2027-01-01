@@ -15,7 +15,7 @@ export interface DirectTarget {
   code?: string;
 }
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.1.1';
 export const USER_AGENT = `fastproof-playwright/${VERSION}`;
 
 /** A failed call; `fatal` means retrying the same request cannot help (4xx other than 408/429). */

@@ -25,7 +25,7 @@ import java.util.concurrent.TimeoutException;
  * of an answer, nothing is thrown. No request and no pause between retries goes past the {@link #deadline}.
  */
 final class Http {
-    static final String VERSION = "0.1.0";
+    static final String VERSION = "0.1.1";
     /** Largest answer read from the server; its answers are small JSON documents. */
     static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
     private static final SecureRandom RANDOM = new SecureRandom();

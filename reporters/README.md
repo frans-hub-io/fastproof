@@ -63,7 +63,7 @@ cd reporters/java && mvn -DskipTests install
 
 cd reporters/playwright && npm ci && npm run build && npm pack
 # then, in the test project:
-npm install --save-dev /path/to/fastproof/reporters/playwright/franshub-fastproof-playwright-0.1.0.tgz
+npm install --save-dev /path/to/fastproof/reporters/playwright/franshub-fastproof-playwright-0.1.1.tgz
 ```
 
 ## Playwright

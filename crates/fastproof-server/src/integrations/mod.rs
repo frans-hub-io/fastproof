@@ -64,9 +64,12 @@ pub fn check_binding(
         Some(_) => {}
     }
     match (bound_origin, destination) {
-        (None, _) if purpose.needs_origin() => Err(SecretError(format!(
-            "the secret {name:?} is not bound to an origin; write it again with one"
-        ))),
+        // Webhook signing keys written before they needed an origin keep working.
+        (None, _) if purpose.needs_origin() && purpose != SecretPurpose::Webhook => {
+            Err(SecretError(format!(
+                "the secret {name:?} is not bound to an origin; write it again with one"
+            )))
+        }
         (Some(o), Some(d)) if origin_of(d).as_deref() != Some(o) => Err(SecretError(format!(
             "the secret {name:?} may only be sent to the origin it is bound to; write it again to use it with another URL"
         ))),

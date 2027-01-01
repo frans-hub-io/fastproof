@@ -73,6 +73,15 @@ function currentRole(): MockRole {
   return 'admin';
 }
 
+/** A browser test signs out with the role `signed-out`. */
+function signedOut(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(MOCK_ROLE_KEY) === 'signed-out';
+  } catch {
+    return false;
+  }
+}
+
 const state = {
   tokens: initialTokens(),
   audit: initialAudit(),
@@ -281,8 +290,9 @@ export const handlers = [
 
   ...tmHandlers({ role: currentRole, error, audit }),
 
-  http.get(`${API}/me`, () => HttpResponse.json(meFor(currentRole()))),
-  http.get(`${API}/version`, () => HttpResponse.json({ version: '0.2.3' })),
+  http.get(`${API}/me`, () => (signedOut() ? error(401, 'unauthorized', 'authentication required') : HttpResponse.json(meFor(currentRole())))),
+  http.get('/auth/config', () => HttpResponse.json({ oidc: true })),
+  http.get(`${API}/version`, () => HttpResponse.json({ version: '0.2.4' })),
   http.post('/auth/logout', () => HttpResponse.json({ loggedOut: true })),
 
   http.get(`${API}/projects`, () => {

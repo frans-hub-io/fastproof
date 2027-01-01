@@ -75,7 +75,7 @@ spec:
   selector:
     matchLabels:
       {{- include "fastproof.selector" . | nindent 6 }}
-      {{- if $split }}
+      {{- if or $split (ne .Values.service.type "ClusterIP") }}
       fastproof.franshub.io/service: ops
       {{- end }}
   endpoints:

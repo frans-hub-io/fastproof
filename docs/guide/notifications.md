@@ -315,7 +315,7 @@ GET    /api/v1/projects/{key}/secrets
 DELETE /api/v1/projects/{key}/secrets/{name}
 ```
 
-Each secret is bound, when it is written, to one purpose and optionally to the one origin
+Each secret is bound, when it is written, to one purpose and, as the table says, to the one origin
 (`scheme://host[:port]`) it may be sent to:
 
 | `purpose` | Used by | `origin` |
@@ -327,9 +327,12 @@ Each secret is bound, when it is written, to one purpose and optionally to the o
 | `ci` | `rerun.tokenSecretRef`, `rerun.signingSecretRef` | Required: the origin of `rerun.url`, and a `scope` (provider, repository, workflow; see [Rerun](rerun.md)) |
 | `slack` | `targetSecretRef` of a Slack notification | Optional; when given, the URL in the value must be on it |
 | `teams` | `targetSecretRef` of a Teams notification | Taken from the workflow URL in the value (`https`); when given, it must be that origin |
-| `webhook` | `secretRef` (signing key) or `targetSecretRef` (URL) of a webhook | Optional; when given, the webhook URL must be on it |
+| `webhook` | `secretRef` (signing key) or `targetSecretRef` (URL) of a webhook | The origin of the webhook URL. Taken from the value when that is a URL. Required for a signing key, unless the saved settings already use this secret for webhooks on exactly one origin: then it is that one |
 | `telegram` | `secretRef` of a Telegram notification | Optional; when given, `FASTPROOF_TELEGRAM_API_URL` must be on it |
 | `smtp` | Reserved for project mail credentials | Optional |
+
+A webhook signing key written without an origin by an older version keeps working for every webhook of the project
+that names it; write it again to bind it.
 
 A secret is never used for another purpose or sent to another origin. Saving settings that refer to a secret
 of another purpose, or to a URL outside the secret's origin, is refused with `400`; a delivery or FastMock

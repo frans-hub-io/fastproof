@@ -3,6 +3,7 @@ import { Alert, Anchor, Button, Card, Center, Divider, PasswordInput, Stack, Tex
 import { IconKey, IconLogin2 } from '@tabler/icons-react';
 import { useEffect, useState, type SyntheticEvent } from 'react';
 import { safeReturn, setToken } from '../lib/authToken';
+import { loginErrorText } from '../lib/loginError';
 
 interface AuthConfig {
   oidc: boolean;
@@ -23,7 +24,8 @@ async function loadConfig(): Promise<AuthConfig> {
 export default function SignInPage() {
   const params = new URLSearchParams(window.location.search);
   const target = safeReturn(params.get('return'));
-  const expired = params.get('reason') === 'expired';
+  const loginError = loginErrorText(params.get('loginError'));
+  const expired = loginError === null && params.get('reason') === 'expired';
   const [config, setConfig] = useState<AuthConfig | null>(null);
   const [token, setTokenValue] = useState('');
   const [busy, setBusy] = useState(false);
@@ -78,6 +80,11 @@ export default function SignInPage() {
               Test results, failures and trends of your projects.
             </Text>
           </div>
+          {loginError !== null && (
+            <Alert color="red" variant="light" title="You are not signed in" data-testid="sign-in-error">
+              {loginError}
+            </Alert>
+          )}
           {expired && (
             <Alert color="yellow" variant="light" data-testid="sign-in-expired">
               Your token is no longer accepted. Sign in again.

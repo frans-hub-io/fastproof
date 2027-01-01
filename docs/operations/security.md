@@ -41,7 +41,8 @@ their `exp`; keep their lifetime at the provider short.
 Bindings (`user:<name>`), sessions and the audit log use the user name from `FASTPROOF_OIDC_USERNAME_CLAIM`. The
 first sign-in of a name records which identity of the provider (`sub`) it is, and from then on the name belongs
 to that identity: another one with the same name is refused (`loginError=identity_conflict` after a sign-in,
-`403` for a bearer JWT), with a warning in the server log. Names used before
+`403` for a bearer JWT), with a warning in the server log. The sign-in page then asks the person to turn to an
+administrator and does not say why; the log and the audit log do. Names used before
 0.2.4 are recorded at the first sign-in after the update, for the account that signs in. If that is not the right
 person, give that account another name at the provider and release the name: the right person gets it at the next
 sign-in.

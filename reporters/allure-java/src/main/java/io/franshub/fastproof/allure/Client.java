@@ -102,12 +102,43 @@ final class Client {
     }
 
     void warnOnce(final String key, final String msg) {
-        if (warned.add(key)) {
-            out.println("[fastproof] " + masker.mask(msg));
+        if (!warned.add(String.valueOf(key))) {
+            return;
+        }
+        String text;
+        try {
+            text = masker.mask(msg);
+        } catch (RuntimeException | Error e) {
+            text = "a message cannot be shown: " + e.getClass().getName();
+        }
+        out.println("[fastproof] " + text);
+    }
+
+    /** Runs a part of the reporting called from a test; an error in it is a warning. {@code false} after an error. */
+    boolean quietly(final Runnable body) {
+        try {
+            body.run();
+            return true;
+        } catch (RuntimeException | Error e) {
+            warnOnce("hook:" + e.getClass().getSimpleName(), "reporter error (ignored): " + Safe.printable(e));
+            return false;
         }
     }
 
+    /** Counts a result that can neither be sent nor saved. */
+    void lost() {
+        lost.incrementAndGet();
+    }
+
     void start() {
+        final String notice = PrivateFiles.tightenRoot(cfg.spoolDir);
+        if (notice != null) {
+            warnOnce("spool-dir", notice);
+        }
+        final String property = Safe.tokenPropertyWarning();
+        if (property != null) {
+            warnOnce("token-property", property);
+        }
         if (offline) {
             return;
         }
@@ -126,8 +157,8 @@ final class Client {
                 pump();
             } catch (InterruptedException e) {
                 return;
-            } catch (RuntimeException e) {
-                warnOnce("sender", "reporting error (ignored): " + e);
+            } catch (RuntimeException | Error e) {
+                warnOnce("sender", "reporting error (ignored): " + Safe.printable(e));
             }
         }
     }
@@ -136,6 +167,11 @@ final class Client {
 
     private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers, final int retries) {
         return http.post(cfg.project, suffix, contentType, body, headers, retries);
+    }
+
+    private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers,
+            final int retries, final long timeoutMs) {
+        return http.post(cfg.project, suffix, contentType, body, headers, retries, timeoutMs);
     }
 
     private static HttpRequest.BodyPublisher ndjson(final List<Map<String, Object>> lines) {
@@ -253,14 +289,17 @@ final class Client {
             pipeline.submit(() -> {
                 try {
                     runPipeline(result, files, passed);
-                } catch (RuntimeException e) {
-                    warnOnce("pipeline", "reporting error (ignored): " + e);
+                } catch (RuntimeException | Error e) {
+                    lost();
+                    warnOnce("pipeline", "reporting error (ignored): " + Safe.printable(e));
                 } finally {
                     inflight.remove(rid);
                 }
             });
         } catch (RuntimeException e) {
             inflight.remove(rid);
+            lost();
+            warnOnce("late", "a test ended after the end of the run; its result is not reported");
         }
     }
 
@@ -380,7 +419,7 @@ final class Client {
                 return "skip";
             }
             final Http.Resp r = call("/" + Http.segment(launchId) + "/attachments", p.contentType(), body,
-                    Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2);
+                    Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2, Http.attachmentTimeout(p.size()));
             if (r.ok() && Json.object(r.body()).get("id") instanceof String id) {
                 attachments.incrementAndGet();
                 uploads.put(p.sha256(), id);
@@ -423,10 +462,10 @@ final class Client {
         final Map<String, Object> r = new LinkedHashMap<>(result);
         r.put("attachments", refs);
         if (!spool.append(r, kept)) {
-            lost.incrementAndGet();
-            if (!spool.error().isEmpty()) {
-                warnOnce("spool", "cannot write to " + cfg.spoolDir + ": " + spool.error());
-            }
+            lost();
+        }
+        if (!spool.error().isEmpty()) {
+            warnOnce("spool", "cannot write to " + cfg.spoolDir + ": " + spool.error());
         }
     }
 
@@ -641,11 +680,11 @@ final class Client {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
-            warnOnce("close", "reporting error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            warnOnce("close", "reporting error (ignored): " + Safe.printable(e));
         }
         final boolean spooled = spool.opened();
-        return new Summary(launchId, launchNumber, sent.get(), spooled ? spool.written() : 0, lost.get() + spool.dropped(),
+        return new Summary(launchId, launchNumber, sent.get(), spooled ? spool.written() : 0, lost.get(),
                 attachments.get(), offline, offlineReason, spooled ? spool.dir() : null);
     }
 

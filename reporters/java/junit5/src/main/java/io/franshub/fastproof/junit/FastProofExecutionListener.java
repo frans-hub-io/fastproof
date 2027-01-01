@@ -40,7 +40,7 @@ public final class FastProofExecutionListener implements TestExecutionListener {
         if (r == null) {
             return;
         }
-        guard(r, () -> {
+        r.guard(() -> {
             final TestDescriptor d = describe(id);
             running.put(id.getUniqueId(), r.begin(d, r.nextRetry(d.key())));
         });
@@ -49,8 +49,9 @@ public final class FastProofExecutionListener implements TestExecutionListener {
     @Override
     public void reportingEntryPublished(final TestIdentifier id, final ReportEntry entry) {
         final Attempt a = running.get(id.getUniqueId());
-        if (a != null) {
-            a.log("info", entry.toString());
+        final Reporter r = Reporter.get();
+        if (a != null && r != null) {
+            r.guard(() -> a.log("info", entry.toString()));
         }
     }
 
@@ -60,7 +61,7 @@ public final class FastProofExecutionListener implements TestExecutionListener {
         if (r == null) {
             return;
         }
-        guard(r, () -> {
+        r.guard(() -> {
             final TestPlan p = plan;
             if (id.isTest()) {
                 skip(r, id, reason);
@@ -93,10 +94,10 @@ public final class FastProofExecutionListener implements TestExecutionListener {
         if (id.isTest()) {
             final Attempt a = running.remove(id.getUniqueId());
             if (a != null) {
-                guard(r, () -> end(a, result));
+                r.guard(() -> end(a, result));
             }
         } else if (result.getStatus() == TestExecutionResult.Status.FAILED) {
-            guard(r, () -> {
+            r.guard(() -> {
                 final TestDescriptor d = describe(id);
                 final Throwable t = result.getThrowable().orElse(null);
                 r.record(d, r.nextRetry(d.key()), t == null ? "broken" : Attempt.statusOf(t), t);
@@ -108,8 +109,16 @@ public final class FastProofExecutionListener implements TestExecutionListener {
         final Throwable t = result.getThrowable().orElse(null);
         switch (result.getStatus()) {
             case SUCCESSFUL -> a.finish("passed", (Throwable) null);
-            case ABORTED -> a.finish("skipped", t == null ? null : t.getMessage());
+            case ABORTED -> a.finish("skipped", reason(t));
             default -> a.finish(t == null ? "broken" : Attempt.statusOf(t), t);
+        }
+    }
+
+    private static String reason(final Throwable t) {
+        try {
+            return t == null ? null : t.getMessage();
+        } catch (RuntimeException | Error e) {
+            return t.getClass().getName();
         }
     }
 
@@ -148,13 +157,5 @@ public final class FastProofExecutionListener implements TestExecutionListener {
     private static boolean sameMethod(final Optional<org.junit.platform.engine.TestSource> a, final Optional<org.junit.platform.engine.TestSource> b) {
         return a.isPresent() && b.isPresent() && a.get() instanceof MethodSource x && b.get() instanceof MethodSource y
                 && x.getClassName().equals(y.getClassName()) && x.getMethodName().equals(y.getMethodName());
-    }
-
-    private static void guard(final Reporter r, final Runnable body) {
-        try {
-            body.run();
-        } catch (RuntimeException | LinkageError e) {
-            r.warnOnce("hook:" + e.getClass().getSimpleName(), "reporter error (ignored): " + e);
-        }
     }
 }

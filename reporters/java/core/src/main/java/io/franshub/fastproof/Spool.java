@@ -27,7 +27,6 @@ final class Spool {
     private long used;
     private boolean opened;
     private int written;
-    private int dropped;
     private String error = "";
 
     Spool(final Config cfg, final String version) {
@@ -44,10 +43,6 @@ final class Spool {
 
     synchronized int written() {
         return written;
-    }
-
-    synchronized int dropped() {
-        return dropped;
     }
 
     /** Why nothing could be written, for the log. */
@@ -70,8 +65,13 @@ final class Spool {
             used = size(cfg.spoolDir);
             meta.put("v", 1);
             meta.put("reporter", "java/" + version);
-            if (!cfg.url.isEmpty()) {
-                meta.put("server", Safe.serverId(cfg.url));
+            final String server = cfg.url.isEmpty() ? "" : Safe.serverId(cfg.url);
+            final String mac = Safe.sessionMac(cfg.token, server, cfg.project, dir.getFileName().toString(), cfg.launch.get("externalId"));
+            if (!server.isEmpty()) {
+                meta.put("server", server);
+            }
+            if (!mac.isEmpty()) {
+                meta.put("mac", mac);
             }
             meta.put("project", cfg.project);
             meta.put("launch", cfg.launch);
@@ -88,9 +88,13 @@ final class Spool {
             opened = true;
             return true;
         } catch (IOException | RuntimeException e) {
-            error = e instanceof java.nio.file.FileSystemException ? String.valueOf(e) : String.valueOf(e.getMessage());
-            return false;
+            return failed(e);
         }
+    }
+
+    private boolean failed(final Exception e) {
+        error = e instanceof java.nio.file.FileSystemException ? String.valueOf(e) : String.valueOf(e.getMessage());
+        return false;
     }
 
     /** Fails when the session directory is no longer the one this process made, such as a link put in its place. */
@@ -155,7 +159,7 @@ final class Spool {
         }
         final long limit = passed ? cfg.spoolMaxBytes / 2 : cfg.spoolMaxBytes;
         if (used + size > limit) {
-            dropped++;
+            error = "the limit FASTPROOF_SPOOL_MAX_BYTES is reached";
             return false;
         }
         try {
@@ -163,8 +167,8 @@ final class Spool {
             replace(target, body, path);
             used += size;
             return true;
-        } catch (IOException e) {
-            return false;
+        } catch (IOException | RuntimeException e) {
+            return failed(e);
         }
     }
 
@@ -178,7 +182,7 @@ final class Spool {
         line.put("blobs", blobs);
         final String text = Json.write(line) + "\n";
         if (used + text.length() > cfg.spoolMaxBytes) {
-            dropped++;
+            error = "the limit FASTPROOF_SPOOL_MAX_BYTES is reached";
             return false;
         }
         try {
@@ -187,8 +191,8 @@ final class Spool {
             used += text.length();
             written++;
             return true;
-        } catch (IOException e) {
-            return false;
+        } catch (IOException | RuntimeException e) {
+            return failed(e);
         }
     }
 

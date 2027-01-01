@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
@@ -8,12 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 
-import { Api } from '../src/api';
+import { Api, attachmentTimeoutMs } from '../src/api';
 import { detectCi } from '../src/ci';
 import { Client } from '../src/client';
 import { resolveConfig } from '../src/config';
-import { cleanUrl, plainHttpWarning, printable, serverId, uploadTarget } from '../src/safe';
-import { flushSpool, listSessions } from '../src/spool';
+import { cleanUrl, plainHttpWarning, printable, serverId, sessionMac, uploadTarget } from '../src/safe';
+import { tightenRoot } from '../src/files';
+import { flushSpool, listSessions, skipLines } from '../src/spool';
 import type { ReportResult } from '../src/types';
 
 const TOKEN = 'test-token-abcdef';
@@ -259,25 +260,115 @@ describe('the spool directory', () => {
     assert.deepEqual(listSessions(cfg.spoolDir), []);
   });
 
-  it('sends by itself only what this user recorded for this server and project', async () => {
+  const signed = (id: string, server: string, project = 'demo', token = TOKEN) => ({
+    server,
+    mac: sessionMac(token, server, project, id, `ext-${id}`),
+  });
+
+  it('sends by itself only what this user recorded for this server, token and project', async () => {
     const { url, seen } = await serve(normal());
     const cfg = config(url);
     mkdirSync(cfg.spoolDir, { recursive: true });
     const server = serverId(url);
-    plant(cfg.spoolDir, 'good', { server });
+    plant(cfg.spoolDir, 'good', signed('good', server));
     plant(cfg.spoolDir, 'noserver', {});
-    plant(cfg.spoolDir, 'otherserver', { server: serverId('https://other.example.com') });
-    plant(cfg.spoolDir, 'otherproject', { server, project: 'shop' });
-    plant(cfg.spoolDir, 'writable', { server }, { mode: 0o777 });
+    plant(cfg.spoolDir, 'otherserver', signed('otherserver', serverId('https://other.example.com')));
+    plant(cfg.spoolDir, 'nomac', { server });
+    plant(cfg.spoolDir, 'othertoken', signed('othertoken', server, 'demo', 'other'));
+    plant(cfg.spoolDir, 'copied', signed('good', server));
+    plant(cfg.spoolDir, 'otherproject', { ...signed('otherproject', server, 'shop'), project: 'shop' });
+    plant(cfg.spoolDir, 'writable', signed('writable', server), { mode: 0o777 });
     const out: string[] = [];
     const c = new Client(cfg, 'test', (m) => void out.push(m));
     c.start();
     await c.close('finished');
     const sent = seen.filter((q) => q.url.endsWith('/launches')).map((q) => (JSON.parse(q.body) as { externalId: string }).externalId);
     assert.deepEqual(sent.filter((e) => e.startsWith('ext-')), ['ext-good']);
-    assert.match(out.join('\n'), /3 saved sessions/);
-    const r = await flushSpool(new Api(url, TOKEN, 'demo'), cfg.spoolDir, { project: 'demo' });
-    assert.equal(r.sessions, 3, 'an explicit flush sends them');
+    const text = out.join('\n');
+    assert.match(text, /2 saved sessions .*another FASTPROOF_URL/);
+    assert.match(text, /3 saved sessions .*another token/);
+    assert.match(text, /another project/);
+    assert.match(text, /other users can change them/);
+    const r = await flushSpool(new Api(url, TOKEN, 'demo'), cfg.spoolDir, { project: 'demo', token: TOKEN });
+    assert.deepEqual([r.sessions, r.foreign, [...r.skipped]], [6, 4, [['otherproject', 'project']]], 'an explicit flush sends them');
+  });
+
+  it('reports what a flush leaves behind and ends with 1', async () => {
+    const { url } = await serve(normal());
+    const root = mkdtempSync(join(tmpdir(), 'fp-cli-'));
+    const run = (cmd: string, spool = root) =>
+      new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
+        const env = { PATH: process.env.PATH, FASTPROOF_URL: url, FASTPROOF_TOKEN: TOKEN };
+        const p = spawn(process.execPath, [join(__dirname, '..', 'src', 'cli.js'), cmd, '--spool', spool], { env });
+        let out = '';
+        let err = '';
+        p.stdout.on('data', (d: Buffer) => (out += d));
+        p.stderr.on('data', (d: Buffer) => (err += d));
+        p.on('close', (code) => resolve({ code, out, err }));
+      });
+    plant(root, 'a', {});
+    let r = await run('flush');
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.err, /1 of the sent sessions were recorded without this token/);
+    mkdirSync(join(root, '20270101T000000-1-aa'));
+    writeFileSync(join(root, 'note.txt'), 'x');
+    plant(root, 'a', {});
+    symlinkSync(plant(mkdtempSync(join(tmpdir(), 'fp-far-')), 'far', {}), join(root, 'link'));
+    execFileSync('rm', [join(plant(root, 'nometa', {}), 'meta.json')]);
+    r = await run('flush');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /sent 1 results/);
+    assert.match(r.err, /2 saved sessions .*\(link, nometa\)/);
+    r = await run('list');
+    assert.equal(r.code, 0);
+    assert.match(r.err, /2 saved sessions/);
+    const linked = `${root}-link`;
+    symlinkSync(root, linked);
+    r = await run('flush', linked);
+    assert.equal(r.code, 1);
+    assert.match(r.err, /is a link/);
+    assert.equal((await run('flush', `${root}-missing`)).code, 0);
+  });
+
+  it('says what to do about the sessions of another user', () => {
+    const lines = skipLines('/w/spool', new Map([['a', 'owner:1000'], ['b', 'owner:1000']]));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0]!, /^2 saved sessions .*owned by user 1000.*as user 1000.*chown -R \d+ \/w\/spool/);
+    assert.match(skipLines('/w/spool', new Map([['', 'unreadable:0:/w']]))[0]!, /cannot be read: owned by user 0.*chown -R \d+ \/w\)/);
+  });
+
+  it('becomes private when it exists, and a directory with other files is left alone', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'fp-old-'));
+    chmodSync(root, 0o755);
+    plant(root, '20270101T000000-1-aa', {});
+    assert.equal(tightenRoot(root), undefined);
+    assert.equal(statSync(root).mode & 0o777, 0o700);
+    assert.equal(readFileSync(join(root, '.gitignore'), 'utf8'), '*\n');
+    const shared = mkdtempSync(join(tmpdir(), 'fp-shared-'));
+    chmodSync(shared, 0o755);
+    writeFileSync(join(shared, 'code.ts'), '');
+    const out: string[] = [];
+    const c = new Client({ ...config(''), offline: true, spoolDir: shared }, 'test', (m) => void out.push(m));
+    c.start();
+    await c.close('finished');
+    assert.equal(statSync(shared).mode & 0o777, 0o755);
+    assert.ok(!existsSync(join(shared, '.gitignore')));
+    assert.match(out.join('\n'), /also holds other files/);
+    assert.equal(tightenRoot(join(root, 'missing')), undefined);
+  });
+
+  it('sends an attachment with an odd content type', async () => {
+    const { url, seen } = await serve(normal());
+    const c = new Client(config(url), 'test', () => undefined);
+    c.start();
+    c.finish(result('r1'), [{ ...file, contentType: 'a\r\nb: c' }], true);
+    assert.equal((await c.close('finished')).sent, 1);
+    assert.equal(seen.find((q) => q.url.endsWith('/attachments'))?.headers['content-type'], 'application/octet-stream');
+  });
+
+  it('gives an attachment time for its size', () => {
+    assert.equal(attachmentTimeoutMs(0), 120_000);
+    assert.equal(attachmentTimeoutMs(512 * 1024 * 1024), 120_000 + 1_024_000);
   });
 
   it('never waits on special files and never reads links or broken sessions', async () => {
@@ -337,6 +428,15 @@ describe('text and addresses', () => {
     assert.ok(plainHttpWarning('http://fp.example.com', TOKEN));
     for (const u of ['https://fp.example.com', 'http://localhost:8080', 'http://127.0.0.1:1', 'http://[::1]:1']) assert.equal(plainHttpWarning(u, TOKEN), undefined);
     assert.equal(plainHttpWarning('http://fp.example.com', ''), undefined);
+  });
+
+  it('ties a session to the token the same way in every reporter', () => {
+    const server = serverId('https://fastproof.example.com/base');
+    assert.equal(
+      sessionMac('fp_example-token', server, 'shop', '20270101T010114-5530-7b0ce8fd', 'ci-é-1'),
+      'fc47033ff89fa57cae50125acad23f53cb0d20bd9cb96612d7d4e13baea14cd2',
+    );
+    assert.equal(sessionMac('', server, 'shop', 's', 'e'), undefined);
   });
 
   it('names a server the same way in every reporter', () => {

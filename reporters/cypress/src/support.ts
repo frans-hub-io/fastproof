@@ -46,13 +46,32 @@ function push(line: LogLine): void {
   if (current.logs.length < MAX_LOG_LINES) current.logs.push({ ...line, m: line.m.slice(0, MAX_LOG_CHARS) });
 }
 
+function text(v: unknown): string {
+  try {
+    return String(v ?? '');
+  } catch {
+    return '';
+  }
+}
+
 function show(v: unknown): string {
   if (typeof v === 'string') return v;
   try {
     return JSON.stringify(v) ?? String(v);
   } catch {
-    return String(v);
+    return text(v);
   }
+}
+
+/** An error in an event handler would fail the test, so it is dropped. */
+function quiet<A>(fn: (a: A) => void): (a: A) => void {
+  return (a) => {
+    try {
+      fn(a);
+    } catch {
+      /* only the command log is missing */
+    }
+  };
 }
 
 /** The trace context of the running attempt, as the plugin reported it with the result. */
@@ -79,16 +98,16 @@ function install(): void {
   if (!C || !g.cy || !g.beforeEach || !g.afterEach) return;
   const titlePath = (): string[] => (C.currentTest?.titlePath ?? []).map(String);
 
-  C.on('command:start', (cmd: any) => {
+  C.on('command:start', quiet((cmd: any) => {
     const a = cmd?.attributes ?? cmd;
     const name = String(a?.name ?? '');
     if (!name || IGNORED_COMMANDS.has(name)) return;
     const args = Array.isArray(a?.args) ? a.args.slice(0, 3).map(show).join(', ') : '';
     push({ t: Date.now(), m: `${name}${args ? ` ${args}` : ''}` });
-  });
-  C.on('log:added', (attrs: any) => {
+  }));
+  C.on('log:added', quiet((attrs: any) => {
     if (attrs?.name === 'log' || attrs?.name === 'fastproof') push({ t: Date.now(), m: String(attrs?.message ?? '') });
-  });
+  }));
 
   g.beforeEach(function (this: any) {
     current = { trace: undefined, logs: [] };
@@ -105,7 +124,7 @@ function install(): void {
   g.afterEach(function (this: any) {
     const t = this.currentTest;
     const spec = String(C.spec?.relative ?? C.spec?.name ?? '');
-    const err = t?.err ? { name: String(t.err.name ?? ''), message: String(t.err.message ?? ''), stack: String(t.err.stack ?? '') } : undefined;
+    const err = t?.err ? { name: text(t.err.name), message: text(t.err.message), stack: text(t.err.stack) } : undefined;
     const logs = current.logs;
     current = { trace: current.trace, logs: [] };
     g.cy.task(

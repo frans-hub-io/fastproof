@@ -142,6 +142,7 @@ class SpoolTest {
                 final int expected = res.get("name").equals("good") ? 1 : 0;
                 assertEquals(expected, Json.array(res.get("attachments")).size(), String.valueOf(res.get("name")));
             }
+            assertEquals(Map.of("20260101T000001-1-planted", "file"), r.skipped());
             assertTrue(Files.exists(other), "the session with a bad project key stays");
         }
     }

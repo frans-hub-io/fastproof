@@ -1,3 +1,5 @@
+import { fstatSync, statSync } from 'node:fs';
+
 import { Http, type HttpResult, backoffMs, ok, retryable } from './http';
 import { printable } from './safe';
 import type { IngestSummary, Launch, LaunchStart, LogLine, ReportResult } from './types';
@@ -46,6 +48,11 @@ function summary(body: unknown): IngestSummary {
     message: printable(typeof r?.message === 'string' ? r.message : 'no reason given', 500),
   }));
   return { accepted: count(s.accepted), duplicates: count(s.duplicates), rejected };
+}
+
+/** Time for sending `size` bytes: two minutes, and one second more for each 512 KiB. */
+export function attachmentTimeoutMs(size: number): number {
+  return 120_000 + Math.floor(size / 524.288);
 }
 
 /** Typed calls of the FastProof API with bounded retries. */
@@ -113,18 +120,26 @@ export class Api {
     retries?: number,
   ): Promise<{ id: string; sha256: string; size: number }> {
     const headers = { 'x-fastproof-attachment-name': encodeHeader(a.name) };
+    const contentType = /^[\x20-\x7e]+$/.test(a.contentType) ? a.contentType : 'application/octet-stream';
+    let size = a.body?.length ?? 0;
+    try {
+      if (a.fd !== undefined) size = fstatSync(a.fd).size;
+      else if (a.path) size = statSync(a.path).size;
+    } catch {
+      /* the request reports it */
+    }
     const r = await this.call(
       () =>
         this.http.request(
           'POST',
           `${this.base(launchId)}/attachments`,
           a.fd !== undefined
-            ? { fd: a.fd, contentType: a.contentType }
+            ? { fd: a.fd, contentType }
             : a.path
-              ? { file: a.path, contentType: a.contentType }
-              : { raw: a.body ?? Buffer.alloc(0), contentType: a.contentType },
+              ? { file: a.path, contentType }
+              : { raw: a.body ?? Buffer.alloc(0), contentType },
           headers,
-          120_000,
+          attachmentTimeoutMs(size),
         ),
       retries,
     );

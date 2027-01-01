@@ -361,7 +361,9 @@ public class HostileTests
         Assert.That(string.Join("\n", _log), Does.Contain("is a link"));
         Assert.That(Directory.EnumerateFileSystemEntries(elsewhere), Is.Empty);
         Plant(elsewhere, "a", null);
-        Assert.That(SpoolFlusher.ListSessions(Spool, null), Is.Empty);
+        var (sessions, skipped) = SpoolFlusher.Scan(Spool, null);
+        Assert.That(sessions, Is.Empty);
+        Assert.That(SpoolFlusher.SkipLines(Spool, skipped), Is.EqualTo(new[] { $"saved sessions are not sent: {Spool} is a link; set FASTPROOF_SPOOL_DIR to the real directory" }));
     }
 
     private static string Plant(string root, string id, JsonObject? extra, string? lines = null)
@@ -397,7 +399,8 @@ public class HostileTests
     {
         using var srv = new Hostile((_, _, _) => false);
         var server = Safe.ServerId(srv.Url);
-        Plant(Spool, "good", new JsonObject { ["server"] = server });
+        Plant(Spool, "good", new JsonObject { ["server"] = server, ["mac"] = Safe.SessionMac(Token, server, "shop", "good", "ext-good") });
+        Plant(Spool, "othertoken", new JsonObject { ["server"] = server, ["mac"] = Safe.SessionMac("another-token", server, "shop", "othertoken", "ext-othertoken") });
         Plant(Spool, "noserver", null);
         Plant(Spool, "otherserver", new JsonObject { ["server"] = Safe.ServerId("https://other.example.com") });
         Plant(Spool, "otherproject", new JsonObject { ["server"] = server, ["project"] = "demo" });
@@ -409,7 +412,11 @@ public class HostileTests
         var sent = srv.Requests.Where(q => q.Path.EndsWith("/launches", StringComparison.Ordinal))
             .Select(q => JsonNode.Parse(q.Body)!["externalId"]!.GetValue<string>()).Where(e => e.StartsWith("ext-", StringComparison.Ordinal));
         Assert.That(sent, Is.EqualTo(new[] { "ext-good" }));
-        Assert.That(string.Join("\n", _log), Does.Contain("3 saved sessions"));
+        foreach (var line in new[] { "2 saved sessions in {0} not sent: recorded for another FASTPROOF_URL", "1 saved session in {0} not sent: recorded with another token",
+            "1 saved session in {0} not sent: recorded for another project", "1 saved session in {0} not sent: other users can change them" })
+        {
+            Assert.That(string.Join("\n", _log), Does.Contain(string.Format(line, Spool)));
+        }
     }
 
     [Test]
@@ -449,7 +456,8 @@ public class HostileTests
             Assert.That(bodies, Does.Contain($"\"id\":\"{id}\""));
         }
         Assert.That(File.Exists(linked), Is.True);
-        Assert.That(r.Errors, Is.Not.Empty);
+        Assert.That(r.Skipped.Values.Distinct(), Is.EqualTo(new[] { "file" }));
+        Assert.That(r.Skipped.Keys, Is.EquivalentTo(new[] { "fifo-meta", "fifo-results", "link-results", "link-session", "bad-null", "bad-list", "bad-deep", "bad-nolaunch", "bad-twice" }));
     }
 
     [Test]
@@ -545,6 +553,104 @@ public class HostileTests
         finally
         {
             Console.SetError(before);
+        }
+    }
+
+    [Test]
+    public void SessionMacIsTheSameInEveryReporter()
+    {
+        var server = Safe.ServerId("https://fastproof.example.com/base");
+        Assert.That(Safe.SessionMac("fp_example-token", server, "shop", "20270101T010114-5530-7b0ce8fd", "ci-é-1"),
+            Is.EqualTo("fc47033ff89fa57cae50125acad23f53cb0d20bd9cb96612d7d4e13baea14cd2"));
+        Assert.That(Safe.SessionMac(string.Empty, server, "shop", "s", "e"), Is.Empty);
+    }
+
+    [Test]
+    public void AttachmentTimeGrowsWithTheSize()
+    {
+        Assert.That(Api.AttachmentTimeout(0), Is.EqualTo(TimeSpan.FromSeconds(120)));
+        Assert.That(Api.AttachmentTimeout(512L * 1024 * 1024), Is.EqualTo(TimeSpan.FromSeconds(1144)));
+    }
+
+    [Test]
+    public void SessionsLeftInTheSpoolAreNamed()
+    {
+        var lines = SpoolFlusher.SkipLines("/data/spool", new Dictionary<string, string> { ["a"] = "owner:4242", ["b"] = "owner:4242", ["c"] = "file" });
+        Assert.That(lines, Has.Count.EqualTo(2));
+        Assert.That(lines[0], Does.StartWith("1 saved session in /data/spool not sent (c): a link"));
+        Assert.That(lines[1], Does.StartWith("2 saved sessions in /data/spool not sent: owned by user 4242, this is user ").And.Contain("as user 4242"));
+    }
+
+    [Test]
+    [Platform(Exclude = "Win")]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public void AnExistingSpoolDirectoryBecomesPrivate()
+    {
+        const UnixFileMode Open = (UnixFileMode)493;
+        Directory.CreateDirectory(Path.Combine(Spool, "20270101T000000-1-ab"));
+        File.SetUnixFileMode(Spool, Open);
+        NewClient(string.Empty, ("FASTPROOF_OFFLINE", "true")).Start();
+        Assert.That((int)File.GetUnixFileMode(Spool) & 63, Is.EqualTo(0));
+        Assert.That(File.ReadAllText(Path.Combine(Spool, ".gitignore")), Is.EqualTo("*\n"));
+        Assert.That(_log, Is.Empty);
+
+        File.SetUnixFileMode(Spool, Open);
+        File.WriteAllText(Path.Combine(Spool, "notes.txt"), "x");
+        NewClient(string.Empty, ("FASTPROOF_OFFLINE", "true")).Start();
+        Assert.That(File.GetUnixFileMode(Spool), Is.EqualTo(Open));
+        Assert.That(string.Join("\n", _log), Does.Contain("also holds other files"));
+    }
+
+    [Test]
+    public void ASpoolThatCannotBeWrittenIsNamed()
+    {
+        var file = Path.Combine(_dir, "file");
+        File.WriteAllText(file, "x");
+        var c = NewClient(string.Empty, ("FASTPROOF_OFFLINE", "true"), ("FASTPROOF_SPOOL_DIR", Path.Combine(file, "spool")));
+        c.Start();
+        c.Finish(Result("r1"), new List<FileRef>(), false, null);
+        Assert.That(c.Close().Lost, Is.EqualTo(1));
+        Assert.That(string.Join("\n", _log), Does.Contain("cannot write to"));
+    }
+
+    private sealed class Broken : Exception
+    {
+        public override string Message => throw new InvalidOperationException("no message");
+    }
+
+    [Test]
+    public void OddArgumentsDoNotFailATest()
+    {
+        using var srv = new Hostile((_, _, _) => false);
+        var env = new Dictionary<string, string>
+        {
+            ["FASTPROOF_URL"] = srv.Url, ["FASTPROOF_PROJECT"] = "shop", ["FASTPROOF_TOKEN"] = Token, ["FASTPROOF_SPOOL_DIR"] = Spool, ["FASTPROOF_FLUSH_TIMEOUT_MS"] = "8000",
+        };
+        var s = ReporterSession.Create(Config.Resolve(null, env, _dir), _log.Enqueue)!;
+        try
+        {
+            var a = s.Begin(new TestDescriptor { Name = "t", FullName = "N.T.t" });
+            FastProofContext.Attach(null!, new byte[] { 1 }, null!);
+            FastProofContext.Attach("x", new byte[] { 2 }, "not a type\r\nx: y");
+            FastProofContext.Attach("x", (byte[])null!);
+            FastProofContext.Attach("x", (string)null!);
+            FastProofContext.AttachFile(null!);
+            FastProofContext.AttachFile("\0");
+            FastProofContext.AttachFile(Path.Combine(_dir, "missing"));
+            FastProofContext.Log(null!);
+            FastProofContext.Log("text", null!);
+            FastProofContext.Step(null!, () => { });
+            Assert.Throws<Broken>(() => FastProofContext.Step("fails", () => throw new Broken()));
+            s.Output(a!, null!);
+            s.End(a, new AttemptOutcome { Status = AttemptStatus.Passed });
+            var sum = s.Close()!;
+            Assert.That(sum.Sent, Is.EqualTo(1), string.Join("\n", _log));
+            Assert.That(sum.Lost, Is.EqualTo(0), string.Join("\n", _log));
+            Assert.That(sum.Attachments, Is.EqualTo(2), string.Join("\n", _log));
+        }
+        finally
+        {
+            ReporterSession.Reset();
         }
     }
 

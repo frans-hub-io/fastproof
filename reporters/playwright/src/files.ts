@@ -1,5 +1,7 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, type Stats } from 'node:fs';
-import { dirname } from 'node:path';
+import {
+  closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, writeFileSync, type Stats,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 
 const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
 const NONBLOCK = constants.O_NONBLOCK ?? 0;
@@ -20,6 +22,16 @@ function trustedOwner(st: Stats): boolean {
 /** Owned by this user and not writable by others. */
 export function isPrivate(st: Stats): boolean {
   return mine(st) && (process.geteuid === undefined || (st.mode & 0o022) === 0);
+}
+
+/** The user id of the owner when `path` belongs to somebody else. */
+export function otherOwner(path: string): number | undefined {
+  try {
+    const st = lstatSync(path);
+    return mine(st) ? undefined : st.uid;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The state of a real directory (not a link) of this user or root; `undefined` for anything else. */
@@ -43,6 +55,50 @@ export function newPrivateDir(path: string): void {
   privateDir(dirname(path));
   mkdirSync(path, { mode: 0o700 });
   mappedUid = lstatSync(path).uid;
+}
+
+/** What a session directory is called. */
+const SESSION_NAME = /^\d{8}T\d{6}\d*-\d+-[0-9a-f]+$/;
+
+export function ignoreInGit(root: string): void {
+  try {
+    writeFileSync(join(root, '.gitignore'), '*\n', { flag: 'wx', mode: 0o600 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  }
+}
+
+/**
+ * Gives an existing spool directory of this user the private mode and its `.gitignore`. Returns what the user
+ * should know when that is not possible. A directory with other content is left as it is.
+ */
+export function tightenRoot(path: string): string | undefined {
+  try {
+    const st = lstatSync(path);
+    if (!st.isDirectory() || !process.geteuid || !mine(st)) return undefined;
+    const open = (st.mode & 0o077) !== 0;
+    const only = readdirSync(path).every(
+      (n) => n === '.gitignore' || n === '.staging' || SESSION_NAME.test(n) || existsSync(join(path, n, 'meta.json')),
+    );
+    if (!only)
+      return open
+        ? `${path} also holds other files and keeps its access rights; give the spool a directory of its own (FASTPROOF_SPOOL_DIR)`
+        : undefined;
+    if (open) {
+      const fd = openSync(path, constants.O_RDONLY | NOFOLLOW | (constants.O_DIRECTORY ?? 0));
+      try {
+        fchmodSync(fd, 0o700);
+        if (fstatSync(fd).mode & 0o077) throw new Error('the file system keeps the access rights');
+      } finally {
+        closeSync(fd);
+      }
+    }
+    ignoreInGit(path);
+    return undefined;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    return `cannot make ${path} private: ${(e as Error).message}; other users may be able to read saved results`;
+  }
 }
 
 /** Opens a regular file of this user or root without following a link and without waiting on special files. */

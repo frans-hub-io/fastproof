@@ -33,7 +33,7 @@ public final class FastProofFilter implements PostDiscoveryFilter {
                 in = r.selected(java.util.List.of(descriptor.getDisplayName()), Names.ids(tags));
             }
             return in ? FilterResult.included("in the test plan") : FilterResult.excluded("not in the test plan");
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | Error e) {
             return FilterResult.included("the test plan cannot be applied");
         }
     }

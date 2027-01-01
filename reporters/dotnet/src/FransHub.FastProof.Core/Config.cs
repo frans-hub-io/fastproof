@@ -36,6 +36,8 @@ public sealed class Config
     public string Reason { get; set; } = string.Empty;
     public string Url { get; set; } = string.Empty;
     public string Token { get; set; } = string.Empty;
+    public static bool ValidProject(string? project) => project != null && ProjectKey.IsMatch(project);
+
     public string Project { get; set; } = string.Empty;
     public bool Offline { get; set; }
     public JsonObject Launch { get; set; } = new();

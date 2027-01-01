@@ -44,8 +44,8 @@ public final class Reporter {
                 if (!initialized) {
                     try {
                         instance = start(System.getenv(), Path.of("").toAbsolutePath(), System.err, true);
-                    } catch (RuntimeException | LinkageError e) {
-                        System.err.println("[fastproof] reporting is off: " + Safe.printable(e));
+                    } catch (RuntimeException | Error e) {
+                        Safe.lines(System.err).println("[fastproof] reporting is off: " + Safe.printable(e));
                     }
                     initialized = true;
                 }
@@ -92,12 +92,17 @@ public final class Reporter {
 
     /** Prints an error of an adapter that must not reach the tests. */
     public static void ignored(final Throwable e) {
-        System.err.println("[fastproof] reporter error (ignored): " + Safe.printable(e));
+        Safe.lines(System.err).println("[fastproof] reporter error (ignored): " + Safe.printable(e));
     }
 
     /** A warning printed once per key; the message is masked. */
     public void warnOnce(final String key, final String message) {
         client.warnOnce(key, message);
+    }
+
+    /** Runs a part of an adapter; an error in it is a warning and never reaches the tests. */
+    public void guard(final Runnable body) {
+        client.quietly(body);
     }
 
     public String runId() {
@@ -125,26 +130,24 @@ public final class Reporter {
     /** Starts an attempt: sends the {@code running} line and makes the attempt current on this thread. */
     public Attempt begin(final TestDescriptor d, final int retry) {
         final Attempt a = create(d, retry, System.currentTimeMillis());
-        a.open();
+        client.quietly(a::open);
         return a.enter();
     }
 
     private Attempt create(final TestDescriptor d, final int retry, final long start) {
-        final Trace trace = new Trace(launchExternalId(), d.fullName != null ? d.fullName : d.name, retry);
+        final Trace trace = new Trace(launchExternalId(), String.valueOf(d.fullName != null ? d.fullName : d.name), retry);
         final String id = d.idPrefix + "-" + runId + "-" + sha1(d.key).substring(0, 16) + "-" + retry;
         return new Attempt(this, client, d, id, retry, trace, start);
     }
 
     /** Reports an attempt that never ran (skipped, or a failure of a class or suite setup) in one step. */
     public void record(final TestDescriptor d, final int retry, final String status, final String message) {
-        final Attempt a = create(d, retry, System.currentTimeMillis());
-        a.finish(status, message);
+        client.quietly(() -> create(d, retry, System.currentTimeMillis()).finish(status, message));
     }
 
     /** Reports an attempt that never ran, with the exception that stopped it. */
     public void record(final TestDescriptor d, final int retry, final String status, final Throwable error) {
-        final Attempt a = create(d, retry, System.currentTimeMillis());
-        a.finish(status, error);
+        client.quietly(() -> create(d, retry, System.currentTimeMillis()).finish(status, error));
     }
 
     /** Sends what is queued and prints a progress line, for the end of a test session that another may follow. */
@@ -170,7 +173,8 @@ public final class Reporter {
         if (sum.spooled() > 0) {
             err.println("[fastproof] " + sum.sent() + " results sent, " + sum.spooled() + " saved to " + sum.spoolDir()
                     + (sum.offlineReason().isEmpty() ? "" : " (" + sum.offlineReason() + ")"));
-            err.println("[fastproof] the next run sends them, or now: java -jar fastproof-core.jar flush --spool " + cfg.spoolDir);
+            err.println("[fastproof] " + (cfg.url.isEmpty() ? "send them with: " : "the next run with the same FASTPROOF_URL and token sends them, or now: ")
+                    + "java -jar fastproof-core.jar flush --spool " + cfg.spoolDir);
         } else if (!cfg.quiet && sum.sent() != lastPrinted) {
             err.println("[fastproof] " + (sum.launchNumber() == null ? "launch" : "launch #" + sum.launchNumber()) + ": "
                     + sum.sent() + " results, " + sum.attachments() + " attachments sent");

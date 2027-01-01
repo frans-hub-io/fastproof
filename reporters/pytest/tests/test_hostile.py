@@ -16,8 +16,9 @@ from pytest_fastproof.api import Api
 from pytest_fastproof.ci import detect_ci
 from pytest_fastproof.client import Client
 from pytest_fastproof.config import resolve_config
-from pytest_fastproof.safe import clean_url, plain_http_warning, printable, server_id, upload_target
-from pytest_fastproof.spool import flush_spool, list_sessions
+from pytest_fastproof.__main__ import main
+from pytest_fastproof.safe import clean_url, plain_http_warning, printable, server_id, session_mac, upload_target
+from pytest_fastproof.spool import flush_spool, list_sessions, scan_sessions, skip_lines
 
 TOKEN = "test-token-abcdef"
 CONTROL = [chr(c) for c in [*range(0x20), *range(0x7F, 0xA0)]]
@@ -313,23 +314,114 @@ def test_spool_is_not_written_or_read_through_a_link(tmp_path):
     assert list_sessions(str(tmp_path / "spool")) == []
 
 
-def test_a_run_sends_only_sessions_of_this_user_server_and_project(tmp_path):
+def mac(sid, server, project="demo", token=TOKEN):
+    return {"server": server, "mac": session_mac(token, server, project, sid, "ext-" + sid)}
+
+
+def test_a_run_sends_only_sessions_of_this_user_server_token_and_project(tmp_path):
     with Hostile(normal()) as s:
         spool, server = tmp_path / "spool", server_id(s.url)
         spool.mkdir()
-        plant(spool, "good", {"server": server})
+        plant(spool, "good", mac("good", server))
         plant(spool, "noserver")
-        plant(spool, "otherserver", {"server": server_id("https://other.example.com")})
-        plant(spool, "otherproject", {"server": server, "project": "shop"})
-        plant(spool, "writable", {"server": server}, mode=0o777)
+        plant(spool, "otherserver", mac("otherserver", server_id("https://other.example.com")))
+        plant(spool, "nomac", {"server": server})
+        plant(spool, "othertoken", mac("othertoken", server, token="other"))
+        plant(spool, "copied", mac("good", server))
+        plant(spool, "otherproject", {**mac("otherproject", server, "shop"), "project": "shop"})
+        plant(spool, "writable", mac("writable", server), mode=0o777)
         out = []
         c = Client(config(tmp_path, s.url), "test", out.append)
         c.start()
         c.close("finished")
         sent = [json.loads(q["body"])["externalId"] for q in s.seen if q["path"].endswith("/launches")]
         assert [e for e in sent if e.startswith("ext-")] == ["ext-good"]
-        assert "3 saved sessions" in "\n".join(out)
-        assert flush_spool(Api(s.url, TOKEN, "demo"), str(spool), project="demo")["sessions"] == 3
+        text = "\n".join(out)
+        assert "2 saved sessions" in text and "another FASTPROOF_URL" in text
+        assert "3 saved sessions" in text and "another token" in text
+        assert "another project" in text and "other users can change them" in text
+        r = flush_spool(Api(s.url, TOKEN, "demo"), str(spool), project="demo", token=TOKEN)
+        assert (r["sessions"], r["foreign"], r["skipped"]) == (6, 4, {"otherproject": "project"})
+
+
+def test_flush_reports_what_it_leaves_and_ends_with_1(tmp_path, monkeypatch, capsys):
+    with Hostile(normal()) as s:
+        spool = tmp_path / "spool"
+        spool.mkdir()
+        for k, v in {"URL": s.url, "TOKEN": TOKEN, "SPOOL_DIR": str(spool)}.items():
+            monkeypatch.setenv("FASTPROOF_" + k, v)
+        plant(spool, "a")
+        assert main(["flush"]) == 0
+        assert "1 of the sent sessions were recorded without this token" in capsys.readouterr().err
+        (spool / "20270101T000000-1-aa").mkdir()  # another process is starting
+        (spool / "note.txt").write_text("x")
+        plant(spool, "a")
+        (spool / "link").symlink_to(plant(tmp_path / "far", "far"))
+        (plant(spool, "nometa") / "meta.json").unlink()
+        assert main(["flush"]) == 1
+        got = capsys.readouterr()
+        assert "sent 1 results" in got.out and "2 saved sessions" in got.err and "(link, nometa)" in got.err
+        assert main(["list"]) == 0 and "2 saved sessions" in capsys.readouterr().err
+        linked = tmp_path / "linked"
+        linked.symlink_to(spool)
+        assert main(["flush", "--spool", str(linked)]) == 1
+        assert "is a link" in capsys.readouterr().err
+        assert main(["flush", "--spool", str(tmp_path / "missing")]) == 0
+
+
+def test_the_message_for_another_user_says_what_to_do(tmp_path, monkeypatch):
+    spool = tmp_path / "spool"
+    plant(spool, "a")
+    plant(spool, "b")
+    monkeypatch.setattr(files, "_mine", lambda st: False)
+    monkeypatch.setattr(files, "own_dir", lambda p: None)
+    monkeypatch.setattr("pytest_fastproof.spool.own_dir", lambda p: None)
+    found, skipped = scan_sessions(str(spool))
+    uid = os.geteuid()
+    assert found == [] and skipped == {"a": f"owner:{uid}", "b": f"owner:{uid}"}
+    (line,) = skip_lines(str(spool), skipped)
+    assert line.startswith("2 saved sessions") and f"as user {uid}" in line and "chown -R" in line
+
+
+def test_an_existing_spool_directory_becomes_private(tmp_path):
+    spool = tmp_path / "spool"
+    spool.mkdir(mode=0o755)
+    plant(spool, "20270101T000000-1-aa")
+    assert files.tighten_root(str(spool)) is None
+    assert stat.S_IMODE(spool.stat().st_mode) == 0o700 and (spool / ".gitignore").read_text() == "*\n"
+    shared = tmp_path / "work"
+    shared.mkdir(mode=0o755)
+    (shared / "code.py").write_text("")
+    out = []
+    c = Client(config(tmp_path, "", FASTPROOF_OFFLINE="1", FASTPROOF_SPOOL_DIR=str(shared)), "test", out.append)
+    c.start()
+    c.close()
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o755 and not (shared / ".gitignore").exists()
+    assert "also holds other files" in "\n".join(out)
+    assert files.tighten_root(str(tmp_path / "missing")) is None
+
+
+def test_attachments_get_time_for_their_size():
+    assert api.attachment_timeout(0) == 120 and api.attachment_timeout(512 * 1024 * 1024) == 120 + 1024
+    a, seen = Api("http://127.0.0.1:9", TOKEN, "demo", 1), []
+    a.request = lambda *p, **k: seen.append(k["timeout"]) or api._Response(201, {"id": "A"})
+    a.upload_attachment("L", "n", "a/b", body=b"x" * 1024 * 1024)
+    assert seen == [122.0]
+
+
+def test_an_odd_content_type_does_not_keep_a_result_back(tmp_path):
+    a, seen = Api("http://127.0.0.1:9", TOKEN, "demo", 1), []
+    a.request = lambda *p, **k: seen.append(p[3]) or api._Response(201, {"id": "A"})
+    for given in ("a\r\nb: c", "картинка", "image/png"):
+        a.upload_attachment("L", "n", given, body=b"x")
+    assert seen == ["application/octet-stream", "application/octet-stream", "image/png"]
+
+
+def test_a_blob_name_of_another_type_does_not_stop_the_session(tmp_path):
+    line = json.dumps({"v": 1, "result": result("r"), "blobs": [{"sha256": {"a": 1}, "name": "x", "contentType": "a/b"}]}) + "\n"
+    plant(tmp_path / "spool", "a", lines=line)
+    with Hostile(normal()) as s:
+        assert flush_spool(Api(s.url, TOKEN, "demo"), str(tmp_path / "spool"))["sessions"] == 1
 
 
 def test_special_files_links_and_broken_sessions(tmp_path):
@@ -409,6 +501,13 @@ def test_addresses():
     for u in ("https://fp.example.com", "http://localhost:8080", "http://127.0.0.1:1", "http://[::1]:1"):
         assert plain_http_warning(u, TOKEN) is None
     assert plain_http_warning("http://fp.example.com", "") is None
+
+
+def test_session_mac_is_the_same_in_every_reporter():
+    server = server_id("https://fastproof.example.com/base")
+    want = "fc47033ff89fa57cae50125acad23f53cb0d20bd9cb96612d7d4e13baea14cd2"
+    assert session_mac("fp_example-token", server, "shop", "20270101T010114-5530-7b0ce8fd", "ci-é-1") == want
+    assert session_mac("", server, "shop", "s", "e") == ""
 
 
 def test_server_id_is_the_same_in_every_reporter():

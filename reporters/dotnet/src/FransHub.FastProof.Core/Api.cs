@@ -148,6 +148,10 @@ internal sealed class Api
         return exp / 2 + r * exp / 2;
     }
 
+    /// <summary>See <see cref="Safe.SessionMac"/>, with the token of this client.</summary>
+    public string SessionMac(string server, string project, string sessionId, string externalId) =>
+        Safe.SessionMac(_token, server, project, sessionId, externalId);
+
     private string PathOf(string? launchId = null)
     {
         var p = $"/api/v1/projects/{Uri.EscapeDataString(_project)}";
@@ -237,7 +241,7 @@ internal sealed class Api
             }
             if (req.Content != null && contentType != null)
             {
-                req.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(contentType);
+                req.Content.Headers.ContentType = MediaTypeHeaderValue.TryParse(contentType, out var type) ? type : new MediaTypeHeaderValue("application/octet-stream");
             }
             using var cts = Limited(timeout ?? _timeout);
             using var res = _http.Send(req, HttpCompletionOption.ResponseContentRead, cts.Token);
@@ -258,6 +262,9 @@ internal sealed class Api
             fs?.Dispose();
         }
     }
+
+    /// <summary>The time for sending an attachment: two minutes, and one second more for each 512 KiB.</summary>
+    public static TimeSpan AttachmentTimeout(long size) => TimeSpan.FromSeconds(120 + Math.Max(0, size) / (512.0 * 1024));
 
     public Response Call(Func<Response> fn, int? retries = null)
     {
@@ -325,11 +332,11 @@ internal sealed class Api
     }
 
     public JsonObject UploadAttachment(string launchId, string name, string contentType, string? path = null, byte[]? body = null, int? retries = null,
-        Func<Stream>? source = null)
+        Func<Stream>? source = null, long size = 0)
     {
         var headers = new Dictionary<string, string> { ["X-FastProof-Attachment-Name"] = EncodeHeader(name) };
         var r = Call(() => Request(HttpMethod.Post, $"{PathOf(launchId)}/attachments", path == null && source == null ? body : null, contentType, headers,
-            TimeSpan.FromSeconds(120), path, source), retries);
+            AttachmentTimeout(body?.LongLength ?? size), path, source), retries);
         if (r.Body is not JsonObject o || Safe.Text(o["id"]) == null)
         {
             throw new ApiException("unexpected attachment response", r.Status, true);

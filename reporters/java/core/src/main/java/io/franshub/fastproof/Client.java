@@ -7,6 +7,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.OffsetDateTime;
@@ -21,7 +22,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Sends results, logs and attachments to FastProof following reporters/PROTOCOL.md: one background sender,
@@ -54,7 +57,7 @@ final class Client {
     private final PrintStream out;
     private final Http http;
     private final Object lock = new Object();
-    private final Object sendLock = new Object();
+    private final ReentrantLock sendLock = new ReentrantLock();
     private final List<Item> queue = new ArrayList<>();
     private final List<Map<String, Object>> logs = new ArrayList<>();
     private final Map<String, Integer> seq = new ConcurrentHashMap<>();
@@ -103,12 +106,43 @@ final class Client {
     }
 
     void warnOnce(final String key, final String msg) {
-        if (warned.add(key)) {
-            out.println("[fastproof] " + masker.mask(msg));
+        if (!warned.add(String.valueOf(key))) {
+            return;
+        }
+        String text;
+        try {
+            text = masker.mask(msg);
+        } catch (RuntimeException | Error e) {
+            text = "a message cannot be shown: " + e.getClass().getName();
+        }
+        out.println("[fastproof] " + text);
+    }
+
+    /** Runs a part of the reporting called from a test; an error in it is a warning. {@code false} after an error. */
+    boolean quietly(final Runnable body) {
+        try {
+            body.run();
+            return true;
+        } catch (RuntimeException | Error e) {
+            warnOnce("hook:" + e.getClass().getSimpleName(), "reporter error (ignored): " + Safe.printable(e));
+            return false;
         }
     }
 
+    /** Counts a result that can neither be sent nor saved. */
+    void lost() {
+        lost.incrementAndGet();
+    }
+
     void start() {
+        final String notice = PrivateFiles.tightenRoot(cfg.spoolDir);
+        if (notice != null) {
+            warnOnce("spool-dir", notice);
+        }
+        final String property = Safe.tokenPropertyWarning();
+        if (property != null) {
+            warnOnce("token-property", property);
+        }
         if (offline) {
             return;
         }
@@ -127,8 +161,8 @@ final class Client {
                 pump();
             } catch (InterruptedException e) {
                 return;
-            } catch (RuntimeException e) {
-                warnOnce("sender", "reporting error (ignored): " + e);
+            } catch (RuntimeException | Error e) {
+                warnOnce("sender", "reporting error (ignored): " + Safe.printable(e));
             }
         }
     }
@@ -137,6 +171,11 @@ final class Client {
 
     private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers, final int retries) {
         return http.post(cfg.project, suffix, contentType, body, headers, retries);
+    }
+
+    private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers,
+            final int retries, final long timeoutMs) {
+        return http.post(cfg.project, suffix, contentType, body, headers, retries, timeoutMs);
     }
 
     static long backoff(final int attempt) {
@@ -258,14 +297,17 @@ final class Client {
             pipeline.submit(() -> {
                 try {
                     runPipeline(result, files, passed);
-                } catch (RuntimeException e) {
-                    warnOnce("pipeline", "reporting error (ignored): " + e);
+                } catch (RuntimeException | Error e) {
+                    lost();
+                    warnOnce("pipeline", "reporting error (ignored): " + Safe.printable(e));
                 } finally {
                     inflight.remove(rid);
                 }
             });
         } catch (RuntimeException e) {
             inflight.remove(rid);
+            lost();
+            warnOnce("late", "a test ended after the end of the run; its result is not reported");
         }
     }
 
@@ -397,7 +439,7 @@ final class Client {
                 return "skip";
             }
             final Http.Resp r = call("/" + Http.segment(launchId) + "/attachments", p.contentType(), body,
-                    Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2);
+                    Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2, Http.attachmentTimeout(p.size()));
             if (r.ok() && Json.object(r.body()).get("id") instanceof String id) {
                 attachments.incrementAndGet();
                 uploads.put(p.sha256(), id);
@@ -461,7 +503,7 @@ final class Client {
         }
         final Http.Resp put;
         try {
-            put = http.put(target, body(p), 120_000L + p.size() / 512);
+            put = http.put(target, body(p), Http.attachmentTimeout(p.size()));
         } catch (IOException e) {
             warnOnce("read:" + p.name(), "cannot read attachment " + p.name());
             return "skip";
@@ -524,17 +566,18 @@ final class Client {
         final Map<String, Object> r = new LinkedHashMap<>(result);
         r.put("attachments", refs);
         if (!spool.append(r, kept)) {
-            lost.incrementAndGet();
-            if (!spool.error().isEmpty()) {
-                warnOnce("spool", "cannot write to " + cfg.spoolDir + ": " + spool.error());
-            }
+            lost();
+        }
+        if (!spool.error().isEmpty()) {
+            warnOnce("spool", "cannot write to " + cfg.spoolDir + ": " + spool.error());
         }
     }
 
     // ---- sending ----------------------------------------------------------------------------------------
 
     void pump() {
-        synchronized (sendLock) {
+        sendLock.lock();
+        try {
             if (offline) {
                 return;
             }
@@ -547,6 +590,8 @@ final class Client {
             probeLogs();
             sendResults();
             sendLogs();
+        } finally {
+            sendLock.unlock();
         }
     }
 
@@ -588,7 +633,7 @@ final class Client {
     }
 
     private void sendResults() {
-        while (!offline) {
+        while (!offline && !http.ended()) {
             final List<Item> batch = take();
             if (batch.isEmpty()) {
                 return;
@@ -644,7 +689,7 @@ final class Client {
     }
 
     private void sendLogs() {
-        while (!offline && !"off".equals(logsState)) {
+        while (!offline && !"off".equals(logsState) && !http.ended()) {
             final List<Map<String, Object>> batch;
             synchronized (lock) {
                 final int n = Math.min(LOG_BATCH, logs.size());
@@ -677,6 +722,7 @@ final class Client {
     /** Waits until everything queued so far is sent (not spooled), for the end of a test session that may be followed by another. */
     void drain(final long timeoutMs) {
         final long deadline = System.currentTimeMillis() + timeoutMs;
+        http.threadDeadline(deadline);
         try {
             while (System.currentTimeMillis() < deadline && !inflight.isEmpty()) {
                 Thread.sleep(20);
@@ -687,12 +733,19 @@ final class Client {
                     before = queue.size() + logs.size();
                 }
                 if (before == 0) {
-                    if (senderIdle()) {
+                    if (senderIdle(deadline)) {
                         return;
                     }
                     continue;
                 }
-                pump();
+                if (!sendLock.tryLock(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)) {
+                    return;
+                }
+                try {
+                    pump();
+                } finally {
+                    sendLock.unlock();
+                }
                 final int after;
                 synchronized (lock) {
                     after = queue.size() + logs.size();
@@ -703,8 +756,10 @@ final class Client {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
-            warnOnce("drain", "reporting error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            warnOnce("drain", "reporting error (ignored): " + Safe.printable(e));
+        } finally {
+            http.threadDeadline(null);
         }
     }
 
@@ -712,17 +767,22 @@ final class Client {
      * A batch taken from the queue is neither queued nor sent until its request ends; waiting for the send lock waits
      * for it, and a failed send puts the batch back.
      */
-    private boolean senderIdle() {
-        synchronized (sendLock) {
+    private boolean senderIdle(final long deadline) throws InterruptedException {
+        if (!sendLock.tryLock(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)) {
+            return false;
+        }
+        try {
             synchronized (lock) {
                 return queue.isEmpty() && logs.isEmpty();
             }
+        } finally {
+            sendLock.unlock();
         }
     }
 
     /** Counters so far, for a progress line. */
     Summary progress() {
-        return new Summary(launchId, launchNumber, sent.get(), spool.opened() ? spool.written() : 0, lost.get() + spool.dropped(),
+        return new Summary(launchId, launchNumber, sent.get(), spool.opened() ? spool.written() : 0, lost.get(),
                 attachments.get(), offline, offlineReason, spool.opened() ? spool.dir() : null);
     }
 
@@ -750,7 +810,7 @@ final class Client {
                     before = queue.size() + logs.size();
                 }
                 if (before == 0) {
-                    if (senderIdle()) {
+                    if (senderIdle(deadline)) {
                         break;
                     }
                     continue;
@@ -765,7 +825,7 @@ final class Client {
                 }
             }
             final boolean leftover;
-            senderIdle(); // a request cut off by the deadline gives its results back
+            senderIdle(System.currentTimeMillis() + 2000); // a request cut off by the deadline gives its results back
             synchronized (lock) {
                 leftover = !inflight.isEmpty() || queue.stream().anyMatch(i -> !i.running());
             }
@@ -786,31 +846,28 @@ final class Client {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-        } catch (RuntimeException e) {
-            warnOnce("close", "reporting error (ignored): " + e);
+        } catch (RuntimeException | Error e) {
+            warnOnce("close", "reporting error (ignored): " + Safe.printable(e));
         }
         int flushedResults = 0;
-        if (!cfg.url.isEmpty() && !cfg.offline && (launchId != null || !offline) && Files.isDirectory(cfg.spoolDir)
+        if (!cfg.url.isEmpty() && !cfg.offline && (launchId != null || !offline) && Files.exists(cfg.spoolDir, LinkOption.NOFOLLOW_LINKS)
                 && System.currentTimeMillis() < deadline) {
             try {
                 final SpoolFlush.Result fr = new SpoolFlush(http, cfg).run(cfg.spoolDir, null, deadline, cfg.project, Safe.serverId(cfg.url),
                         spool.dir().getFileName().toString());
-                if (fr.skipped() > 0) {
-                    warnOnce("skipped", fr.skipped() + " saved sessions in " + cfg.spoolDir
-                            + " were not recorded by this user for this server and stay there; the flush command sends them");
-                }
+                SpoolFlush.skipLines(cfg.spoolDir, fr.skipped()).forEach(l -> warnOnce(l, l));
                 if (fr.sessions() > 0 || fr.results() > 0) {
                     info("sent " + fr.results() + " results saved by earlier runs");
                 }
                 if (spool.opened() && !Files.exists(spool.dir())) {
                     flushedResults = spool.written();
                 }
-            } catch (RuntimeException e) {
-                warnOnce("flush", "reporting error (ignored): " + e);
+            } catch (RuntimeException | Error e) {
+                warnOnce("flush", "reporting error (ignored): " + Safe.printable(e));
             }
         }
         final boolean spooled = spool.opened() && Files.exists(spool.dir());
-        return new Summary(launchId, launchNumber, sent.get() + flushedResults, spooled ? spool.written() : 0, lost.get() + spool.dropped(),
+        return new Summary(launchId, launchNumber, sent.get() + flushedResults, spooled ? spool.written() : 0, lost.get(),
                 attachments.get(), offline, offlineReason, spooled ? spool.dir() : null);
     }
 

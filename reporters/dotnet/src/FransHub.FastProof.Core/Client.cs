@@ -105,7 +105,17 @@ internal sealed class Client
     {
         _cfg = cfg;
         var write = output ?? Safe.WriteError;
-        _out = m => write(Safe.Printable(m));
+        _out = m =>
+        {
+            try
+            {
+                write(Safe.Printable(m));
+            }
+            catch (Exception)
+            {
+                // a message must not fail the tests
+            }
+        };
         _server = cfg.Url.Length > 0 ? Safe.ServerId(cfg.Url) : string.Empty;
         _api = new Api(cfg.Url, cfg.Token, cfg.Project, cfg.RequestTimeout);
         Masker = new Masker(cfg.SecretEnv, cfg.SecretValues, cfg.SecretPatterns, cfg.Env);
@@ -128,6 +138,11 @@ internal sealed class Client
         if (_server.Length > 0)
         {
             meta["server"] = _server;
+        }
+        var mac = Safe.SessionMac(cfg.Token, _server, cfg.Project, SessionId, cfg.ExternalLaunchId);
+        if (mac.Length > 0)
+        {
+            meta["mac"] = mac;
         }
         _spool = new SpoolSession(cfg.SpoolDir, SessionId, meta, cfg.SpoolMaxBytes);
     }
@@ -161,8 +176,30 @@ internal sealed class Client
         _out($"[fastproof] {Masker.Text(msg)}");
     }
 
+    /// <summary>Runs a part of the reporting called from a test; an error in it is a warning.</summary>
+    public bool Quietly(Action body)
+    {
+        try
+        {
+            body();
+            return true;
+        }
+        catch (Exception e)
+        {
+            WarnOnce($"hook:{e.GetType().Name}", $"reporting error (ignored): {Safe.MessageOf(e)}");
+            return false;
+        }
+    }
+
+    /// <summary>Counts a result that can neither be sent nor saved.</summary>
+    public void CountLost() => Interlocked.Increment(ref _lost);
+
     public void Start(bool flushOld = true)
     {
+        if (PrivateFiles.TightenRoot(_cfg.SpoolDir) is { } notice)
+        {
+            WarnOnce("spool-dir", notice);
+        }
         if (Offline)
         {
             return;
@@ -190,18 +227,18 @@ internal sealed class Client
                 return;
             }
             var r = SpoolFlusher.Flush(_api, _cfg.SpoolDir, SessionId, null, _cfg.Project, server: _server);
-            if (r.Skipped > 0)
+            foreach (var l in SpoolFlusher.SkipLines(_cfg.SpoolDir, r.Skipped))
             {
-                WarnOnce("skipped", $"{r.Skipped} saved sessions in {_cfg.SpoolDir} were not recorded by this user for this server and stay there; "
-                    + "the flush command of a FastProof reporter sends them");
+                WarnOnce(l, l);
             }
             if (r.Sessions > 0)
             {
                 Info($"sent {r.Results} results left by earlier runs from {_cfg.SpoolDir}");
             }
         }
-        catch (Exception)
+        catch (Exception e)
         {
+            WarnOnce("flush", $"reporting error (ignored): {e.Message}");
         }
     }
 
@@ -455,7 +492,7 @@ internal sealed class Client
             }
             return new PreparedFile { Name = f.Name, ContentType = f.ContentType, Path = path, Body = body, Sha256 = sha, Size = size };
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception e)
         {
             WarnOnce($"read:{f.Name}", $"cannot read attachment {f.Name}: {e.Message}");
             return null;
@@ -503,7 +540,7 @@ internal sealed class Client
             }
             else
             {
-                id = _api.UploadAttachment(LaunchId, p.Name, p.ContentType, p.Path, p.Body, 2)["id"]!.GetValue<string>();
+                id = _api.UploadAttachment(LaunchId, p.Name, p.ContentType, p.Path, p.Body, 2, size: p.Size)["id"]!.GetValue<string>();
             }
         }
         catch (ApiException e)
@@ -564,7 +601,7 @@ internal sealed class Client
             WarnOnce("direct:target", $"direct uploads off: {_directOff}; attachments go through the server");
             return null;
         }
-        var code = _api.PutPresigned(target.Url, target.Headers, p.Size, p.Path, p.Body, TimeSpan.FromSeconds(120 + p.Size / (512.0 * 1024)));
+        var code = _api.PutPresigned(target.Url, target.Headers, p.Size, p.Path, p.Body, Api.AttachmentTimeout(p.Size));
         if (code == 0)
         {
             _directOff = "the S3 store is not reachable";
@@ -679,6 +716,7 @@ internal sealed class Client
         }
         catch (Exception e)
         {
+            CountLost();
             WarnOnce("pipeline", $"reporting error (ignored): {e.Message}");
         }
     }
@@ -712,13 +750,10 @@ internal sealed class Client
         var r = (JsonObject)result.DeepClone();
         AppendAttachments(r, refs);
         var entry = new JsonObject { ["v"] = SpoolSession.SpoolVersion, ["result"] = r, ["blobs"] = kept };
-        if (!_spool.Append(entry))
+        _spool.Append(entry);
+        if (_spool.Error.Length > 0)
         {
-            Interlocked.Increment(ref _lost);
-            if (_spool.Error.Length > 0)
-            {
-                WarnOnce("spool", $"cannot write to {_cfg.SpoolDir}: {_spool.Error}");
-            }
+            WarnOnce("spool", $"cannot write to {_cfg.SpoolDir}: {_spool.Error}");
         }
     }
 

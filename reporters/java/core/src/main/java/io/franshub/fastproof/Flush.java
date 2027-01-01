@@ -32,12 +32,14 @@ public final class Flush {
         }
         final Config cfg = Config.resolve(merged, Path.of("").toAbsolutePath());
         if (args[0].equals("list")) {
-            for (final SpoolFlush.Session s : SpoolFlush.list(cfg.spoolDir, null)) {
+            final SpoolFlush.Scan scan = SpoolFlush.scan(cfg.spoolDir, null);
+            for (final SpoolFlush.Session s : scan.sessions()) {
                 final Map<String, Object> launch = Json.object(s.meta().get("launch"));
                 out.println(Safe.printable(s.id(), 300) + "\t" + Safe.printable(s.meta().get("project"), 300) + "\t"
                         + Safe.printable(launch.get("externalId"), 300) + "\t"
                         + (Boolean.TRUE.equals(s.meta().get("ended")) ? "ended" : "interrupted"));
             }
+            SpoolFlush.skipLines(cfg.spoolDir, scan.skipped()).forEach(l -> err.println(Safe.printable(l)));
             return 0;
         }
         if (cfg.url.isEmpty()) {
@@ -48,6 +50,10 @@ public final class Flush {
         if (warning != null) {
             err.println(warning);
         }
+        final String property = Safe.tokenPropertyWarning();
+        if (property != null) {
+            err.println(property);
+        }
         final long deadline = System.currentTimeMillis() + timeout * 1000;
         final Http http = new Http(cfg);
         http.deadline(deadline);
@@ -56,7 +62,11 @@ public final class Flush {
         for (final String e : r.errors().subList(0, Math.min(5, r.errors().size()))) {
             err.println("  " + Safe.printable(e, 500));
         }
-        return r.remaining() > 0 ? 1 : 0;
+        if (r.foreign() > 0) {
+            err.println(r.foreign() + " of the sent sessions were recorded without this token");
+        }
+        SpoolFlush.skipLines(cfg.spoolDir, r.skipped()).forEach(l -> err.println(Safe.printable(l)));
+        return r.remaining() > 0 || !r.skipped().isEmpty() ? 1 : 0;
     }
 
     private static long seconds(final String v) {

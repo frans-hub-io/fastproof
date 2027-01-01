@@ -79,7 +79,7 @@ final class LogCapture {
         if (a != null) {
             try {
                 a.output(stream, line);
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 // capturing must never reach the test
             }
         }
@@ -152,7 +152,7 @@ final class LogCapture {
                     msg.append('\n').append(sw);
                 }
                 a.log(level, msg.toString());
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {
                 // capturing must never reach the test
             }
         }

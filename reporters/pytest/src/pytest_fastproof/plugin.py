@@ -26,6 +26,8 @@ from .trace import TraceContext
 
 MAX_OUTPUT = 4 * 1024 * 1024
 MAX_FALLBACK_LOG = 1024 * 1024
+#: Attachments kept in memory when the spool directory cannot be written.
+MAX_KEPT = 64 * 1024 * 1024
 BUILTIN_MARKERS = {
     "parametrize", "usefixtures", "filterwarnings", "skip", "skipif", "xfail", "tryfirst", "trylast",
     "flaky", "fastproof_id", "fastproof_label", "fastproof_link", "allure_label", "allure_link",
@@ -114,6 +116,19 @@ class Executor:
         self.worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
         self.handler: Optional[LogHandler] = None
         self._lock = threading.Lock()
+        self.kept = 0
+
+    def warn(self, key: str, msg: str) -> None:
+        if self.client is not None:
+            self.client.warn_once(key, msg)
+
+    def guard(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """Calls into reporting from a test; an error is printed once and never reaches the test."""
+        try:
+            return fn(*args)
+        except Exception as e:
+            self.warn(f"call:{type(e).__name__}", f"reporting error (ignored): {type(e).__name__}: {e}")
+            return None
 
     def install_handler(self) -> None:
         if self.client is None:
@@ -155,7 +170,19 @@ class Executor:
             return
         if body is not None:
             sha = hashlib.sha256(body).hexdigest()
-            path = write_staged(self.cfg.spool_dir, self.staging, sha, body)
+            try:
+                path = write_staged(self.cfg.spool_dir, self.staging, sha, body)
+            except OSError as e:
+                # Only the process that sends the results can keep the bytes in memory.
+                keep = self.client is not None and self.client.role != "worker" and self.kept + len(body) <= MAX_KEPT
+                self.warn(
+                    "attach", f"cannot write attachments to {self.cfg.spool_dir}: {e}; "
+                    + ("they are kept in memory" if keep else f"attachment {name} is left out"),
+                )
+                if keep:
+                    self.kept += len(body)
+                    att.files.append({"name": name, "contentType": content_type, "body": body})
+                return
         if path is None:
             return
         att.files.append({"name": name, "contentType": content_type, "path": os.path.abspath(path)})
@@ -166,24 +193,42 @@ class Executor:
         if att is None:
             yield
             return
-        node: Dict[str, Any] = {"name": name, "status": "passed", "start": _now_ms(), "steps": []}
-        (att.stack[-1]["steps"] if att.stack else att.steps).append(node)
-        att.stack.append(node)
-        path = " › ".join(n["name"] for n in att.stack)
-        self.log(att, "info", "step", f"▶ {name}", step=path)
+        node = self.guard(self._step_start, att, name)
         try:
             yield
         except BaseException as e:
-            node["status"] = "failed" if isinstance(e, AssertionError) else "broken"
-            node["error"] = {"message": f"{type(e).__name__}: {e}"}
-            self.log(att, "error", "step", f"✘ {name}: {type(e).__name__}: {e}", "ERROR", step=path)
+            self.guard(self._step_end, att, node, e)
             raise
-        finally:
-            node["stop"] = _now_ms()
-            node["durationMs"] = node["stop"] - node["start"]
-            att.stack.pop()
-            if node["status"] == "passed":
-                self.log(att, "info", "step", f"✔ {name} ({node['durationMs']} ms)", step=path)
+        self.guard(self._step_end, att, node, None)
+
+    def _step_start(self, att: Attempt, name: str) -> Dict[str, Any]:
+        name = str(name)
+        node: Dict[str, Any] = {"name": name, "status": "passed", "start": _now_ms(), "steps": []}
+        (att.stack[-1]["steps"] if att.stack else att.steps).append(node)
+        att.stack.append(node)
+        self.log(att, "info", "step", f"▶ {name}", step=" › ".join(n["name"] for n in att.stack))
+        return node
+
+    def _step_end(self, att: Attempt, node: Optional[Dict[str, Any]], error: Optional[BaseException]) -> None:
+        if node is None:
+            return
+        path = " › ".join(n["name"] for n in att.stack)
+        node["stop"] = _now_ms()
+        node["durationMs"] = node["stop"] - node["start"]
+        for i, n in enumerate(att.stack):
+            if n is node:
+                del att.stack[i:]
+                break
+        if error is None:
+            self.log(att, "info", "step", f"✔ {node['name']} ({node['durationMs']} ms)", step=path)
+            return
+        node["status"] = "failed" if isinstance(error, AssertionError) else "broken"
+        try:
+            text = f"{type(error).__name__}: {error}"
+        except Exception:
+            text = type(error).__name__
+        node["error"] = {"message": text}
+        self.log(att, "error", "step", f"✘ {node['name']}: {text}", "ERROR", step=path)
 
     def meta(self, item: pytest.Item, att: Attempt, when: str) -> Dict[str, Any]:
         m = self.client.masker if self.client is not None else None
@@ -256,7 +301,10 @@ def current_trace() -> Optional[TraceContext]:
     if att is not None:
         return att.trace
     for source in _trace_sources:
-        t = source()
+        try:
+            t = source()
+        except Exception:
+            continue
         if t is not None:
             return t
     return None
@@ -441,9 +489,9 @@ class Reporter:
         if stderr:
             r["stderr"] = m.mask(cut(stderr, MAX_OUTPUT))
         files = [
-            {"name": f["name"], "contentType": f["contentType"], "path": f["path"]}
+            {k: f[k] for k in ("name", "contentType", "path", "body") if k in f}
             for f in meta.get("files") or []
-            if isinstance(f, dict) and f.get("path")
+            if isinstance(f, dict) and (f.get("path") or f.get("body") is not None)
         ]
         if status in ("failed", "broken"):
             self.failed_any = True
@@ -612,8 +660,10 @@ class FastProofPlugin:
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, session: pytest.Session, config: pytest.Config, items: List[pytest.Item]) -> None:
-        if self.plan is None:
-            return
+        if self.plan is not None:
+            self._guard(self._select, config, items)
+
+    def _select(self, config: pytest.Config, items: List[pytest.Item]) -> None:
         keep, drop = [], []
         for item in items:
             ids = [str(m.args[0]) for m in item.iter_markers("fastproof_id") if m.args]
@@ -621,7 +671,7 @@ class FastProofPlugin:
                 str(m.args[0]) for m in item.iter_markers("allure_label")
                 if m.args and m.kwargs.get("label_type") in ("as_id", "ALLURE_ID")
             ]
-            (keep if self.plan.matches(item.nodeid, ids) else drop).append(item)
+            (keep if self.plan is None or self.plan.matches(item.nodeid, ids) else drop).append(item)
         if drop:
             config.hook.pytest_deselected(items=drop)
             items[:] = keep
@@ -665,6 +715,9 @@ class FastProofPlugin:
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        self._guard(self._finish, exitstatus)
+
+    def _finish(self, exitstatus: int) -> None:
         global _executor
         if self.executor is not None:
             self.executor.remove_handler()
@@ -689,16 +742,22 @@ class FastProofPlugin:
             if s["spooled"]:
                 reason = f" ({s['offlineReason']})" if s.get("offlineReason") else ""
                 lines.append(f"[fastproof] {s['sent']} results sent, {s['spooled']} saved to {s['spoolDir']}{reason}")
-                lines.append(
-                    f"[fastproof] the next run sends them, or now: python -m pytest_fastproof flush --spool {self.cfg.spool_dir}"
-                    " (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)"
-                )
+                lines.append(f"[fastproof] {flush_hint(self.cfg)}")
             elif not self.cfg.quiet:
                 lines.append(f"[fastproof] {where}: {s['sent']} results, {s['attachments']} attachments sent")
             if s["lost"]:
                 lines.append(f"[fastproof] {s['lost']} results could not be reported")
         for ln in lines:
             terminalreporter.write_line(printable(ln))
+
+
+def flush_hint(cfg: Config) -> str:
+    """How saved results get to the server."""
+    when = "the next run with the same FASTPROOF_URL and token sends them, or now" if cfg.url else "send them with"
+    return (
+        f"{when}: python -m pytest_fastproof flush --spool {cfg.spool_dir}"
+        " (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)"
+    )
 
 
 def pytest_configure(config: pytest.Config) -> None:

@@ -12,7 +12,7 @@ import type {
   TestStep,
 } from '@playwright/test/reporter';
 
-import { Client, cut } from './client';
+import { Client, cut, sendWhen } from './client';
 import { type Config, type FastProofOptions, resolveConfig } from './config';
 import { safeOut } from './safe';
 import { FULL_NAME_SEPARATOR, ID_ANNOTATIONS, fullNameOf } from './testplan';
@@ -304,7 +304,7 @@ export class FastProofReporter implements Reporter {
         );
         if (this.cfg.uploadHint)
           this.out(
-            `[fastproof] the next run sends them, or now: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
+            `[fastproof] ${sendWhen(this.cfg)}: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
               ' (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set); a Playwright JSON report can also be' +
               ' sent with `fastproof upload <report.json> --format playwright`',
           );

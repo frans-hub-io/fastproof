@@ -3,12 +3,13 @@ import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 
-import { Api, ApiError, USER_AGENT } from './api';
+import { Api, ApiError, USER_AGENT, attachmentTimeoutMs } from './api';
+import { tightenRoot } from './files';
 import { ok } from './http';
 import type { Config } from './config';
 import { Masker } from './mask';
-import { plainHttpWarning, printable, safeOut, serverId, uploadTarget } from './safe';
-import { BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flushSpool, type SpoolBlob } from './spool';
+import { plainHttpWarning, printable, safeOut, serverId, sessionMac, uploadTarget } from './safe';
+import { BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flushSpool, skipLines, type SpoolBlob } from './spool';
 import type { AttachmentFile, AttachmentRef, LogLevel, LogLine, LogStream, ReportResult } from './types';
 
 /** Longest log message sent in one line; longer ones are cut. */
@@ -91,6 +92,11 @@ export function cut(s: string, max: number): string {
  * attachment uploads with sha256 dedup, a circuit breaker and the offline spool. Hooks call the
  * synchronous methods; nothing here throws into the test run.
  */
+/** When saved results get to the server; followed by the flush command. */
+export function sendWhen(cfg: Config): string {
+  return cfg.url ? 'the next run with the same FASTPROOF_URL and token sends them, or now' : 'send them with';
+}
+
 export class Client {
   readonly api: Api;
   readonly masker: Masker;
@@ -135,6 +141,7 @@ export class Client {
     this.running = cfg.runningResults;
     this.logsState = cfg.liveLogs ? 'unknown' : 'off';
     this.sessionId = `${new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15)}-${process.pid}-${randomBytes(4).toString('hex')}`;
+    const mac = sessionMac(cfg.token, this.server ?? '', cfg.project, this.sessionId, cfg.launch.externalId);
     this.spool = new SpoolSession(
       cfg.spoolDir,
       this.sessionId,
@@ -142,6 +149,7 @@ export class Client {
         v: SPOOL_VERSION,
         reporter: `${reporter}/${USER_AGENT.split('/')[1]}`,
         ...(this.server ? { server: this.server } : {}),
+        ...(mac ? { mac } : {}),
         project: cfg.project,
         launch: cfg.launch,
         createdAt: new Date().toISOString(),
@@ -164,6 +172,8 @@ export class Client {
 
   /** Starts the launch and the background sender; also sends what earlier runs left in the spool. */
   start(): void {
+    const notice = tightenRoot(this.cfg.spoolDir);
+    if (notice) this.warnOnce('spool-dir', notice);
     if (this.offline) return;
     const warning = plainHttpWarning(this.cfg.url, this.cfg.token);
     if (warning) this.warnOnce('http', warning);
@@ -177,13 +187,9 @@ export class Client {
         exclude: this.sessionId,
         project: this.cfg.project,
         server: this.server ?? '',
+        token: this.cfg.token,
       }).catch(() => undefined);
-      if (r?.skipped)
-        this.warnOnce(
-          'skipped',
-          `${r.skipped} saved sessions in ${this.cfg.spoolDir} were not recorded by this user for this server and stay there; ` +
-            'the flush command sends them',
-        );
+      if (r) for (const line of skipLines(this.cfg.spoolDir, r.skipped)) this.warnOnce(line, line);
       if (r && r.sessions) this.info(`sent ${r.results} results left by earlier runs from ${this.cfg.spoolDir}`);
     })();
   }
@@ -364,7 +370,7 @@ export class Client {
       target,
       file.body ? { raw: file.body } : { file: file.path! },
       size,
-      120_000 + Math.floor(size / 512),
+      attachmentTimeoutMs(size),
     );
     if (put.status === 0) {
       this.directOff = `the S3 store is not reachable (${put.error ?? 'network error'})`;
@@ -434,10 +440,8 @@ export class Client {
       }
     }
     const r = { ...result, attachments: refs };
-    if (!this.spool.append({ v: SPOOL_VERSION, result: r, blobs: kept })) {
-      this.stats.lost++;
-      if (this.spool.error) this.warnOnce('spool', `cannot write to ${this.cfg.spoolDir}: ${this.spool.error}`);
-    }
+    this.spool.append({ v: SPOOL_VERSION, result: r, blobs: kept });
+    if (this.spool.error) this.warnOnce('spool', `cannot write to ${this.cfg.spoolDir}: ${this.spool.error}`);
   }
 
   private kick(): void {
@@ -610,6 +614,7 @@ export class Client {
             project: this.cfg.project,
             server: this.server ?? '',
             own: this.sessionId,
+            token: this.cfg.token,
           }).catch(() => undefined);
           if (r) this.stats.sent += r.results;
           if (r && r.sessions && !this.launchId) {

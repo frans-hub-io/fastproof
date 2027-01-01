@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace FransHub.FastProof;
 
@@ -16,6 +17,9 @@ internal static class PrivateFiles
 
     /// <summary>The owner the file system gives to what this process creates; a network share may map it to another id.</summary>
     private static uint? s_mapped;
+
+    /// <summary>What a session directory is called.</summary>
+    private static readonly Regex SessionName = new(@"^\d{8}T\d{6}\d*-\d+-[0-9a-f]+$", RegexOptions.CultureInvariant);
 
     private enum Kind
     {
@@ -35,9 +39,29 @@ internal static class PrivateFiles
     [DllImport("libSystem.Native", EntryPoint = "SystemNative_GetEUid")]
     private static extern uint GetEUid();
 
+    /// <summary>The native call is used only when it tells what the managed one tells about a directory that always exists.</summary>
+    private static readonly Lazy<bool> Native = new(() =>
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+        try
+        {
+            var b = new byte[512];
+            var mode = LStat("/", b) == 0 ? BitConverter.ToInt32(b, 4) : 0;
+            GetEUid();
+            return (mode & TypeMask) == TypeDirectory && (mode & 0xFFF) == (int)File.GetUnixFileMode("/");
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    });
+
     private static Entry Look(string path)
     {
-        if (!OperatingSystem.IsWindows())
+        if (Native.Value)
         {
             try
             {
@@ -66,6 +90,30 @@ internal static class PrivateFiles
     }
 
     private static bool Mine(Entry e) => !e.Unix || e.Uid == GetEUid() || e.Uid == s_mapped;
+
+    /// <summary>The user id of this process; null where it is not known.</summary>
+    public static uint? Me => Native.Value ? GetEUid() : null;
+
+    /// <summary>The user id of the owner when <paramref name="path"/> belongs to somebody else.</summary>
+    public static uint? OtherOwner(string path)
+    {
+        var e = Look(path);
+        return e.Kind == Kind.Missing || Mine(e) ? null : e.Uid;
+    }
+
+    public static bool IsLink(string path)
+    {
+        try
+        {
+            return new FileInfo(path).LinkTarget != null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    public static bool IsFile(string path) => Look(path).Kind == Kind.Regular;
 
     private static bool Trusted(Entry e) => Mine(e) || e.Uid == 0;
 
@@ -112,15 +160,62 @@ internal static class PrivateFiles
         CreateDir(path);
         if (isNew)
         {
-            try
+            IgnoreInGit(path);
+        }
+    }
+
+    private static void IgnoreInGit(string root)
+    {
+        var file = Path.Combine(root, ".gitignore");
+        if (Exists(file))
+        {
+            return;
+        }
+        try
+        {
+            using var f = Create(file);
+            f.Write(Encoding.UTF8.GetBytes("*\n"));
+        }
+        catch (IOException) when (Exists(file))
+        {
+            // another process was first
+        }
+    }
+
+    /// <summary>Gives an existing spool directory of this user the private mode and its <c>.gitignore</c>. Returns what the
+    /// user should know when that is not possible. A directory with other content is left as it is.</summary>
+    public static string? TightenRoot(string root)
+    {
+        try
+        {
+            var e = Look(root);
+            if (OperatingSystem.IsWindows() || !e.Unix || e.Kind != Kind.Directory || !Mine(e))
             {
-                using var f = Create(Path.Combine(path, ".gitignore"));
-                f.Write(Encoding.UTF8.GetBytes("*\n"));
+                return null;
             }
-            catch (IOException)
+            var open = (e.Mode & 63) != 0;
+            foreach (var p in Directory.EnumerateFileSystemEntries(root))
             {
-                // another process was first
+                var name = Path.GetFileName(p);
+                if (name is not (".gitignore" or ".staging") && !SessionName.IsMatch(name) && !Exists(Path.Combine(p, "meta.json")))
+                {
+                    return open ? $"{root} also holds other files and keeps its access rights; give the spool a directory of its own (FASTPROOF_SPOOL_DIR)" : null;
+                }
             }
+            if (open)
+            {
+                File.SetUnixFileMode(root, DirMode);
+                if ((Look(root).Mode & 63) != 0)
+                {
+                    throw new IOException("the file system keeps the access rights");
+                }
+            }
+            IgnoreInGit(root);
+            return null;
+        }
+        catch (Exception e)
+        {
+            return $"cannot make {root} private: {e.Message}; other users may be able to read saved results";
         }
     }
 

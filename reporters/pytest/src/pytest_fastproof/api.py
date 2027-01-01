@@ -198,6 +198,11 @@ def _count(v: Any) -> int:
     return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
 
 
+def attachment_timeout(size: int) -> float:
+    """Seconds for sending ``size`` bytes: two minutes, and one second more for each 512 KiB."""
+    return 120.0 + size / (512 * 1024)
+
+
 class Api:
     """Typed calls with bounded retries. Methods raise :class:`ApiError`; callers decide what to do. No request and
     no pause between retries goes past ``deadline`` (seconds since the epoch)."""
@@ -345,10 +350,16 @@ class Api:
         retries: Optional[int] = None, fileobj: Any = None,
     ) -> Dict[str, Any]:
         headers = {"X-FastProof-Attachment-Name": encode_header(name)}
+        try:
+            size = os.fstat(fileobj.fileno()).st_size if fileobj is not None else os.path.getsize(path) if path else len(body or b"")
+        except OSError:
+            size = 0
+        if not all(0x20 <= ord(c) <= 0x7E for c in content_type):
+            content_type = "application/octet-stream"
         r = self.call(
             lambda: self.request(
                 "POST", f"{self._path(launch_id)}/attachments", body if path is None and fileobj is None else None, content_type,
-                headers, timeout=120.0, file=path, fileobj=fileobj,
+                headers, timeout=attachment_timeout(size), file=path, fileobj=fileobj,
             ),
             retries,
         )

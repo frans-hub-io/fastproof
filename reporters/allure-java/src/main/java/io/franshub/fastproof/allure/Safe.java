@@ -3,6 +3,7 @@ package io.franshub.fastproof.allure;
 import java.io.PrintStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -11,6 +12,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /** Checks for what comes from the server or the environment: log lines, addresses, direct upload targets. */
 final class Safe {
@@ -42,7 +45,12 @@ final class Safe {
     }
 
     static String printable(final Object v, final int max) {
-        final String raw = String.valueOf(v);
+        String raw;
+        try {
+            raw = String.valueOf(v);
+        } catch (RuntimeException e) {
+            raw = v.getClass().getName();
+        }
         String s = CONTROL.matcher(raw.length() > max * 4 ? raw.substring(0, max * 4) : raw).replaceAll(" ");
         s = AZURE_TEAMCITY.matcher(s).replaceAll("# #");
         s = GITHUB.matcher(s).replaceAll(": :");
@@ -56,7 +64,11 @@ final class Safe {
         return new PrintStream(to, true) {
             @Override
             public void println(final String line) {
-                to.println(printable(line));
+                try {
+                    to.println(printable(line));
+                } catch (RuntimeException e) {
+                    // a message must not fail the tests
+                }
             }
         };
     }
@@ -91,6 +103,28 @@ final class Safe {
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    /** Ties a spool session to the token of the run that recorded it; empty without a token. */
+    static String sessionMac(final String token, final String server, final String project, final String sessionId, final Object externalId) {
+        if (token.isEmpty()) {
+            return "";
+        }
+        try {
+            final Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(token.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            final String text = String.join("\n", "fastproof-spool-1", server, project, sessionId, String.valueOf(externalId));
+            return HexFormat.of().formatHex(mac.doFinal(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /** A warning for a token that other processes can read on the command line, else {@code null}. */
+    static String tokenPropertyWarning() {
+        final String v = System.getProperty("fastproof.token");
+        return v == null || v.isBlank() ? null
+                : "the token comes from the system property fastproof.token, and other processes can read a command line; use FASTPROOF_TOKEN or FASTPROOF_TOKEN_FILE";
     }
 
     /** A warning for a token that would travel over plain {@code http://} to another machine, else {@code null}. */

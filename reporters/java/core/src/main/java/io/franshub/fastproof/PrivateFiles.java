@@ -14,15 +14,20 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 /** Files of the spool: private to this user, never through a link, never waiting on a special file. */
 final class PrivateFiles {
     private static final boolean UNIX = FileSystems.getDefault().supportedFileAttributeViews().contains("unix");
     private static final FileAttribute<?>[] DIR = mode("rwx------");
     private static final FileAttribute<?>[] FILE = mode("rw-------");
+    /** What a session directory is called. */
+    private static final Pattern SESSION_NAME = Pattern.compile("\\d{8}T\\d{6}\\d*-\\d+-[0-9a-f]+");
     private static volatile Integer user;
     /** The owner the file system gives to what this process creates; a network share may map it to another id. */
     private static volatile Integer mapped;
@@ -38,24 +43,53 @@ final class PrivateFiles {
         return (Integer) Files.getAttribute(p, "unix:uid", LinkOption.NOFOLLOW_LINKS);
     }
 
-    /** The user id of this process, learned from a file it creates: Java has no call for it. */
+    /**
+     * The user id of this process: Java has no call for it. It is the owner of a file this process creates in the
+     * temporary directory or, when that cannot be written, of {@code /proc/self} or a file in the home directory.
+     */
     private static int user() throws IOException {
         Integer u = user;
         if (u == null) {
-            final Path probe = Files.createTempFile("fastproof", null);
+            final Path self = Path.of("/proc/self/stat");
             try {
-                u = uid(probe);
-            } finally {
-                Files.deleteIfExists(probe);
+                u = ownerOf(Files.createTempFile("fastproof", null));
+            } catch (IOException | RuntimeException e) {
+                u = Files.exists(self) ? uid(self) : ownerOf(Files.createTempFile(Path.of(System.getProperty("user.home", ".")), ".fastproof", null));
             }
             user = u;
         }
         return u;
     }
 
+    private static int ownerOf(final Path probe) throws IOException {
+        try {
+            return uid(probe);
+        } finally {
+            Files.deleteIfExists(probe);
+        }
+    }
+
     private static boolean mine(final Path p) throws IOException {
         final int u = uid(p);
-        return u == user() || Objects.equals(u, mapped);
+        return Objects.equals(u, mapped) || u == user();
+    }
+
+    /** The user id of this process, {@code null} when it is not known. */
+    static Integer me() {
+        try {
+            return UNIX ? user() : null;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** The user id of the owner when {@code p} belongs to somebody else, else {@code null}. */
+    static Integer otherOwner(final Path p) {
+        try {
+            return !UNIX || mine(p) ? null : Integer.valueOf(uid(p));
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     /** Owned by this user and not writable by others. Systems without user ids are not checked. */
@@ -93,12 +127,56 @@ final class PrivateFiles {
         final boolean isNew = !Files.exists(root, LinkOption.NOFOLLOW_LINKS);
         dir(root);
         if (isNew) {
-            try (SeekableByteChannel ch = create(root.resolve(".gitignore"))) {
-                ch.write(ByteBuffer.wrap("*\n".getBytes(StandardCharsets.UTF_8)));
-            } catch (FileAlreadyExistsException e) {
-                // another process was first
-            }
+            ignoreInGit(root);
         }
+    }
+
+    private static void ignoreInGit(final Path root) throws IOException {
+        try (SeekableByteChannel ch = create(root.resolve(".gitignore"))) {
+            ch.write(ByteBuffer.wrap("*\n".getBytes(StandardCharsets.UTF_8)));
+        } catch (FileAlreadyExistsException e) {
+            // another process was first
+        }
+    }
+
+    /**
+     * Gives an existing spool directory of this user the private mode and its {@code .gitignore}. Returns what the
+     * user should know when that is not possible, else {@code null}. A directory with other content is left as it is.
+     */
+    static String tightenRoot(final Path root) {
+        try {
+            if (!UNIX || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !mine(root)) {
+                return null;
+            }
+            final boolean open = shared(root);
+            final boolean only;
+            try (Stream<Path> s = Files.list(root)) {
+                only = s.allMatch(p -> {
+                    final String n = p.getFileName().toString();
+                    return n.equals(".gitignore") || n.equals(".staging") || SESSION_NAME.matcher(n).matches()
+                            || Files.exists(p.resolve("meta.json"), LinkOption.NOFOLLOW_LINKS);
+                });
+            }
+            if (!only) {
+                return open ? root + " also holds other files and keeps its access rights; give the spool a directory of its own (FASTPROOF_SPOOL_DIR)"
+                        : null;
+            }
+            if (open) {
+                Files.getFileAttributeView(root, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS)
+                        .setPermissions(PosixFilePermissions.fromString("rwx------"));
+                if (shared(root)) {
+                    throw new IOException("the file system keeps the access rights");
+                }
+            }
+            ignoreInGit(root);
+            return null;
+        } catch (IOException | RuntimeException e) {
+            return "cannot make " + root + " private: " + e + "; other users may be able to read saved results";
+        }
+    }
+
+    private static boolean shared(final Path p) throws IOException {
+        return ((Integer) Files.getAttribute(p, "unix:mode", LinkOption.NOFOLLOW_LINKS) & 077) != 0;
     }
 
     /** Creates one new directory that only this user can enter; fails when the name exists. */

@@ -25,6 +25,8 @@ internal sealed class SpoolSession
     public const int SpoolVersion = 1;
     public const string BlobPrefix = "blob:";
 
+    private const string Full = "the limit FASTPROOF_SPOOL_MAX_BYTES is reached";
+
     private static readonly EnumerationOptions All = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
 
     private readonly string _root;
@@ -113,7 +115,7 @@ internal sealed class SpoolSession
             WriteAtomic(Path.Combine(Dir, "meta.json"), Api.Serialize(_meta));
             Opened = true;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e)
         {
             Error = e.Message;
             return false;
@@ -146,6 +148,7 @@ internal sealed class SpoolSession
             var limit = low ? _maxBytes / 2.0 : _maxBytes;
             if (_used + size > limit)
             {
+                Error = Full;
                 DroppedBlobs++;
                 return false;
             }
@@ -168,8 +171,9 @@ internal sealed class SpoolSession
                 }
                 File.Move(tmp, target, true);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e)
             {
+                Error = e.Message;
                 if (tmp != null)
                 {
                     try
@@ -200,6 +204,7 @@ internal sealed class SpoolSession
             var line = Encoding.UTF8.GetBytes(Api.Serialize(entry) + "\n");
             if (_used + line.Length > _maxBytes)
             {
+                Error = Full;
                 DroppedResults++;
                 return false;
             }
@@ -210,8 +215,9 @@ internal sealed class SpoolSession
                 fs.Write(line, 0, line.Length);
                 fs.Flush(true);
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e)
             {
+                Error = e.Message;
                 DroppedResults++;
                 return false;
             }
@@ -239,8 +245,9 @@ internal sealed class SpoolSession
                 CheckIntact();
                 WriteAtomic(Path.Combine(Dir, "meta.json"), Api.Serialize(_meta));
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e)
             {
+                Error = e.Message;
             }
         }
     }
@@ -254,8 +261,8 @@ internal sealed class FlushResult
     public int Remaining;
     public List<string> Errors = new();
 
-    /// <summary>Sessions of the project left alone because this user did not record them for this server.</summary>
-    public int Skipped;
+    /// <summary>Sessions left alone: the reason for each session id, see <see cref="SpoolFlusher.SkipLines"/>.</summary>
+    public SortedDictionary<string, string> Skipped = new(StringComparer.Ordinal);
 }
 
 internal static class SpoolFlusher
@@ -309,23 +316,45 @@ internal static class SpoolFlusher
         }
     }
 
-    /// <summary>Sessions that can be sent now: ended, or left by a process that is gone. Links, special files and the files
-    /// of other users are never read. <c>Private</c>: the session is this user's and nobody else could write to it.</summary>
-    public static List<(string Id, string Dir, JsonObject Meta, bool Private)> ListSessions(string root, string? exclude)
+    private static readonly Dictionary<string, string> Reasons = new()
+    {
+        ["file"] = "a link, a special file or damaged; look at them and remove them",
+        ["writable"] = "other users can change them; look at them, then send them with the flush command of another FastProof reporter",
+        ["server"] = "recorded for another FASTPROOF_URL, without one or by an older reporter; the flush command of another FastProof reporter sends them",
+        ["token"] = "recorded with another token; the flush command of another FastProof reporter sends them",
+        ["project"] = "recorded for another project; the flush command of another FastProof reporter without FASTPROOF_PROJECT sends them",
+    };
+
+    /// <summary>Sessions that can be sent now (ended, or left by a process that is gone), and those left alone with the reason;
+    /// the empty id stands for the whole directory. Links, special files and the files of other users are never read.
+    /// <c>Private</c>: the session is this user's and nobody else could write to it.</summary>
+    public static (List<(string Id, string Dir, JsonObject Meta, bool Private)> Sessions, SortedDictionary<string, string> Skipped) Scan(string root, string? exclude)
     {
         var o = new List<(string, string, JsonObject, bool)>();
-        if (!PrivateFiles.IsDir(root))
+        var skipped = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        if (PrivateFiles.IsLink(root))
         {
-            return o;
+            skipped[string.Empty] = "link";
+            return (o, skipped);
         }
         string[] names;
         try
         {
-            names = Directory.GetDirectories(root).Select(Path.GetFileName).OfType<string>().OrderBy(s => s, StringComparer.Ordinal).ToArray();
+            names = Directory.GetFileSystemEntries(root).Select(Path.GetFileName).OfType<string>().OrderBy(s => s, StringComparer.Ordinal).ToArray();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return (o, skipped);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return o;
+            var at = Path.GetFullPath(root); // the closest directory that keeps this user out
+            while (!PrivateFiles.Exists(at) && Path.GetDirectoryName(at) is { } parent)
+            {
+                at = parent;
+            }
+            skipped[string.Empty] = PrivateFiles.OtherOwner(at) is { } uid ? $"unreadable:{uid}:{at}" : "unreadable";
+            return (o, skipped);
         }
         foreach (var name in names)
         {
@@ -336,6 +365,10 @@ internal static class SpoolFlusher
             var d = Path.Combine(root, name);
             if (!PrivateFiles.IsOwnDir(d) || ReadMeta(Path.Combine(d, "meta.json")) is not { } meta)
             {
+                if (!NothingRecorded(d))
+                {
+                    skipped[name] = Reason(d);
+                }
                 continue;
             }
             var pid = Safe.Number(meta["pid"]) ?? 0;
@@ -348,6 +381,57 @@ internal static class SpoolFlusher
                 o.Add((name, d, meta, PrivateFiles.IsPrivate(d) && PrivateFiles.IsPrivate(Path.Combine(d, "meta.json"))));
             }
         }
+        return (o, skipped);
+    }
+
+    /// <summary>Why an entry that cannot be used is left alone.</summary>
+    private static string Reason(string path) => PrivateFiles.OtherOwner(path) is { } uid ? $"owner:{uid}" : "file";
+
+    /// <summary>A plain file, or a session that another process is making or removing right now.</summary>
+    private static bool NothingRecorded(string d)
+    {
+        if (!PrivateFiles.Exists(d) || PrivateFiles.IsFile(d))
+        {
+            return true;
+        }
+        if (!PrivateFiles.IsDir(d))
+        {
+            return false;
+        }
+        try
+        {
+            return !Directory.EnumerateFileSystemEntries(d).Any(p => Path.GetFileName(p) is "meta.json" or "results.ndjson");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>One line for each reason: how many sessions stay in the spool, why, and what to do.</summary>
+    public static List<string> SkipLines(string root, IDictionary<string, string> skipped)
+    {
+        var o = new List<string>();
+        foreach (var g in skipped.GroupBy(kv => kv.Value, kv => kv.Key).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            var p = g.Key.Split(':', 3);
+            var ids = g.ToList();
+            var owned = p.Length < 2 ? string.Empty
+                : $"owned by user {p[1]}, this is user {PrivateFiles.Me}; run the tests or the flush command of another FastProof reporter as user {p[1]}, "
+                    + $"or give the files to this user first (chown -R {PrivateFiles.Me} {(p.Length > 2 ? p[2] : root)})";
+            o.Add(p[0] switch
+            {
+                "link" => $"saved sessions are not sent: {root} is a link; set FASTPROOF_SPOOL_DIR to the real directory",
+                "unreadable" => $"saved sessions are not sent: {root} cannot be read: {(owned.Length > 0 ? owned : "check its access rights")}",
+                _ => $"{ids.Count} saved session{(ids.Count > 1 ? "s" : string.Empty)} in {root} not sent"
+                    + (p[0] == "file" ? $" ({string.Join(", ", ids.Take(3))}{(ids.Count > 3 ? ", ..." : string.Empty)})" : string.Empty)
+                    + $": {(p[0] == "owner" ? owned : Reasons[p[0]])}",
+            });
+        }
         return o;
     }
 
@@ -356,7 +440,7 @@ internal static class SpoolFlusher
         try
         {
             var meta = JsonNode.Parse(PrivateFiles.Read(path, MaxMetaBytes)) as JsonObject;
-            var ok = Safe.Number(meta?["v"]) == SpoolSession.SpoolVersion && Safe.Text(meta?["project"]) != null
+            var ok = Safe.Number(meta?["v"]) == SpoolSession.SpoolVersion && Config.ValidProject(Safe.Text(meta?["project"]))
                 && Safe.Text(Safe.Member(meta?["launch"], "externalId")) != null;
             return ok ? meta : null;
         }
@@ -421,26 +505,36 @@ internal static class SpoolFlusher
         }
     }
 
-    /// <summary>Sends saved sessions. With <paramref name="server"/> (see <see cref="Safe.ServerId"/>) only those that this
-    /// user recorded for that server, the rule for sending without being asked; <paramref name="own"/> is the session of
+    /// <summary>Sends saved sessions. With <paramref name="server"/> (see <see cref="Safe.ServerId"/>) only private sessions
+    /// recorded for that server with the token of this run, the rule for sending without being asked; <paramref name="own"/> is the session of
     /// this process.</summary>
     public static FlushResult Flush(Api api, string root, string? exclude, DateTime? deadline, string? project, int batch = 200,
         string? server = null, string? own = null)
     {
-        var outp = new FlushResult();
+        var (sessions, skipped) = Scan(root, exclude);
+        var outp = new FlushResult { Skipped = skipped };
         bool Late() => deadline.HasValue && DateTime.UtcNow > deadline.Value;
-        foreach (var (id, dir, meta, isPrivate) in ListSessions(root, exclude))
+        foreach (var (id, dir, meta, isPrivate) in sessions)
         {
             if (project != null && Safe.Text(meta["project"]) != project)
             {
+                outp.Skipped[id] = "project";
                 continue;
             }
             var resultsFile = Path.Combine(dir, "results.ndjson");
-            if (server != null && id != own && !(isPrivate && Safe.Text(meta["server"]) == server
-                && (PrivateFiles.IsPrivate(resultsFile) || !PrivateFiles.Exists(resultsFile))))
+            if (server != null && id != own)
             {
-                outp.Skipped++;
-                continue;
+                var mac = api.SessionMac(server, Safe.Text(meta["project"])!, id, Safe.Text(Safe.Member(meta["launch"], "externalId"))!);
+                var mine = isPrivate && (PrivateFiles.IsPrivate(resultsFile) || !PrivateFiles.Exists(resultsFile));
+                var why = PrivateFiles.OtherOwner(dir) != null ? Reason(dir)
+                    : !mine ? "writable"
+                    : (Safe.Text(meta["server"]) ?? string.Empty) != server ? "server"
+                    : (Safe.Text(meta["mac"]) ?? string.Empty) != mac ? "token" : null;
+                if (why != null)
+                {
+                    outp.Skipped[id] = why;
+                    continue;
+                }
             }
             var lines = new List<string>();
             try
@@ -452,7 +546,8 @@ internal static class SpoolFlusher
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                outp.Errors.Add($"session {id} skipped: results.ndjson: {e.Message}");
+                outp.Skipped[id] = Reason(resultsFile);
+                outp.Errors.Add($"session {id} not sent: results.ndjson: {e.Message}");
                 continue;
             }
             var done = ReadProgress(Path.Combine(dir, "progress.json"), lines.Count);
@@ -503,7 +598,7 @@ internal static class SpoolFlusher
                             {
                                 r = api.UploadAttachment(launchId, Safe.Text(b!["name"]) ?? "attachment",
                                     Safe.Text(b["contentType"]) ?? "application/octet-stream", null, null, 2,
-                                    () => OpenVerified(p, sha));
+                                    () => OpenVerified(p, sha), new FileInfo(p).Length);
                             }
                             catch (ApiException x) when (x.Status < 0)
                             {

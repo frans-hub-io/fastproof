@@ -229,4 +229,35 @@ class HostileTest {
         assertEquals("5e741467c65872ff6c2ed31aabfc78553b5b94e955a1cb2078fb7e34147a7978",
                 Safe.serverId("HTTPS://user:pw@FastProof.Example.com:443/base/"));
     }
+
+    @Test
+    void sessionMacIsTheSameInEveryReporter() {
+        assertEquals("fc47033ff89fa57cae50125acad23f53cb0d20bd9cb96612d7d4e13baea14cd2", Safe.sessionMac("fp_example-token",
+                Safe.serverId("https://fastproof.example.com/base"), "shop", "20270101T010114-5530-7b0ce8fd", "ci-é-1"));
+    }
+
+    @Test
+    void aSpoolThatCannotBeWrittenIsNamed() throws Exception {
+        Files.writeString(dir.resolve("file"), "x");
+        final Client c = client("", Map.of("FASTPROOF_OFFLINE", "true", "FASTPROOF_SPOOL_DIR", dir.resolve("file").resolve("spool").toString()));
+        c.start();
+        c.finish(result("r1"), List.of(), false);
+        assertEquals(1, c.close("finished").lost());
+        assertTrue(log.toString(StandardCharsets.UTF_8).contains("cannot write to"), log.toString());
+    }
+
+    @Test
+    void anErrorInReportingIsAWarning() {
+        final Client c = client("", Map.of("FASTPROOF_OFFLINE", "true"));
+        assertFalse(c.quietly(() -> {
+            throw new StackOverflowError();
+        }));
+        c.warnOnce(null, null);
+        assertTrue(log.toString(StandardCharsets.UTF_8).contains("reporter error (ignored)"), log.toString());
+    }
+
+    @Test
+    void attachmentTimeGrowsWithTheSize() {
+        assertEquals(1_144_000, Http.attachmentTimeout(512L * 1024 * 1024));
+    }
 }

@@ -45,6 +45,19 @@ internal static class Safe
         }
     }
 
+    /// <summary>The message of an exception; the exceptions of tests may throw here.</summary>
+    public static string MessageOf(Exception e)
+    {
+        try
+        {
+            return e.Message;
+        }
+        catch (Exception)
+        {
+            return e.GetType().Name;
+        }
+    }
+
     /// <summary>Text for one line of the CI log: no control or direction characters, and nothing that GitHub, GitLab,
     /// Azure Pipelines or TeamCity read as a command.</summary>
     public static string Printable(string? v, int max = MaxLine)
@@ -88,6 +101,17 @@ internal static class Safe
             id = $"{scheme}://{host}{m.Groups[3].Value}{m.Groups[4].Value}";
         }
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))).ToLowerInvariant();
+    }
+
+    /// <summary>Ties a spool session to the token of the run that recorded it; empty without a token.</summary>
+    public static string SessionMac(string token, string server, string project, string sessionId, string externalId)
+    {
+        if (token.Length == 0)
+        {
+            return string.Empty;
+        }
+        var text = string.Join("\n", "fastproof-spool-1", server, project, sessionId, externalId);
+        return Convert.ToHexString(HMACSHA256.HashData(Encoding.UTF8.GetBytes(token), Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
     }
 
     /// <summary>A warning for a token that would travel over plain <c>http://</c> to another machine.</summary>

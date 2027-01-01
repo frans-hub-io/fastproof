@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 from typing import BinaryIO, Optional, Tuple
 
@@ -21,6 +22,15 @@ def _mine(st: os.stat_result) -> bool:
 def is_private(st: os.stat_result) -> bool:
     """Owned by this user and not writable by others."""
     return _mine(st) and (not hasattr(os, "geteuid") or st.st_mode & 0o022 == 0)
+
+
+def other_owner(path: str) -> Optional[int]:
+    """The user id of the owner when ``path`` belongs to somebody else."""
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    return None if _mine(st) else st.st_uid
 
 
 def own_dir(path: str) -> Optional[os.stat_result]:
@@ -60,11 +70,57 @@ def spool_root(path: str) -> None:
     private_dir(path)
     if is_new:
         try:
-            fd = os.open(os.path.join(path, ".gitignore"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write("*\n")
+            _ignore_in_git(path)
         except OSError:
-            pass  # another process was first
+            pass
+
+
+#: What a session directory is called.
+SESSION_NAME = re.compile(r"\d{8}T\d{6}\d*-\d+-[0-9a-f]+")
+
+
+def _only_spool(path: str) -> bool:
+    return all(
+        n in (".gitignore", ".staging") or SESSION_NAME.fullmatch(n) or os.path.lexists(os.path.join(path, n, "meta.json"))
+        for n in os.listdir(path)
+    )
+
+
+def tighten_root(path: str) -> Optional[str]:
+    """Gives an existing spool directory of this user the private mode and its ``.gitignore``. Returns what the user
+    should know when that is not possible. A directory with other content is left as it is."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISDIR(st.st_mode) or not hasattr(os, "geteuid") or not _mine(st):
+            return None
+        if not _only_spool(path):
+            if st.st_mode & 0o077 == 0:
+                return None
+            return f"{path} also holds other files and keeps its access rights; give the spool a directory of its own (FASTPROOF_SPOOL_DIR)"
+        if st.st_mode & 0o077:
+            fd = os.open(path, os.O_RDONLY | _NOFOLLOW | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fchmod(fd, 0o700)
+                st = os.fstat(fd)
+            finally:
+                os.close(fd)
+            if st.st_mode & 0o077:
+                raise OSError("the file system keeps the access rights")
+        _ignore_in_git(path)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"cannot make {path} private: {e}; other users may be able to read saved results"
+    return None
+
+
+def _ignore_in_git(path: str) -> None:
+    try:
+        fd = os.open(os.path.join(path, ".gitignore"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    with os.fdopen(fd, "w") as f:
+        f.write("*\n")
 
 
 def open_regular(path: str) -> BinaryIO:
@@ -89,8 +145,8 @@ def read_regular(path: str, limit: int) -> Tuple[str, os.stat_result]:
     """The text of a small regular file and its state; ``OSError`` above ``limit`` bytes."""
     with open_regular(path) as f:
         st = os.fstat(f.fileno())
-        raw = f.read(limit + 1)
-    if len(raw) > limit:
+        raw = f.read(limit + 1) if st.st_size <= limit else b""
+    if st.st_size > limit or len(raw) > limit:
         raise OSError(f"larger than {limit} bytes")
     return raw.decode("utf-8", "replace"), st
 

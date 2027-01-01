@@ -125,7 +125,8 @@ class HostileSpoolTest {
         try (Hostile srv = new Hostile((s, ex, path, body) -> false)) {
             final Path root = dir.resolve("spool");
             final String server = Safe.serverId(srv.url());
-            plant(root, "good", Map.of("server", server), null);
+            plant(root, "good", Map.of("server", server, "mac", Safe.sessionMac("test-token-abcdef", server, "demo", "good", "ext-good")), null);
+            plant(root, "othertoken", Map.of("server", server, "mac", Safe.sessionMac("another-token", server, "demo", "othertoken", "ext-othertoken")), null);
             plant(root, "noserver", Map.of(), null);
             plant(root, "otherserver", Map.of("server", Safe.serverId("https://other.example.com")), null);
             plant(root, "otherproject", Map.of("server", server, "project", "shop"), null);
@@ -138,9 +139,18 @@ class HostileSpoolTest {
             srv.seen.stream().filter(q -> q.path().endsWith("/launches")).forEach(q -> sent.add(String.valueOf(Json.object(Json.parse(q.body())).get("externalId"))));
             sent.removeIf(e -> !e.startsWith("ext-"));
             assertEquals(List.of("ext-good"), sent);
-            assertTrue(log.toString(StandardCharsets.UTF_8).contains("3 saved sessions"), log.toString());
+            final String text = log.toString(StandardCharsets.UTF_8);
+            for (final String line : List.of("2 saved sessions in " + root + " not sent: recorded for another FASTPROOF_URL",
+                    "1 saved session in " + root + " not sent: recorded with another token",
+                    "1 saved session in " + root + " not sent: recorded for another project",
+                    "1 saved session in " + root + " not sent: other users can change them")) {
+                assertTrue(text.contains(line), line + "\n" + text);
+            }
             final Config cfg = config(srv.url());
-            assertEquals(3, new SpoolFlush(new Http(cfg), cfg).run(root, null, System.currentTimeMillis() + 10_000, "demo").sessions());
+            final SpoolFlush.Result r = new SpoolFlush(new Http(cfg), cfg).run(root, null, System.currentTimeMillis() + 10_000, "demo");
+            assertEquals(4, r.sessions());
+            assertEquals(4, r.foreign());
+            assertEquals(Map.of("otherproject", "project"), r.skipped());
         }
     }
 
@@ -176,7 +186,11 @@ class HostileSpoolTest {
                 assertTrue(bodies.contains("\"id\":\"" + id + "\""), id);
             }
             assertTrue(Files.exists(root.resolve("link-results")));
-            assertFalse(r.errors().isEmpty());
+            final java.util.TreeMap<String, String> why = new java.util.TreeMap<>();
+            for (final String id : List.of("fifo-meta", "fifo-results", "link-results", "link-session", "bad-null", "bad-list", "bad-deep", "bad-nolaunch")) {
+                why.put(id, "file");
+            }
+            assertEquals(why, r.skipped());
         }
     }
 }

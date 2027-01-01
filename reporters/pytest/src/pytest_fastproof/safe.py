@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import ipaddress
 import re
 from typing import Any, Dict, Optional, Tuple
@@ -55,6 +56,14 @@ def server_id(url: str) -> str:
             host = host[: -len(port)]
         text = f"{scheme}://{host}{m.group(3)}"
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def session_mac(token: str, server: str, project: Any, session_id: str, external_id: Any) -> str:
+    """Ties a spool session to the token of the run that recorded it; empty without a token."""
+    if not token:
+        return ""
+    text = "\n".join(["fastproof-spool-1", server, str(project), session_id, str(external_id)])
+    return hmac.new(token.encode("utf-8"), text.encode("utf-8", "replace"), hashlib.sha256).hexdigest()
 
 
 def plain_http_warning(url: str, token: str) -> Optional[str]:

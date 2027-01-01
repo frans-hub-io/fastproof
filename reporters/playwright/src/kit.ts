@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 
-import { Client, cut } from './client';
+import { Client, cut, sendWhen } from './client';
 import { type Config, type FastProofOptions, resolveConfig } from './config';
 import { safeOut } from './safe';
 import { type TestPlan, loadTestPlan } from './testplan';
@@ -118,7 +118,7 @@ export class ReporterSession {
         );
         if (this.cfg.uploadHint)
           this.out(
-            `[fastproof] the next run sends them, or now: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
+            `[fastproof] ${sendWhen(this.cfg)}: npx fastproof-playwright flush --spool ${this.cfg.spoolDir}` +
               ' (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)',
           );
       } else if (!this.cfg.quiet) {

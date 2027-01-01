@@ -75,47 +75,58 @@ public static class FastProofContext
 
     public static void Attach(string name, byte[] body, string contentType = "application/octet-stream")
     {
-        if (Attempt.Current is { Ended: false } a)
+        if (body != null)
         {
-            lock (a.Lock)
-            {
-                a.Files.Add(new FileRef { Name = name, ContentType = contentType, Body = body });
-            }
+            Add(() => new FileRef { Name = name ?? "attachment", ContentType = contentType ?? "application/octet-stream", Body = body });
         }
     }
 
+    private static void Add(Func<FileRef> file) => ReporterSession.Quietly(() =>
+    {
+        if (Attempt.Current is { Ended: false } a)
+        {
+            var f = file();
+            lock (a.Lock)
+            {
+                a.Files.Add(f);
+            }
+        }
+    });
+
     public static void Attach(string name, string text, string contentType = "text/plain") =>
-        Attach(name, new System.Text.UTF8Encoding(false).GetBytes(text), contentType);
+        Attach(name, text == null ? null! : new System.Text.UTF8Encoding(false).GetBytes(text), contentType);
 
     /// <summary>Attaches a file; it is hashed and uploaded in the background, so it must stay until the test ends.</summary>
     public static void AttachFile(string path, string? name = null, string? contentType = null)
     {
-        if (Attempt.Current is { Ended: false } a)
+        if (path != null)
         {
-            lock (a.Lock)
-            {
-                a.Files.Add(new FileRef { Name = name ?? System.IO.Path.GetFileName(path), ContentType = contentType ?? ContentTypes.For(path), Path = path });
-            }
+            Add(() => new FileRef { Name = name ?? System.IO.Path.GetFileName(path), ContentType = contentType ?? ContentTypes.For(path), Path = path });
         }
     }
 
     /// <summary>A live log line of the current attempt (level: trace, debug, info, warn, error).</summary>
     public static void Log(string message, string level = "info")
     {
-        if (Attempt.Current is { Ended: false } a && ReporterSession.Current is { } s)
+        ReporterSession.Quietly(() =>
         {
-            s.LogLine(a, level, "log", message);
-        }
+            if (message != null && Attempt.Current is { Ended: false } a && ReporterSession.Current is { } s)
+            {
+                s.LogLine(a, level ?? "info", "log", message);
+            }
+        });
     }
 
     private sealed class StepScope : IDisposable
     {
-        private readonly Attempt? _attempt;
-        private readonly StepNode? _node;
-        private readonly string _path = string.Empty;
+        private Attempt? _attempt;
+        private StepNode? _node;
+        private string _path = string.Empty;
         private bool _done;
 
-        public StepScope(string name)
+        public StepScope(string name) => ReporterSession.Quietly(() => Open(name ?? "step"));
+
+        private void Open(string name)
         {
             _attempt = Attempt.Current;
             if (_attempt == null || _attempt.Ended)
@@ -138,11 +149,13 @@ public static class FastProofContext
             if (_node != null)
             {
                 _node.Status = AttemptStatus.Failed;
-                _node.Error = e.Message;
+                _node.Error = Safe.MessageOf(e);
             }
         }
 
-        public void Dispose()
+        public void Dispose() => ReporterSession.Quietly(Close);
+
+        private void Close()
         {
             if (_done || _node == null || _attempt == null)
             {

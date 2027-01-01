@@ -174,7 +174,7 @@ def test_flush_sends_only_blobs_inside_the_session_that_match_their_name(tmp_pat
         assert fake.uploads == 1
         assert [a["body"] for a in fake.attachments.values()] == [good]
         assert out["results"] == 1
-        assert any("invalid project key" in e for e in out["errors"])
+        assert "file" in out["skipped"].values()
     assert (spool / "s2").exists()
 
 

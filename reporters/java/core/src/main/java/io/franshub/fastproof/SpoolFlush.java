@@ -22,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeMap;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -36,9 +37,20 @@ final class SpoolFlush {
     record Session(String id, Path dir, Map<String, Object> meta, boolean isPrivate) {
     }
 
-    /** {@code skipped}: sessions of the project left alone because this user did not record them for this server. */
-    record Result(int sessions, int results, int failed, int remaining, List<String> errors, int skipped) {
+    /** Sessions that can be sent and those left alone: the reason for each session id, the empty id for the whole directory. */
+    record Scan(List<Session> sessions, Map<String, String> skipped) {
     }
+
+    /** {@code skipped}: see {@link #skipLines}; {@code foreign}: sent sessions that were not recorded with this token. */
+    record Result(int sessions, int results, int failed, int remaining, List<String> errors, Map<String, String> skipped, int foreign) {
+    }
+
+    private static final Map<String, String> SKIPPED = Map.of(
+            "file", "a link, a special file or damaged; look at them and remove them",
+            "writable", "other users can change them; look at them, then send them with the flush command",
+            "server", "recorded for another FASTPROOF_URL, without one or by an older reporter; the flush command sends them",
+            "token", "recorded with another token; the flush command sends them",
+            "project", "recorded for another project; the flush command without FASTPROOF_PROJECT sends them");
 
     private final Http http;
     private final Config cfg;
@@ -49,34 +61,41 @@ final class SpoolFlush {
     }
 
     /**
-     * Sessions that can be sent now: ended, or left by a process that is gone. Links, special files and the files of
-     * other users are never read.
+     * Sessions that can be sent now (ended, or left by a process that is gone), and those left alone with the reason.
+     * Links, special files and the files of other users are never read.
      */
-    static List<Session> list(final Path root, final String exclude) {
+    static Scan scan(final Path root, final String exclude) {
         final List<Session> out = new ArrayList<>();
-        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            return out;
+        final Map<String, String> skipped = new TreeMap<>();
+        final List<Path> entries;
+        if (Files.isSymbolicLink(root)) {
+            skipped.put("", "link");
+            return new Scan(out, skipped);
         }
-        final List<Path> dirs = new ArrayList<>();
         try (Stream<Path> s = Files.list(root)) {
-            s.filter(PrivateFiles::ownDir).sorted(Comparator.comparing(p -> p.getFileName().toString())).forEach(dirs::add);
-        } catch (IOException e) {
-            return out;
+            entries = s.sorted(Comparator.comparing(p -> p.getFileName().toString())).toList();
+        } catch (NoSuchFileException e) {
+            return new Scan(out, skipped);
+        } catch (IOException | UncheckedIOException e) {
+            Path at = root.toAbsolutePath(); // the closest directory that keeps this user out
+            while (!Files.exists(at, LinkOption.NOFOLLOW_LINKS) && at.getParent() != null) {
+                at = at.getParent();
+            }
+            final Integer uid = PrivateFiles.otherOwner(at);
+            skipped.put("", uid == null ? "unreadable" : "unreadable:" + uid + ":" + at);
+            return new Scan(out, skipped);
         }
         final String host = hostName();
-        for (final Path d : dirs) {
+        for (final Path d : entries) {
             final String name = d.getFileName().toString();
             if (name.equals(exclude) || name.startsWith(".")) {
                 continue;
             }
-            final Map<String, Object> meta;
-            try {
-                meta = Json.object(Json.parse(PrivateFiles.read(d.resolve("meta.json"), MAX_META_BYTES)));
-            } catch (IOException | RuntimeException e) {
-                continue;
-            }
-            if (!(meta.get("v") instanceof Number v) || v.intValue() != 1 || !(meta.get("project") instanceof String)
-                    || !(Json.object(meta.get("launch")).get("externalId") instanceof String)) {
+            final Map<String, Object> meta = meta(d);
+            if (meta == null) {
+                if (!nothingRecorded(d)) {
+                    skipped.put(name, reason(d));
+                }
                 continue;
             }
             final long pid = meta.get("pid") instanceof Number n ? n.longValue() : 0;
@@ -86,6 +105,56 @@ final class SpoolFlush {
                 out.add(new Session(name, d, meta, PrivateFiles.isPrivate(d) && PrivateFiles.isPrivate(d.resolve("meta.json"))));
             }
         }
+        return new Scan(out, skipped);
+    }
+
+    /** The description of a well-formed session, else {@code null}. */
+    private static Map<String, Object> meta(final Path d) {
+        if (!PrivateFiles.ownDir(d)) {
+            return null;
+        }
+        try {
+            final Map<String, Object> meta = Json.object(Json.parse(PrivateFiles.read(d.resolve("meta.json"), MAX_META_BYTES)));
+            return meta.get("v") instanceof Number v && v.intValue() == 1 && meta.get("project") instanceof String p && Config.validProject(p)
+                    && Json.object(meta.get("launch")).get("externalId") instanceof String ? meta : null;
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Why an entry that cannot be used is left alone. */
+    private static String reason(final Path p) {
+        final Integer uid = PrivateFiles.otherOwner(p);
+        return uid == null ? "file" : "owner:" + uid;
+    }
+
+    /** A plain file, or a session that another process is making or removing right now. */
+    private static boolean nothingRecorded(final Path d) {
+        if (!Files.exists(d, LinkOption.NOFOLLOW_LINKS) || Files.isRegularFile(d, LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        return Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS) && Files.isReadable(d) && Files.isExecutable(d)
+                && !Files.exists(d.resolve("meta.json"), LinkOption.NOFOLLOW_LINKS) && !Files.exists(d.resolve("results.ndjson"), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    /** One line for each reason: how many sessions stay in the spool, why, and what to do. */
+    static List<String> skipLines(final Path root, final Map<String, String> skipped) {
+        final Map<String, List<String>> groups = new TreeMap<>();
+        skipped.forEach((id, why) -> groups.computeIfAbsent(why, k -> new ArrayList<>()).add(id));
+        final List<String> out = new ArrayList<>();
+        groups.forEach((why, ids) -> {
+            final String[] p = why.split(":", 3);
+            final String owned = p.length < 2 ? "" : "owned by user " + p[1] + ", this is user " + PrivateFiles.me() + "; run the flush command as user "
+                    + p[1] + ", or give the files to this user first (chown -R " + PrivateFiles.me() + " " + (p.length > 2 ? p[2] : root) + ")";
+            switch (p[0]) {
+                case "link" -> out.add("saved sessions are not sent: " + root + " is a link; set FASTPROOF_SPOOL_DIR to the real directory");
+                case "unreadable" -> out.add("saved sessions are not sent: " + root + " cannot be read: "
+                        + (owned.isEmpty() ? "check its access rights" : owned));
+                default -> out.add(ids.size() + " saved session" + (ids.size() > 1 ? "s" : "") + " in " + root + " not sent"
+                        + (p[0].equals("file") ? " (" + String.join(", ", ids.subList(0, Math.min(3, ids.size()))) + (ids.size() > 3 ? ", ..." : "") + ")" : "")
+                        + ": " + (p[0].equals("owner") ? owned : SKIPPED.get(p[0])));
+            }
+        });
         return out;
     }
 
@@ -110,31 +179,38 @@ final class SpoolFlush {
     }
 
     /**
-     * With {@code server} (see {@link Safe#serverId}) only sessions that this user recorded for that server are sent,
-     * the rule for sending without being asked; {@code own} is the session of this process.
+     * With {@code server} (see {@link Safe#serverId}) only private sessions recorded for that server with the
+     * token of this run are sent, the rule for sending without being asked; {@code own} is the session of this process.
      */
     Result run(final Path root, final String exclude, final long deadlineMs, final String project, final String server, final String own) {
-        int skipped = 0;
+        final Scan scan = scan(root, exclude);
+        final Map<String, String> skipped = scan.skipped();
+        int foreign = 0;
         int sessions = 0;
         int results = 0;
         int failed = 0;
         int remaining = 0;
         final List<String> errors = new ArrayList<>();
-        for (final Session s : list(root, exclude)) {
+        for (final Session s : scan.sessions()) {
             try {
                 final String sessionProject = String.valueOf(s.meta().get("project"));
                 if (project != null && !project.isEmpty() && !project.equals(sessionProject)) {
-                    continue;
-                }
-                if (!Config.validProject(sessionProject)) {
-                    errors.add("session " + s.id() + ": not a valid project key; skipped");
+                    skipped.put(s.id(), "project");
                     continue;
                 }
                 final Path resultsFile = s.dir().resolve("results.ndjson");
-                if (server != null && !s.id().equals(own) && !(s.isPrivate() && server.equals(s.meta().get("server"))
-                        && (PrivateFiles.isPrivate(resultsFile) || Files.notExists(resultsFile, LinkOption.NOFOLLOW_LINKS)))) {
-                    skipped++;
-                    continue;
+                final String bound = s.meta().get("server") instanceof String b ? b : "";
+                final boolean signed = (s.meta().get("mac") instanceof String m ? m : "").equals(
+                        Safe.sessionMac(cfg.token, bound, sessionProject, s.id(), Json.object(s.meta().get("launch")).get("externalId")));
+                if (server != null && !s.id().equals(own)) {
+                    final boolean isPrivate = s.isPrivate()
+                            && (PrivateFiles.isPrivate(resultsFile) || Files.notExists(resultsFile, LinkOption.NOFOLLOW_LINKS));
+                    final String why = PrivateFiles.otherOwner(s.dir()) != null ? reason(s.dir())
+                            : !isPrivate ? "writable" : !server.equals(bound) ? "server" : signed ? null : "token";
+                    if (why != null) {
+                        skipped.put(s.id(), why);
+                        continue;
+                    }
                 }
                 final List<String> lines = new ArrayList<>();
                 try {
@@ -146,7 +222,8 @@ final class SpoolFlush {
                 } catch (NoSuchFileException e) {
                     // an empty session is only cleaned up
                 } catch (IOException e) {
-                    errors.add("session " + s.id() + " skipped: results.ndjson: " + e.getMessage());
+                    skipped.put(s.id(), reason(resultsFile));
+                    errors.add("session " + s.id() + " not sent: results.ndjson: " + e.getMessage());
                     continue;
                 }
                 int done = 0;
@@ -195,7 +272,8 @@ final class SpoolFlush {
                                 final HttpRequest.BodyPublisher verified = verifiedBlob(file, sha);
                                 final Http.Resp up = http.post(sessionProject, "/" + Http.segment(launchId) + "/attachments",
                                         String.valueOf(blob.get("contentType")), verified,
-                                        Map.of("X-FastProof-Attachment-Name", Client.headerValue(String.valueOf(blob.get("name")))), 2);
+                                        Map.of("X-FastProof-Attachment-Name", Client.headerValue(String.valueOf(blob.get("name")))), 2,
+                                        Http.attachmentTimeout(verified.contentLength()));
                                 if (up.ok() && Json.object(up.body()).get("id") instanceof String id) {
                                     blobIds.put(sha, id);
                                 } else if (up.retryable()) {
@@ -248,14 +326,16 @@ final class SpoolFlush {
                     }
                     delete(s.dir());
                     sessions++;
+                    foreign += signed ? 0 : 1;
                 } else {
                     remaining += Math.max(0, lines.size() - done);
                 }
             } catch (RuntimeException e) {
-                errors.add("session " + s.id() + " skipped: " + e);
+                skipped.put(s.id(), "file");
+                errors.add("session " + s.id() + " not sent: " + Safe.printable(e));
             }
         }
-        return new Result(sessions, results, failed, remaining, errors, skipped);
+        return new Result(sessions, results, failed, remaining, errors, skipped, foreign);
     }
 
     /** One spool line; empty when it is not JSON. */

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 
 /** Longest line printed to the CI log. */
 const MAX_LINE = 2000;
@@ -21,9 +21,15 @@ export function printable(v: unknown, max = MAX_LINE): string {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 }
 
-/** Wraps a line printer so that every line is {@link printable}. */
+/** Wraps a line printer so that every line is {@link printable}; a printer that fails does not reach the tests. */
 export function safeOut(out: (line: string) => void): (line: string) => void {
-  return (line) => out(printable(line));
+  return (line) => {
+    try {
+      out(printable(line));
+    } catch {
+      /* a closed output */
+    }
+  };
 }
 
 /** An address without user info, query and fragment; other text (`git@host:path`) stays as it is. */
@@ -46,6 +52,14 @@ export function serverId(url: string): string {
     id = `${scheme}://${host}${m[3]!}`;
   }
   return createHash('sha256').update(id).digest('hex');
+}
+
+/** Ties a spool session to the token of the run that recorded it; `undefined` without a token. */
+export function sessionMac(
+  token: string, server: string, project: string, sessionId: string, externalId: string,
+): string | undefined {
+  if (!token) return undefined;
+  return createHmac('sha256', token).update(['fastproof-spool-1', server, project, sessionId, externalId].join('\n')).digest('hex');
 }
 
 /** A warning for a token that would travel over plain `http://` to another machine. */

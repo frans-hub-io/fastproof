@@ -56,7 +56,12 @@ public final class FastProofListener implements TestLifecycleListener, StepLifec
             synchronized (INIT) {
                 s = state;
                 if (s == null) {
-                    s = create(System.getenv(), Path.of("").toAbsolutePath(), System.err);
+                    try {
+                        s = create(System.getenv(), Path.of("").toAbsolutePath(), System.err);
+                    } catch (RuntimeException | Error e) {
+                        Safe.lines(System.err).println("[fastproof] reporting is off: " + Safe.printable(e));
+                        s = new State(null, null, "");
+                    }
                     state = s;
                 }
             }
@@ -88,8 +93,8 @@ public final class FastProofListener implements TestLifecycleListener, StepLifec
         if (sum.spooled() > 0) {
             err.println("[fastproof] " + sum.sent() + " results sent, " + sum.spooled() + " saved to " + sum.spoolDir()
                     + (sum.offlineReason().isEmpty() ? "" : " (" + sum.offlineReason() + ")"));
-            err.println("[fastproof] the next run of a FastProof reporter sends them, or now: npx fastproof-playwright flush --spool "
-                    + s.cfg.spoolDir + " (or python -m pytest_fastproof flush --spool ...)");
+            err.println("[fastproof] send them with: java -jar fastproof-core.jar flush --spool " + s.cfg.spoolDir
+                    + " (or npx fastproof-playwright flush, or python -m pytest_fastproof flush)");
         } else if (!s.cfg.quiet) {
             err.println("[fastproof] " + (sum.launchNumber() == null ? "launch" : "launch #" + sum.launchNumber()) + ": "
                     + sum.sent() + " results, " + sum.attachments() + " attachments sent");
@@ -100,11 +105,7 @@ public final class FastProofListener implements TestLifecycleListener, StepLifec
     }
 
     private static void guard(final State s, final Runnable r) {
-        try {
-            r.run();
-        } catch (RuntimeException | LinkageError e) {
-            s.client.warnOnce("hook:" + e.getClass().getSimpleName(), "reporter error (ignored): " + e);
-        }
+        s.client.quietly(r);
     }
 
     private static String key(final TestResult r) {
@@ -172,7 +173,9 @@ public final class FastProofListener implements TestLifecycleListener, StepLifec
         if (s == null) {
             return;
         }
-        guard(s, () -> written(s, result));
+        if (!s.client.quietly(() -> written(s, result))) {
+            s.client.lost();
+        }
     }
 
     private static void written(final State s, final TestResult r) {

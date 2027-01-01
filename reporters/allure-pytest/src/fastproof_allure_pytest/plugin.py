@@ -28,7 +28,7 @@ import allure_commons
 from pytest_fastproof.client import Client, cut
 from pytest_fastproof.config import Config
 from pytest_fastproof.files import write_staged
-from pytest_fastproof.plugin import _resolve, add_trace_source
+from pytest_fastproof.plugin import MAX_KEPT, _resolve, add_trace_source, flush_hint
 from pytest_fastproof.plugin import current_trace as shared_trace
 from pytest_fastproof.safe import printable
 from pytest_fastproof.trace import TraceContext
@@ -145,6 +145,7 @@ class Enhancer:
         self.summary: Optional[Dict[str, Any]] = None
         self.trace_label = True
         self.missing = 0
+        self.kept = 0
 
     def setup(self) -> None:
         config = self.config
@@ -265,7 +266,18 @@ class Enhancer:
         if body is not None:
             data = body.encode("utf-8") if isinstance(body, str) else bytes(body)
             sha = hashlib.sha256(data).hexdigest()
-            source = write_staged(self.cfg.spool_dir, self.staging, sha, data)
+            try:
+                source = write_staged(self.cfg.spool_dir, self.staging, sha, data)
+            except OSError as e:
+                keep = self.kept + len(data) <= MAX_KEPT
+                self.client.warn_once(
+                    "attach", f"cannot write attachments to {self.cfg.spool_dir}: {e}; "
+                    + ("they are kept in memory" if keep else f"attachment {file_name} is left out"),
+                )
+                if keep:
+                    self.kept += len(data)
+                    self.uploads[file_name] = {"body": data}
+                return
         if source:
             self.uploads[file_name] = {"path": os.path.abspath(source)}
 
@@ -411,10 +423,7 @@ class EnhancerPlugin:
         if s["spooled"]:
             reason = f" ({s['offlineReason']})" if s.get("offlineReason") else ""
             line(f"[fastproof] {s['sent']} results sent, {s['spooled']} saved to {s['spoolDir']}{reason}")
-            line(
-                f"[fastproof] the next run sends them, or now: python -m pytest_fastproof flush --spool {e.cfg.spool_dir}"
-                " (with FASTPROOF_URL, FASTPROOF_TOKEN and FASTPROOF_PROJECT set)"
-            )
+            line(f"[fastproof] {flush_hint(e.cfg)}")
         elif not e.cfg.quiet:
             line(f"[fastproof] {where}: {s['sent']} results, {s['attachments']} attachments sent")
         if s["lost"]:

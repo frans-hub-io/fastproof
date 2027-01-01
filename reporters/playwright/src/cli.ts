@@ -2,7 +2,7 @@
 import { Api } from './api';
 import { resolveConfig } from './config';
 import { plainHttpWarning, printable } from './safe';
-import { PROJECT_KEY, flushSpool, listSessions } from './spool';
+import { flushSpool, scanSessions, skipLines, type Skipped } from './spool';
 
 const USAGE = `usage: fastproof-playwright flush [--spool DIR] [--timeout SECONDS]
        fastproof-playwright list [--spool DIR]
@@ -23,11 +23,16 @@ async function main(argv: string[]): Promise<number> {
     return cmd === undefined || cmd === '--help' || cmd === '-h' ? 0 : 2;
   }
   const cfg = resolveConfig(opts.spool ? { spoolDir: opts.spool } : {});
+  const report = (skipped: Skipped) => {
+    for (const line of skipLines(cfg.spoolDir, skipped)) process.stderr.write(`${printable(line)}\n`);
+  };
   if (cmd === 'list') {
-    for (const s of listSessions(cfg.spoolDir))
+    const { sessions, skipped } = scanSessions(cfg.spoolDir);
+    for (const s of sessions)
       process.stdout.write(
         `${[s.id, s.meta.project, s.meta.launch.externalId].map((f) => printable(f, 300)).join('\t')}\t${s.meta.ended ? 'ended' : 'interrupted'}\n`,
       );
+    report(skipped);
     return 0;
   }
   if (!cfg.url) {
@@ -36,25 +41,28 @@ async function main(argv: string[]): Promise<number> {
   }
   const warning = plainHttpWarning(cfg.url, cfg.token);
   if (warning) process.stderr.write(`${warning}\n`);
-  const projects = cfg.project
-    ? [cfg.project]
-    : [...new Set(listSessions(cfg.spoolDir).map((s) => s.meta.project).filter((p): p is string => typeof p === 'string' && PROJECT_KEY.test(p)))].sort();
+  const { sessions, skipped } = scanSessions(cfg.spoolDir);
+  const projects = cfg.project ? [cfg.project] : [...new Set(sessions.map((s) => s.meta.project))].sort();
   const timeout = Number(opts.timeout ?? '600');
   const deadline = Date.now() + (Number.isFinite(timeout) ? timeout : 600) * 1000;
-  const r = { sessions: 0, results: 0, failed: 0, remaining: 0, errors: [] as string[] };
+  const r = { sessions: 0, results: 0, failed: 0, remaining: 0, foreign: 0, errors: [] as string[] };
   for (const project of projects) {
     const api = new Api(cfg.url, cfg.token, project, cfg.requestTimeoutMs);
     api.http.setDeadline(deadline);
-    const one = await flushSpool(api, cfg.spoolDir, { deadline, project });
+    const one = await flushSpool(api, cfg.spoolDir, { deadline, project, token: cfg.token });
     r.sessions += one.sessions;
     r.results += one.results;
     r.failed += one.failed;
     r.remaining += one.remaining;
+    r.foreign += one.foreign;
     r.errors.push(...one.errors);
+    for (const [id, reason] of one.skipped) if (cfg.project || reason !== 'project') skipped.set(id, reason);
   }
   process.stdout.write(`sent ${r.results} results from ${r.sessions} sessions; ${r.remaining} left, ${r.failed} rejected\n`);
   for (const e of r.errors.slice(0, 5)) process.stderr.write(`  ${printable(e, 500)}\n`);
-  return r.remaining ? 1 : 0;
+  if (r.foreign) process.stderr.write(`${r.foreign} of the sent sessions were recorded without this token\n`);
+  report(skipped);
+  return r.remaining || skipped.size ? 1 : 0;
 }
 
 main(process.argv.slice(2)).then(

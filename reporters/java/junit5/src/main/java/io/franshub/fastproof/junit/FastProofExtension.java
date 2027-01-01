@@ -33,6 +33,14 @@ public final class FastProofExtension implements InvocationInterceptor {
         return invocation.proceed();
     }
 
+    private static String text(final Object v) {
+        try {
+            return v instanceof Object[] arr ? Arrays.deepToString(arr) : String.valueOf(v);
+        } catch (RuntimeException | Error e) {
+            return v.getClass().getName();
+        }
+    }
+
     private static void arguments(final ReflectiveInvocationContext<Method> ctx) {
         try {
             final Attempt a = Attempt.current();
@@ -44,11 +52,10 @@ public final class FastProofExtension implements InvocationInterceptor {
             final List<String[]> params = new ArrayList<>();
             for (int i = 0; i < ctx.getArguments().size(); i++) {
                 final Object v = ctx.getArguments().get(i);
-                final String value = v instanceof Object[] arr ? Arrays.deepToString(arr) : String.valueOf(v);
-                params.add(new String[] {i < names.length ? names[i].getName() : "arg" + i, value});
+                params.add(new String[] {i < names.length ? names[i].getName() : "arg" + i, text(v)});
             }
             a.replaceParameters(params);
-        } catch (RuntimeException | LinkageError e) {
+        } catch (RuntimeException | Error e) {
             // naming parameters must never reach the test
         }
     }

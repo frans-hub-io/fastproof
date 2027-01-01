@@ -17,11 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
-from .api import Api, ApiError, VERSION
+from .api import Api, ApiError, VERSION, attachment_timeout
 from .config import Config
+from .files import tighten_root
 from .mask import Masker
-from .safe import plain_http_warning, printable, server_id, upload_target
-from .spool import BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flush_spool
+from .safe import plain_http_warning, printable, server_id, session_mac, upload_target
+from .spool import BLOB_PREFIX, SPOOL_VERSION, SpoolSession, flush_spool, skip_lines
 
 MAX_LOG_MESSAGE = 64 * 1024
 MAX_QUEUED_LOGS = 20000
@@ -61,8 +62,7 @@ class Client:
     def __init__(self, cfg: Config, role: str = "reporter", out: Optional[Callable[[str], None]] = None) -> None:
         self.cfg = cfg
         self.role = role
-        write = out or (lambda m: sys.stderr.write(m + "\n"))
-        self._out = lambda m: write(printable(m))
+        self._write = out or (lambda m: sys.stderr.write(m + "\n"))
         self.server = server_id(cfg.url) if cfg.url else ""
         self.api = Api(cfg.url, cfg.token, cfg.project, cfg.request_timeout)
         self.masker = Masker(cfg.secret_env, cfg.secret_values, cfg.secret_patterns, cfg.env)
@@ -90,6 +90,7 @@ class Client:
         self.stats = {"sent": 0, "lost": 0, "attachments": 0, "dropped_logs": 0}
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         self.session_id = f"{stamp}-{os.getpid()}-{secrets.token_hex(4)}"
+        mac = session_mac(cfg.token, self.server, cfg.project, self.session_id, cfg.launch.get("externalId", ""))
         self.spool = SpoolSession(
             cfg.spool_dir,
             self.session_id,
@@ -102,10 +103,17 @@ class Client:
                 "createdAt": datetime.now(timezone.utc).isoformat(),
                 "pid": os.getpid(),
                 "host": socket.gethostname(),
+                **({"mac": mac} if mac else {}),
             },
             cfg.spool_max_bytes,
         )
         self._old_spool: Optional[threading.Thread] = None
+
+    def _out(self, msg: str) -> None:
+        try:
+            self._write(printable(msg))
+        except Exception:
+            pass  # a closed or full output must not reach the tests
 
     def info(self, msg: str) -> None:
         if not self.cfg.quiet:
@@ -118,6 +126,10 @@ class Client:
         self._out(f"[fastproof] {self.masker.mask(msg)}")
 
     def start(self, flush_old: bool = True) -> None:
+        if self.role != "worker":
+            notice = tighten_root(self.cfg.spool_dir)
+            if notice:
+                self.warn_once("spool-dir", notice)
         if self.offline:
             return
         warning = plain_http_warning(self.cfg.url, self.cfg.token)
@@ -135,16 +147,13 @@ class Client:
             return
         try:
             r = flush_spool(
-                self.api, self.cfg.spool_dir, exclude=self.session_id, project=self.cfg.project, server=self.server
+                self.api, self.cfg.spool_dir, exclude=self.session_id, project=self.cfg.project, server=self.server,
+                token=self.cfg.token,
             )
         except Exception:
             return
-        if r["skipped"]:
-            self.warn_once(
-                "skipped",
-                f"{r['skipped']} saved sessions in {self.cfg.spool_dir} were not recorded by this user for this server"
-                " and stay there; the flush command sends them",
-            )
+        for line in skip_lines(self.cfg.spool_dir, r["skipped"]):
+            self.warn_once(line, line)
         if r["sessions"]:
             self.info(f"sent {r['results']} results left by earlier runs from {self.cfg.spool_dir}")
 
@@ -334,7 +343,7 @@ class Client:
             return None
         status = self.api.put_presigned(
             target[0], target[1], p["size"], path=p["path"], body=p["body"],
-            timeout=120.0 + p["size"] / (512 * 1024),
+            timeout=attachment_timeout(p["size"]),
         )
         if status == 0:
             self._direct_off = "the S3 store is not reachable"
@@ -415,10 +424,9 @@ class Client:
                 kept.append({"sha256": b["sha256"], "name": b["name"], "contentType": b["contentType"], "size": b["size"]})
                 refs.append({"id": BLOB_PREFIX + b["sha256"], "name": b["name"], "contentType": b["contentType"]})
         r = dict(result, attachments=refs)
-        if not self.spool.append({"v": SPOOL_VERSION, "result": r, "blobs": kept}):
-            self.stats["lost"] += 1
-            if self.spool.error:
-                self.warn_once("spool", f"cannot write to {self.cfg.spool_dir}: {self.spool.error}")
+        self.spool.append({"v": SPOOL_VERSION, "result": r, "blobs": kept})
+        if self.spool.error:
+            self.warn_once("spool", f"cannot write to {self.cfg.spool_dir}: {self.spool.error}")
 
     def _loop(self) -> None:
         while True:
@@ -588,7 +596,7 @@ class Client:
                     try:
                         r = flush_spool(
                             self.api, self.cfg.spool_dir, deadline=deadline, project=self.cfg.project, server=self.server,
-                            own=self.session_id,
+                            own=self.session_id, token=self.cfg.token,
                         )
                         self.stats["sent"] += r["results"]
                     except Exception:

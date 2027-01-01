@@ -104,7 +104,8 @@ pub fn identity_encoding(req: &Request) -> ApiResult<()> {
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches/{id}/uploads", tag = "uploads", operation_id = "uploads_create",
     description = "Uploads a report archive into a launch. A caller without `cases:sync` makes the launch untrusted for \
-        code sync, and may upload into a finished launch only if it created it (else 409 `launch_finished`).",
+        code sync, and may upload into a finished launch only if it created it (else 409 `launch_finished`). \
+        A launch that a caller with `cases:sync` started takes uploads only from such callers (409 `launch_trusted`).",
     params(("key" = String, Path), ("id" = Uuid, Path), UploadQuery),
     request_body(description = "zip, tar, tar.gz, a JSON or XML report as the raw body (any content type), or multipart/form-data with a `file` part",
         content((inline(super::wire::Binary) = "application/octet-stream"), (inline(super::wire::UploadForm) = "multipart/form-data"),

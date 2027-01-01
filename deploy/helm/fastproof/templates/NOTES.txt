@@ -4,6 +4,9 @@ Service: {{ include "fastproof.fullname" . }} (http {{ .Values.service.port }}, 
 {{- with .Values.publicUrl }}
 Public URL: {{ . }}
 {{- end }}
+{{- if include "fastproof.traceViewerHost" . }}
+Trace viewer: {{ .Values.traceViewer.url }} (the host name needs DNS and a certificate like the public URL)
+{{- end }}
 
 Try it locally:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "fastproof.fullname" . }} 8080:{{ .Values.service.port }}

@@ -27,7 +27,6 @@ const proxy =
     ? {
         '/api': { target: backend, changeOrigin: false },
         '/auth': { target: backend, changeOrigin: false },
-        '/trace': { target: backend, changeOrigin: false },
       }
     : undefined;
 

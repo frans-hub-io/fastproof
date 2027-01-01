@@ -277,6 +277,12 @@ host of `url`; a launch that names another repository gets a failed delivery ("i
 no API call. The status is `success`, `failed`/`failure` when the gate failed, and `running`/`pending` while
 it is pending.
 
+When tokens with `cases:sync` report for a protected branch, a launch of a token without it sets no status on that
+branch or its commits: the delivery fails with the reason, and the comment is posted anyway. FastProof asks the
+provider for the branches of the commit (GitLab names all of them, GitHub those with the commit as their newest); the
+token needs to read the repository for that. See
+[Pipelines of merge requests](../operations/security.md#pipelines-of-merge-requests).
+
 The token is sent as `Authorization: Bearer` (GitLab accepts its access tokens that way) and API calls do not
 follow redirects. Text taken from launches (launch and test names) is escaped in the comment, so it cannot
 add links, images, mentions, references or HTML.

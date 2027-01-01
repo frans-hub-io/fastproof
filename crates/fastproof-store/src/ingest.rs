@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use fastproof_model::text::clean_title;
+use fastproof_model::time;
 use fastproof_model::{
     AttachmentRef, AttemptKey, BoundedText, Container, Description, Label, Link, Parameter,
     ParameterMode, ParsedResult, SourceFormat, Stage, Status, Step, group_attempts,
@@ -368,11 +370,25 @@ pub fn status_text(r: &ParsedResult) -> &'static str {
     }
 }
 
+/// Steps as people see them: titles on one line, durations within their range.
+fn shown_steps(steps: &[Step]) -> Vec<Step> {
+    let mut out = steps.to_vec();
+    fn walk(steps: &mut [Step]) {
+        for s in steps {
+            s.name = clean_title(&s.name);
+            s.duration_ms = s.duration_ms.and_then(time::duration);
+            walk(&mut s.steps);
+        }
+    }
+    walk(&mut out);
+    out
+}
+
 fn duration(r: &ParsedResult) -> Option<i64> {
-    r.duration_ms.or(match (r.start, r.stop) {
-        (Some(a), Some(b)) if b >= a => Some(b - a),
-        _ => None,
-    })
+    match r.duration_ms {
+        Some(d) => time::duration(d),
+        None => r.start.zip(r.stop).and_then(|(a, b)| time::span(a, b)),
+    }
 }
 
 /// series id, attempt id, status, start, seq
@@ -1039,7 +1055,7 @@ pub async fn persist_attempts_mode(
         tc_ids.push(Uuid::now_v7());
         tc_hashes.push(no_nul(&id.test_case_hash));
         tc_full.push(no_nul(&id.full_name));
-        tc_display.push(no_nul(&id.display_name));
+        tc_display.push(clean_title(&no_nul(&id.display_name)));
         tc_file.push(opt_no_nul(id.source.file.as_deref()));
         tc_line.push(id.source.line.map(|l| l.min(i32::MAX as u32) as i32));
         tc_code.push(opt_no_nul(id.source.code_ref.as_deref()));
@@ -1325,7 +1341,7 @@ pub async fn persist_attempts_mode(
         a_steps.push(if r.steps.is_empty() {
             None
         } else {
-            Some(codec::encode(&r.steps)?)
+            Some(codec::encode(&shown_steps(&r.steps))?)
         });
         a_logs.push(if r.stdout.is_none() && r.stderr.is_none() {
             None
@@ -1521,7 +1537,7 @@ pub async fn persist_attempts_mode(
             full.0.push(result_id);
             full.1.push(test_case_id);
             full.2.push(series_id);
-            full.3.push(no_nul(&r.name));
+            full.3.push(clean_title(&no_nul(&r.name)));
             full.4.push(no_nul(&r.full_name));
             full.5
                 .push(json_no_nul(serde_json::to_value(suite_path(r))?));

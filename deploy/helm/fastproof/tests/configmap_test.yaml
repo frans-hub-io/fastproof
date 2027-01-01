@@ -121,3 +121,40 @@ tests:
       - equal:
           path: data.FASTPROOF_RP_MAX_INFLIGHT
           value: "64"
+
+  - it: has no trace viewer and keeps trusted launches apart by default
+    documentIndex: 0
+    asserts:
+      - notExists:
+          path: data.FASTPROOF_TRACE_VIEWER_URL
+      - notExists:
+          path: data.FASTPROOF_LAUNCH_TRUST
+
+  - it: gives the trace viewer a host of its own
+    documentIndex: 0
+    set:
+      publicUrl: https://fastproof.example.com
+      traceViewer.url: https://fastproof-traces.example.com
+      server.launchTrust: "off"
+    asserts:
+      - equal:
+          path: data.FASTPROOF_TRACE_VIEWER_URL
+          value: https://fastproof-traces.example.com
+      - equal:
+          path: data.FASTPROOF_LAUNCH_TRUST
+          value: "off"
+
+  - it: refuses a trace viewer on the host of the application
+    set:
+      publicUrl: https://fastproof.example.com
+      traceViewer.url: https://fastproof.example.com:8443
+    asserts:
+      - failedTemplate:
+          errorPattern: "traceViewer.url must have another host name than publicUrl"
+
+  - it: refuses a trace viewer without a public URL
+    set:
+      traceViewer.url: https://fastproof-traces.example.com
+    asserts:
+      - failedTemplate:
+          errorPattern: "traceViewer.url needs publicUrl"

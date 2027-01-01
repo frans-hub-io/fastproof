@@ -88,43 +88,38 @@ pub fn top_boxes(r: &mut BufReader<File>, len: u64, limits: &Limits) -> Result<V
     Ok(out)
 }
 
-/// A child box: type, start, header length and end, relative to its parent's payload.
-type Child = ([u8; 4], usize, usize, usize);
+/// A child box: type, header length and end, relative to its parent's payload.
+type Child = ([u8; 4], usize, usize);
 
 /// Visitor of chunk-offset tables.
 type TableFn<'a> = dyn FnMut(&[u8; 4], &mut [u8]) -> Result<(), Error> + 'a;
 
-/// Children of a box payload in memory: `(type, start, header length, end)` relative to `buf`.
-fn children(buf: &[u8]) -> Result<Vec<Child>, Error> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < buf.len() {
-        if buf.len() - pos < 8 {
-            return Err(Error::invalid("box header exceeds its parent"));
-        }
-        let size32 = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]);
-        let kind = [buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]];
-        let (size, header) = match size32 {
-            0 => (buf.len() - pos, 8),
-            1 => {
-                if buf.len() - pos < 16 {
-                    return Err(Error::invalid("box header exceeds its parent"));
-                }
-                let mut b = [0u8; 8];
-                b.copy_from_slice(&buf[pos + 8..pos + 16]);
-                let s = usize::try_from(u64::from_be_bytes(b))
-                    .map_err(|_| Error::invalid("box size overflows"))?;
-                (s, 16)
-            }
-            n => (n as usize, 8),
-        };
-        if size < header || size > buf.len() - pos {
-            return Err(Error::invalid("box exceeds its parent"));
-        }
-        out.push((kind, pos, header, pos + size));
-        pos += size;
+/// The child box at `pos` (inside `buf`, the payload of its parent). Boxes are read one by one
+/// and never listed: a small `moov` can hold millions of them.
+fn child_at(buf: &[u8], pos: usize) -> Result<Child, Error> {
+    if buf.len() - pos < 8 {
+        return Err(Error::invalid("box header exceeds its parent"));
     }
-    Ok(out)
+    let size32 = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]);
+    let kind = [buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]];
+    let (size, header) = match size32 {
+        0 => (buf.len() - pos, 8),
+        1 => {
+            if buf.len() - pos < 16 {
+                return Err(Error::invalid("box header exceeds its parent"));
+            }
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&buf[pos + 8..pos + 16]);
+            let s = usize::try_from(u64::from_be_bytes(b))
+                .map_err(|_| Error::invalid("box size overflows"))?;
+            (s, 16)
+        }
+        n => (n as usize, 8),
+    };
+    if size < header || size > buf.len() - pos {
+        return Err(Error::invalid("box exceeds its parent"));
+    }
+    Ok((kind, header, pos + size))
 }
 
 /// Calls `f` for every chunk-offset table (`stco` with 4-byte, `co64` with 8-byte entries)
@@ -138,7 +133,9 @@ fn offset_tables(
     if depth > MAX_DEPTH {
         return Err(Error::limit("boxes nested too deeply"));
     }
-    for (kind, start, header, end) in children(buf)? {
+    let mut start = 0usize;
+    while start < buf.len() {
+        let (kind, header, end) = child_at(buf, start)?;
         *boxes += 1;
         if *boxes > MAX_BOXES {
             return Err(Error::limit("too many boxes"));
@@ -157,6 +154,7 @@ fn offset_tables(
             k if CONTAINERS.contains(&k) => offset_tables(payload, depth + 1, boxes, f)?,
             _ => {}
         }
+        start = end;
     }
     Ok(())
 }

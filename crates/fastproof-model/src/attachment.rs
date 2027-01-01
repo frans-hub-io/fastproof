@@ -118,12 +118,14 @@ pub struct AttachmentRef {
 }
 
 impl AttachmentRef {
+    /// A reference; `name` is kept on one line without format characters
+    /// ([`crate::text::clean_file_label`]).
     pub fn new(
         name: impl Into<String>,
         source: impl Into<String>,
         content_type: Option<String>,
     ) -> Self {
-        let name = name.into();
+        let name = crate::text::clean_file_label(&name.into());
         let source = source.into();
         let kind = AttachmentKind::infer(content_type.as_deref(), &source);
         AttachmentRef {

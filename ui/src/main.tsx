@@ -8,11 +8,13 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { installTokenAuth } from './lib/authToken';
+import { removeOldTraceWorker } from './lib/oldTraceWorker';
 import { installPrintLight } from './lib/printLight';
 import { setNonce } from 'get-nonce';
 import { cspNonce } from './lib/cspNonce';
 
 async function boot(): Promise<void> {
+  await removeOldTraceWorker();
   applyInitialColorScheme();
   installTokenAuth();
   installPrintLight();

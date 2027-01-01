@@ -270,7 +270,8 @@ pub async fn prepare_reports(
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches/{id}/results", tag = "results", operation_id = "results_ingest",
     params(("key" = String, Path), ("id" = Uuid, Path)),
     description = "Adds results to a launch. A caller without `cases:sync` makes the launch untrusted for code sync, \
-        and may add to a finished launch only if it created it (else 409 `launch_finished`).",
+        and may add to a finished launch only if it created it (else 409 `launch_finished`). \
+        A launch that a caller with `cases:sync` started takes results only from such callers (409 `launch_trusted`).",
     request_body(description = "One ReportResult, a JSON array of them (`application/json`), or NDJSON with one ReportResult per line (`application/x-ndjson`, `application/ndjson` or `application/jsonl`), see schemas/fastproof-report-v1.json",
         content((super::wire::ResultsBody = "application/json"), (inline(super::wire::Ndjson) = "application/x-ndjson"),
             (inline(super::wire::Ndjson) = "application/ndjson"), (inline(super::wire::Ndjson) = "application/jsonl"))),
@@ -802,14 +803,9 @@ async fn baseline(s: &AppState, launch: &Launch) -> ApiResult<Baseline> {
     };
     let b = s
         .store
-        .baseline_launch(
-            launch.project_id,
-            branch,
-            crate::integrations::gates::env_of(launch),
-            launch.id,
-            launch.created_at,
-        )
-        .await?;
+        .comparison_launch(launch, branch, false)
+        .await?
+        .launch;
     Ok(Baseline {
         launch: b.map(|l| (l.id, l.created_at)),
     })

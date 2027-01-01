@@ -14,6 +14,8 @@ pub mod report;
 pub mod result;
 pub mod retry;
 pub mod status;
+pub mod text;
+pub mod time;
 
 pub use attachment::{AttachmentId, AttachmentKind, AttachmentRef};
 pub use fingerprint::{Fingerprint, fingerprint};

@@ -21,6 +21,7 @@ pub mod ingest;
 pub mod integrations;
 pub mod kafka_marks;
 pub mod launch_exports;
+pub mod launch_trust;
 pub mod launches;
 pub mod logs;
 pub mod maintenance;
@@ -181,6 +182,8 @@ pub struct Store {
     /// How long analysis waits at most for the writer to store results accepted in Kafka mode
     /// (see [`Launch::writer_pending`]).
     writer_wait: std::time::Duration,
+    /// Whether launches of callers with `cases:sync` are kept apart ([`launch_trust`]).
+    launch_trust: bool,
 }
 
 impl Store {
@@ -195,7 +198,19 @@ impl Store {
             tree_limits: (results::MAX_TREE_KEYS, results::MAX_TREE_NODES),
             rp_settle_bound: rp::DEFAULT_SETTLE_BOUND,
             writer_wait: kafka_marks::DEFAULT_WRITER_WAIT,
+            launch_trust: true,
         }
+    }
+
+    /// Turns the rules of [`launch_trust`] on or off (default on).
+    pub fn with_launch_trust(mut self, on: bool) -> Self {
+        self.launch_trust = on;
+        self
+    }
+
+    /// Whether the rules of [`launch_trust`] apply.
+    pub fn launch_trust(&self) -> bool {
+        self.launch_trust
     }
 
     /// Sets how long analysis waits at most for the results of ReportPortal agents of a

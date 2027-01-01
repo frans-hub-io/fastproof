@@ -58,3 +58,8 @@ export function groupAttachments(list: readonly Attachment[]): AttachmentEntry[]
     return parts.map((attachment) => ({ kind: 'single', attachment }));
   });
 }
+
+/** The command that shows a downloaded trace; the file name only when it is a zip name a shell reads as one word. */
+export function showTraceCommand(name: string): string {
+  return `npx playwright show-trace ${/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.zip$/i.test(name) ? name : 'trace.zip'}`;
+}

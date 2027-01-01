@@ -270,7 +270,7 @@ async fn mr_token_cannot_change_cases_through_a_trusted_launch() {
     assert_eq!(
         joined["id"],
         lid.as_str(),
-        "joining by externalId still works"
+        "a join only names the finished launch"
     );
     let evil = json!([
         result("PWNED by an MR pipeline", "shop.Cart#adds"),
@@ -338,33 +338,286 @@ async fn mr_token_cannot_change_cases_through_a_trusted_launch() {
         .post(&format!("{base}/launches/{lid2}/results"), &mr, evil)
         .await;
     assert_eq!(
-        st,
-        StatusCode::ACCEPTED,
-        "a running launch takes MR results: {b}"
+        (st, b["code"].as_str()),
+        (StatusCode::CONFLICT, Some("launch_trusted")),
+        "a running trusted launch refuses MR results: {b}"
     );
     let (st, b) = s
         .post(&format!("{base}/launches/{lid2}/finish"), &ci, json!({}))
         .await;
     assert!(st.is_success(), "{b}");
     let st3 = sync(&db).await;
+    assert_eq!(st3.created, 1, "the launch stays trusted: {st3:?}");
     assert_eq!(
-        (st3.created, st3.updated, st3.linked),
-        (0, 0, 0),
-        "a launch with an MR contributor is not trusted: {st3:?}"
+        case_names(&s, "mr").await.len(),
+        2,
+        "and only its own results became cases"
     );
-    assert_eq!(case_names(&s, "mr").await, vec!["adds an item"]);
-    let (st, u) = s
-        .get(
-            &format!("{base}/test-identities?unlinked=true"),
-            ADMIN_TOKEN,
+}
+
+fn junit_upload(s: &Server, path: &str, token: &str) -> reqwest::RequestBuilder {
+    s.req(Method::POST, path, Some(token))
+        .header("content-type", "application/xml")
+        .body("<testsuite name=\"x\"><testcase name=\"y\" classname=\"c\"/></testsuite>")
+}
+
+/// Every way into the launch of a caller with `cases:sync` is closed to callers without it while
+/// it runs; jobs with the same or an equal token share a launch as before; a trusted caller that
+/// joins an open launch of another kind of token closes it to them.
+#[tokio::test]
+async fn a_trusted_launch_takes_only_trusted_callers() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = mr_access_file(dir.path());
+    let s = Server::start_with(&db, &[("FASTPROOF_ACCESS_FILE", &file)]).await;
+    s.project("mr").await;
+    let ci = s.token("ci", "uploader", &["mr"]).await;
+    let ci2 = s.token("ci-2", "uploader", &["mr"]).await;
+    let mr = s.token("mr-pipeline", "mr-uploader", &["mr"]).await;
+    let mr2 = s.token("mr-pipeline-2", "mr-uploader", &["mr"]).await;
+    let base = "/api/v1/projects/mr";
+    let start =
+        |ext: &'static str| json!({"name": "ci", "externalId": ext, "vcs": {"branch": "main"}});
+    let one = json!([result("a", "t.A#a")]);
+
+    let (st, l) = s.post(&format!("{base}/launches"), &ci, start("p-1")).await;
+    assert_eq!(st, StatusCode::CREATED, "{l}");
+    let lid = l["id"].as_str().unwrap().to_string();
+    let launch = format!("{base}/launches/{lid}");
+    for (path, body) in [
+        (format!("{base}/launches"), start("p-1")),
+        (format!("{launch}/results"), one.clone()),
+        (format!("{launch}/finish"), json!({})),
+    ] {
+        let (st, b) = s.post(&path, &mr, body).await;
+        assert_eq!(
+            (st, b["code"].as_str()),
+            (StatusCode::CONFLICT, Some("launch_trusted")),
+            "{path}: {b}"
+        );
+    }
+    let upload = format!("{launch}/uploads?format=junit");
+    let r = junit_upload(&s, &upload, &mr).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    for (method, path, body) in [
+        (
+            Method::POST,
+            "/rp/api/v2/mr/launch".to_string(),
+            json!({"name": "ci", "uuid": lid, "startTime": "2026-01-01T00:00:00Z"}),
+        ),
+        (
+            Method::POST,
+            "/rp/api/v2/mr/item".to_string(),
+            json!({"name": "x", "type": "STEP", "launchUuid": lid, "codeRef": "t.x"}),
+        ),
+        (
+            Method::PUT,
+            format!("/rp/api/v2/mr/launch/{lid}/finish"),
+            json!({"endTime": "2026-01-01T00:00:00Z"}),
+        ),
+    ] {
+        let r = s
+            .req(method, &path, Some(&mr))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CONFLICT, "{path}");
+    }
+    let (status, blocked): (String, bool) =
+        sqlx::query_as("select status, sync_blocked from launches where id = $1::uuid")
+            .bind(&lid)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert_eq!((status.as_str(), blocked), ("running", false));
+
+    for token in [&ci, &ci2] {
+        let (st, b) = s
+            .post(&format!("{base}/launches"), token, start("p-1"))
+            .await;
+        assert_eq!((st, b["id"].as_str()), (StatusCode::OK, Some(lid.as_str())));
+        let (st, b) = s
+            .post(&format!("{launch}/results"), token, one.clone())
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+        let r = junit_upload(&s, &upload, token).send().await.unwrap();
+        assert!(r.status().is_success());
+    }
+
+    // Jobs of a merge request share a launch of their own kind.
+    let (st, l) = s.post(&format!("{base}/launches"), &mr, start("p-2")).await;
+    assert_eq!(st, StatusCode::CREATED, "{l}");
+    let launch = format!("{base}/launches/{}", l["id"].as_str().unwrap());
+    let (st, _) = s
+        .post(&format!("{base}/launches"), &mr2, start("p-2"))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    for token in [&mr, &mr2] {
+        let (st, b) = s
+            .post(&format!("{launch}/results"), token, one.clone())
+            .await;
+        assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+    }
+    let (st, _) = s.post(&format!("{base}/launches"), &ci, start("p-2")).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "the trusted pipeline finds its id taken"
+    );
+    for token in [&mr, &mr2] {
+        let (st, b) = s
+            .post(&format!("{launch}/results"), token, one.clone())
+            .await;
+        assert_eq!(
+            (st, b["code"].as_str()),
+            (StatusCode::CONFLICT, Some("launch_trusted"))
+        );
+        let (st, _) = s.post(&format!("{launch}/finish"), token, json!({})).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+    }
+    let trusted: (bool, bool) = sqlx::query_as(
+        "select created_by_can_sync, sync_blocked from launches where external_id = 'p-2'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(trusted, (true, true), "it is not trusted for what it held");
+    let (st, b) = s.post(&format!("{launch}/finish"), &ci2, json!({})).await;
+    assert!(st.is_success(), "{b}");
+}
+
+/// `FASTPROOF_LAUNCH_TRUST=off` lets every caller add to a running launch.
+#[tokio::test]
+async fn launch_trust_can_be_turned_off() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = mr_access_file(dir.path());
+    let s = Server::start_with(
+        &db,
+        &[
+            ("FASTPROOF_ACCESS_FILE", &file),
+            ("FASTPROOF_LAUNCH_TRUST", "off"),
+        ],
+    )
+    .await;
+    s.project("mr").await;
+    let ci = s.token("ci", "uploader", &["mr"]).await;
+    let mr = s.token("mr-pipeline", "mr-uploader", &["mr"]).await;
+    let base = "/api/v1/projects/mr";
+    let body = json!({"name": "ci", "externalId": "p-1"});
+    let (_, l) = s.post(&format!("{base}/launches"), &ci, body.clone()).await;
+    let (st, _) = s.post(&format!("{base}/launches"), &mr, body).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, b) = s
+        .post(
+            &format!("{base}/launches/{}/results", l["id"].as_str().unwrap()),
+            &mr,
+            json!([result("a", "t.A#a")]),
         )
         .await;
-    assert_eq!(st, StatusCode::OK, "{u}");
-    let unlinked = u.to_string();
-    assert!(
-        unlinked.contains("evil.Branch#only") && unlinked.contains("shop.Cart#removes"),
-        "{unlinked}"
+    assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+}
+
+/// A launch of a caller without `cases:sync` that names the main branch is not its baseline:
+/// not for gate rules, `newErrors`, comparisons of trusted launches or the pass rate metric.
+/// Without trusted launches every launch counts.
+#[tokio::test]
+async fn untrusted_launches_do_not_speak_for_a_branch_with_trusted_ones() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = mr_access_file(dir.path());
+    let s = Server::start_with(&db, &[("FASTPROOF_ACCESS_FILE", &file)]).await;
+    for key in ["mixed", "plain"] {
+        s.project(key).await;
+        sqlx::query(
+            "update projects set settings = coalesce(settings, '{}'::jsonb) || $2 where key = $1",
+        )
+        .bind(key)
+        .bind(json!({"gates": [{"name": "g", "rules": [
+                {"metric": "newFailures", "op": "lte", "value": 0, "baseline": "main"},
+                {"metric": "newErrors", "op": "lte", "value": 0, "baseline": "main"}]}]}))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let ci = s.token("ci", "uploader", &["*"]).await;
+    let mr = s.token("mr-pipeline", "mr-uploader", &["*"]).await;
+    let run = |key: &'static str, token: String, branch: &'static str, status: &'static str| {
+        let s = &s;
+        async move {
+            let base = format!("/api/v1/projects/{key}/launches");
+            let (st, l) = s
+                .post(
+                    &base,
+                    &token,
+                    json!({"name": "ci", "vcs": {"branch": branch}}),
+                )
+                .await;
+            assert_eq!(st, StatusCode::CREATED, "{l}");
+            let id = l["id"].as_str().unwrap().to_string();
+            let mut r = result("pays", "shop.Cart#pays");
+            r["status"] = json!(status);
+            if status == "failed" {
+                r["error"] = json!({"message": "card declined"});
+            }
+            let (st, b) = s
+                .post(&format!("{base}/{id}/results"), &token, json!([r]))
+                .await;
+            assert_eq!(st, StatusCode::ACCEPTED, "{b}");
+            let (st, b) = s
+                .post(&format!("{base}/{id}/finish"), &token, json!({}))
+                .await;
+            assert!(st.is_success(), "{b}");
+            id
+        }
+    };
+    let gate = |key: &'static str, id: String| {
+        let s = &s;
+        async move {
+            let (st, g) = s
+                .get(
+                    &format!("/api/v1/projects/{key}/launches/{id}/gate"),
+                    ADMIN_TOKEN,
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{g}");
+            g
+        }
+    };
+    run("mixed", ci.clone(), "main", "passed").await;
+    run("mixed", mr.clone(), "main", "failed").await;
+    let feature = run("mixed", mr.clone(), "feature", "failed").await;
+    let g = gate("mixed", feature).await;
+    assert_eq!(g["status"], "failed", "{g}");
+    assert!(g.to_string().contains("lack cases:sync"), "{g}");
+    let next = run("mixed", ci.clone(), "main", "failed").await;
+    let g = gate("mixed", next.clone()).await;
+    assert_eq!(g["status"], "failed", "{g}");
+    let store = Store::new(db.pool.clone());
+    let project: uuid::Uuid = sqlx::query_scalar("select id from projects where key = 'mixed'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    run("mixed", mr.clone(), "main", "passed").await;
+    let rows = store.quality_rows(project, 30).await.unwrap();
+    let main = rows.iter().find(|(r, _)| r.branch == "main").unwrap();
+    assert_eq!(
+        (main.0.passed, main.1),
+        (0, 4),
+        "the newest trusted launch: {main:?}"
     );
+
+    run("plain", mr.clone(), "main", "failed").await;
+    let feature = run("plain", mr.clone(), "feature", "failed").await;
+    let g = gate("plain", feature).await;
+    assert_eq!(g["status"], "passed", "every launch counts: {g}");
 }
 
 /// M1: the AI rules hold on REST too: the principal that created an AI draft (here an

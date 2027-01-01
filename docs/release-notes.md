@@ -1,5 +1,25 @@
 # Release notes
 
+## 0.2.4
+
+Security release. Read [Upgrading](operations/upgrading.md#024-trace-viewer-on-its-own-address-trusted-launches) first: the
+trace viewer needs an address of its own, and everybody signs in once more.
+
+- **Trace viewer on its own address.** Playwright traces open on a second host name, apart from the application
+  (`FASTPROOF_TRACE_VIEWER_URL`, `traceViewer.url` in the chart). Without it the UI offers the download and the
+  `npx playwright show-trace` command.
+- **Trusted launches stay trusted.** A launch started with a `cases:sync` token takes results, uploads and joins only from
+  tokens with that permission. Baselines, `newErrors`, the pass rate metric and commit statuses of protected branches
+  follow the trusted launches (`FASTPROOF_LAUNCH_TRUST`).
+- **Names.** Attachment names from all report formats are kept on one line without direction marks; titles of tests and
+  steps lose characters that reorder text.
+- **Content types.** The same file attached with different content types in one upload keeps each of them.
+- **CLI.** Git and job addresses from the CI environment are sent without user info, query and fragment. Direct uploads
+  go only to https addresses (http when the server is configured with http) and follow no redirects.
+- **Times.** Durations outside 0 to 10 years and times that do not fit are left out.
+- **Jobs.** A job that stops with an internal error releases its lease at once and is tried again.
+- **Video preparation** reads files with very many boxes within its memory limit.
+
 ## 0.2.3
 
 Published as `docker.io/franshub/fastproof:0.2.3` for `linux/amd64` and `linux/arm64`; Helm chart

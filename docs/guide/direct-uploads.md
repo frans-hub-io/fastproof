@@ -34,7 +34,7 @@ bucket.
 |---|---|---|
 | `FASTPROOF_DIRECT_UPLOADS` | `true` | Offer direct uploads (S3 backend only) |
 | `FASTPROOF_S3_PUBLIC_ENDPOINT` | none | Endpoint written into upload URLs when CI reaches the bucket under another address than the server: an origin such as `https://s3.example.com`, without user, path or query |
-| `FASTPROOF_DIRECT_UPLOAD_ALLOW_HTTP` | `false` | Hand out `http://` upload URLs; without it, direct uploads are offered only when the URLs use https |
+| `FASTPROOF_DIRECT_UPLOAD_ALLOW_HTTP` | `false` | Hand out `http://` upload URLs (the CLI uses them only when `FASTPROOF_URL` is http too, otherwise it sends the files in the archive); without it, direct uploads are offered only when the URLs use https |
 | `FASTPROOF_DIRECT_UPLOAD_URL_TTL_SECONDS` | `900` | Lifetime of an upload URL, 60 to 21600 |
 | `FASTPROOF_DIRECT_UPLOAD_MAX_BYTES` | `1073741824` | Largest attachment sent directly, at most 5 GiB (one PUT), and never more than `FASTPROOF_MAX_UPLOAD_BYTES` or the per-entry limit of the server path (512 MiB) |
 | `FASTPROOF_DIRECT_UPLOAD_MAX_OPEN_PER_LAUNCH` | `1000` | Uploads of one launch that are not completed, failed or expired yet |

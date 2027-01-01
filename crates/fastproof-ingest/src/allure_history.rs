@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::io::BufRead;
 
 use fastproof_model::identity::md5_hex;
+use fastproof_model::time;
 use fastproof_model::{
     HistoryPoint, HistoryResult, HistoryTotals, HistoryTrend, Status, split_series_key,
 };
@@ -693,7 +694,7 @@ pub fn parse_allure2(
                     status: item.status,
                     start_ms: Some(start),
                     stop_ms: Some(stop),
-                    duration_ms: item.duration.or(Some(stop - start)),
+                    duration_ms: item.duration.or(time::span(start, stop)),
                     message: item.message.clone(),
                     retries: Vec::new(),
                     environment: None,

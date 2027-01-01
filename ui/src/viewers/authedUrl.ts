@@ -77,7 +77,8 @@ export function useAuthedUrl(url: string | undefined): { src: string | undefined
 export async function downloadWithToken(url: string, name: string): Promise<void> {
   const res = await apiFetch(url);
   if (!res.ok) throw new Error(`HTTP ${String(res.status)}`);
-  const objectUrl = URL.createObjectURL(await res.blob());
+  const body = await res.blob();
+  const objectUrl = URL.createObjectURL(body.slice(0, body.size, 'application/octet-stream'));
   const a = document.createElement('a');
   a.href = objectUrl;
   a.download = name;

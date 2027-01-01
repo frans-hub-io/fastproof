@@ -130,6 +130,10 @@ pub struct MediaUrl {
     pub url: String,
     /// RFC 3339 expiry time.
     pub expires_at: String,
+    /// Address that opens the attachment in the Playwright trace viewer, until the same time;
+    /// only when the server has one (`FASTPROOF_TRACE_VIEWER_URL`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_viewer_url: Option<String>,
 }
 
 fn sign_with(k: &SigningKey, c: &Claims) -> anyhow::Result<String> {
@@ -473,8 +477,14 @@ pub async fn create(
         .timestamp_millis_opt(expires)
         .single()
         .unwrap_or_else(Utc::now);
+    let url = format!("{PREFIX}{token}");
     let body = MediaUrl {
-        url: format!("{PREFIX}{token}"),
+        trace_viewer_url: s.cfg.trace_viewer_url.as_ref().map(|v| {
+            let mut v = v.clone();
+            v.query_pairs_mut().append_pair("trace", &url);
+            v.to_string()
+        }),
+        url,
         expires_at: at.to_rfc3339_opts(SecondsFormat::Millis, true),
     };
     Ok((
@@ -579,7 +589,18 @@ pub async fn get(
     path: P<String>,
 ) -> ApiResult<Response> {
     let token = token.map(|t| t.0.0).unwrap_or(path.0);
-    let Some(c) = s.media.verify(&token) else {
+    serve_token(&s, &method, &headers, &token, false).await
+}
+
+/// Serves what a media token names; `download`: always as a download of the original.
+async fn serve_token(
+    s: &AppState,
+    method: &Method,
+    headers: &HeaderMap,
+    token: &str,
+    download: bool,
+) -> ApiResult<Response> {
+    let Some(c) = s.media.verify(token) else {
         return Err(rejected("invalid"));
     };
     let now = now_ms();
@@ -592,10 +613,23 @@ pub async fn get(
     let Some((project_key, a)) = s.media.attachment(&s.store, c.p, &c.s).await? else {
         return Err(rejected("gone"));
     };
-    if !principal_allowed(&s, &c, &project_key).await? {
+    if !principal_allowed(s, &c, &project_key).await? {
         return Err(rejected("principal"));
     }
-    super::attachments::serve(&s, &method, &headers, &a, false, false, Cache::Until(c.e)).await
+    let until = Cache::Until(c.e);
+    super::attachments::serve(s, method, headers, &a, download, download, until).await
+}
+
+/// `GET` and `HEAD` of a media URL on the host of the trace viewer: the bytes are for its
+/// service worker, so they are always a download there.
+pub async fn get_for_viewer(
+    State(s): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    token: Option<axum::Extension<MediaToken>>,
+) -> ApiResult<Response> {
+    let token = token.map(|t| t.0.0).unwrap_or_default();
+    serve_token(&s, &method, &headers, &token, true).await
 }
 
 #[utoipa::path(head, path = "/api/v1/media/{token}", tag = "attachments", operation_id = "media_head",

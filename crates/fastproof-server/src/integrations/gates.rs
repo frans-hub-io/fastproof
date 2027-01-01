@@ -69,6 +69,8 @@ pub struct Baseline {
     /// Unique errors of the evaluated launch that are new on this baseline branch; filled only
     /// for baselines a `newErrors` rule names.
     pub new_errors: Option<i64>,
+    /// What to tell people about the choice of the baseline launch.
+    pub note: Option<String>,
 }
 
 /// Outcome of one rule.
@@ -143,7 +145,9 @@ pub fn evaluate(
                 Some(b) => baselines.get(b).cloned().unwrap_or_default(),
                 None => previous.clone(),
             };
-            let mut note = None;
+            let mut note = (r.baseline.is_some() || r.metric == Metric::NewFailures)
+                .then(|| base.note.clone())
+                .flatten();
             let actual = match (r.metric, &r.baseline) {
                 (Metric::NewFailures, _) => {
                     if base.launch_id.is_none() {
@@ -283,24 +287,18 @@ pub struct Evaluation {
     pub previous_launch_id: Option<Uuid>,
 }
 
+/// The comparison of a launch with `branch`; `named`: a gate rule names it as its baseline.
 async fn baseline_for(
     s: &AppState,
     project: &Project,
     launch: &Launch,
     branch: &str,
     sample: i64,
+    named: bool,
     errors: bool,
 ) -> anyhow::Result<(Baseline, Vec<(Uuid, String)>)> {
-    let b = s
-        .store
-        .baseline_launch(
-            project.id,
-            branch,
-            env_of(launch),
-            launch.id,
-            launch.created_at,
-        )
-        .await?;
+    let c = s.store.comparison_launch(launch, branch, named).await?;
+    let b = c.launch;
     let (n, names) = s.store.new_failures(launch, b.as_ref(), sample).await?;
     let facts = match &b {
         Some(bl) => Some(Facts::of(s.store.gate_counts(bl).await?, bl)),
@@ -321,6 +319,10 @@ async fn baseline_for(
             facts,
             new_failures: n,
             new_errors,
+            note: c.skipped_untrusted.then(|| {
+                "newer launches of the branch are not used: their tokens lack cases:sync"
+                    .to_string()
+            }),
         },
         names,
     ))
@@ -382,7 +384,7 @@ async fn evaluate_with(
         facts.new_errors = Some(s.store.new_error_count(project.id, launch, None).await?);
     }
     let (previous, names) = match branch {
-        Some(b) => baseline_for(s, project, launch, b, NEW_FAILURE_SAMPLE, false).await?,
+        Some(b) => baseline_for(s, project, launch, b, NEW_FAILURE_SAMPLE, false, false).await?,
         None => {
             let (n, names) = s
                 .store
@@ -394,6 +396,7 @@ async fn evaluate_with(
                     facts: None,
                     new_failures: n,
                     new_errors: None,
+                    note: None,
                 },
                 names,
             )
@@ -408,7 +411,7 @@ async fn evaluate_with(
                 let errors = rules().any(|x| {
                     x.metric == Metric::NewErrors && x.baseline.as_deref() == Some(b.as_str())
                 });
-                let (bl, _) = baseline_for(s, project, launch, b, 0, errors).await?;
+                let (bl, _) = baseline_for(s, project, launch, b, 0, true, errors).await?;
                 baselines.insert(b.clone(), bl);
             }
         }
@@ -577,6 +580,7 @@ mod tests {
             }),
             new_failures: 3,
             new_errors: None,
+            note: None,
         };
         let mut bl = BTreeMap::new();
         bl.insert("main".to_string(), prev.clone());
@@ -652,6 +656,7 @@ mod tests {
             }),
             new_failures: 0,
             new_errors: Some(7),
+            note: None,
         };
         let mut bl = BTreeMap::new();
         bl.insert("main".to_string(), main);

@@ -250,6 +250,9 @@ pub struct Config {
     pub listen: SocketAddr,
     pub ops_listen: SocketAddr,
     pub public_url: Option<url::Url>,
+    /// Origin of the Playwright trace viewer (`FASTPROOF_TRACE_VIEWER_URL`), on a host name of
+    /// its own; `None`: no viewer, traces are downloaded ([`crate::trace`]).
+    pub trace_viewer_url: Option<url::Url>,
     pub db: DbSettings,
     pub migrate: MigrateMode,
     pub blob: BlobConfig,
@@ -311,6 +314,10 @@ pub struct Config {
     pub guards: crate::limits::GuardSettings,
     /// Limits of test management (`FASTPROOF_TM_*`).
     pub tm: fastproof_store::tm::TmLimits,
+    /// Whether callers without `cases:sync` are kept out of the launches of callers with it, and
+    /// do not speak for the branches those report for (`FASTPROOF_LAUNCH_TRUST=enforce|off`,
+    /// default enforce; `fastproof_store::launch_trust`).
+    pub launch_trust: bool,
     /// FastProof Analysis (`FASTPROOF_ANALYSIS*`).
     pub analysis: AnalysisConfig,
     /// Allow `http` base URLs for imports from Allure TestOps (`FASTPROOF_TESTOPS_ALLOW_HTTP`).
@@ -510,6 +517,10 @@ impl fmt::Debug for Config {
             .field("listen", &self.listen)
             .field("ops_listen", &self.ops_listen)
             .field("public_url", &self.public_url.as_ref().map(|u| u.as_str()))
+            .field(
+                "trace_viewer_url",
+                &self.trace_viewer_url.as_ref().map(|u| u.as_str()),
+            )
             .field("database_url", &redact_url(self.db.url.expose()))
             .field("database_ca_file", &self.db.ca_file)
             .field("database_max_connections", &self.db.max_connections)
@@ -554,6 +565,7 @@ impl fmt::Debug for Config {
             .field("log_chunk_events", &self.log_chunk_events)
             .field("guards", &self.guards)
             .field("tm", &self.tm)
+            .field("launch_trust", &self.launch_trust)
             .field("analysis", &self.analysis)
             .field("tm_backfill_delay", &self.tm_backfill_delay)
             .field("direct_uploads", &self.direct_uploads)
@@ -595,6 +607,53 @@ fn public_endpoint(v: &str, allow_http: bool) -> anyhow::Result<String> {
         );
     }
     Ok(u.as_str().trim_end_matches('/').to_string())
+}
+
+/// `FASTPROOF_TRACE_VIEWER_URL`: an https origin (http only on this computer, where browsers
+/// run service workers without TLS) whose host name differs from that of the public URL.
+/// Another port is not enough: browsers send cookies to every port of a host.
+fn trace_viewer_url(v: &str, public: Option<&url::Url>) -> anyhow::Result<url::Url> {
+    let k = "FASTPROOF_TRACE_VIEWER_URL";
+    let u = url::Url::parse(v.trim()).map_err(|err| anyhow!("{k}: not a URL: {err}"))?;
+    let host = |u: &url::Url| {
+        u.host_str()
+            .map(|h| h.trim_end_matches('.').to_ascii_lowercase())
+    };
+    let Some(name) = host(&u).filter(|h| !h.is_empty()) else {
+        bail!("{k}: expected an origin such as https://traces.example.com");
+    };
+    if !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || !matches!(u.path(), "" | "/")
+    {
+        bail!(
+            "{k}: expected an origin such as https://traces.example.com, without user, path or query"
+        );
+    }
+    let local = name == "localhost"
+        || name.ends_with(".localhost")
+        || name
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    match u.scheme() {
+        "https" => {}
+        "http" if local => {}
+        _ => bail!(
+            "{k}: expected an https URL (http works only for localhost and names below .localhost)"
+        ),
+    }
+    let Some(public) = public else {
+        bail!("{k}: needs FASTPROOF_PUBLIC_URL, which must have another host name");
+    };
+    if host(public).as_deref() == Some(name.as_str()) {
+        bail!(
+            "{k}: needs a host name of its own, other than that of FASTPROOF_PUBLIC_URL (another port is not enough)"
+        );
+    }
+    Ok(u)
 }
 
 /// Reads environment variables through a lookup function (tests pass a map).
@@ -974,6 +1033,10 @@ impl Config {
         Ok(Self {
             listen,
             ops_listen,
+            trace_viewer_url: match env.var("FASTPROOF_TRACE_VIEWER_URL") {
+                Some(v) => Some(trace_viewer_url(&v, public_url.as_ref())?),
+                None => None,
+            },
             public_url,
             db,
             migrate,
@@ -1022,6 +1085,15 @@ impl Config {
             log_chunk_events,
             guards: crate::limits::GuardSettings::from_env(&env)?,
             tm: tm_limits(&env)?,
+            launch_trust: match env
+                .var("FASTPROOF_LAUNCH_TRUST")
+                .map(|v| v.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                None | Some("enforce") => true,
+                Some("off") => false,
+                Some(v) => bail!("FASTPROOF_LAUNCH_TRUST: enforce or off, got {v:?}"),
+            },
             analysis: analysis_config(&env)?,
             testops_allow_http: env.bool("FASTPROOF_TESTOPS_ALLOW_HTTP", false)?,
             tm_backfill_delay: delay(
@@ -1058,6 +1130,40 @@ mod tests {
         ] {
             assert!(super::public_endpoint(bad, true).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_trace_viewer_has_a_host_of_its_own() {
+        let public = url::Url::parse("https://fastproof.example.com:8443").unwrap();
+        let check = |v: &str| super::trace_viewer_url(v, Some(&public));
+        assert_eq!(
+            check("https://traces.example.com").unwrap().as_str(),
+            "https://traces.example.com/"
+        );
+        for ok in [
+            "https://traces.example.com:9443/",
+            "http://traces.localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(check(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "https://fastproof.example.com",
+            "https://fastproof.example.com:9443",
+            "https://FastProof.example.com.",
+            "http://traces.example.com",
+            "https://u:p@traces.example.com",
+            "https://traces.example.com/viewer",
+            "https://traces.example.com/?a=b",
+            "ftp://traces.example.com",
+            "traces.example.com",
+        ] {
+            let e = check(bad).unwrap_err().to_string();
+            assert!(e.contains("FASTPROOF_TRACE_VIEWER_URL"), "{bad}: {e}");
+        }
+        let e = super::trace_viewer_url("https://traces.example.com", None).unwrap_err();
+        assert!(e.to_string().contains("FASTPROOF_PUBLIC_URL"), "{e}");
     }
 
     use super::*;

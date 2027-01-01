@@ -78,6 +78,11 @@ impl Client {
         })
     }
 
+    /// The configured address of the server.
+    pub fn base(&self) -> &url::Url {
+        &self.base
+    }
+
     pub fn request(&self, method: Method, path: &str) -> anyhow::Result<RequestBuilder> {
         let url = self.base.join(path.trim_start_matches('/'))?;
         Ok(self.http.request(method, url).bearer_auth(&self.token))

@@ -296,11 +296,12 @@ A launch is trusted when all of these hold:
 - every upload and results batch in it also came from callers with `cases:sync`.
 
 When a caller without `cases:sync` (for example a merge-request token with the `mr-uploader` role below)
-uploads or posts results into a launch, the launch is reported as usual but becomes untrusted for good: its
-tests stay unlinked and it changes no case, even if a syncing token adds to it later. A finished launch
-accepts uploads, results and a second finish only from the caller that created it or a caller with
-`cases:sync`; anyone else gets `409 launch_finished`. Joining a launch by `externalId` still works for every
-caller with `launches:write`.
+starts a launch or posts results into it, the launch is reported as usual but becomes untrusted for good: its
+tests stay unlinked and it changes no case, even if a syncing token adds to it later. A launch that a caller with
+`cases:sync` started takes joins by `externalId`, uploads, results and the finish only from such callers; others
+get `409 launch_trusted` and need an `externalId` of their own. A finished launch accepts them only from the caller that
+created it or a caller with `cases:sync`; anyone else gets `409 launch_finished`. Launches started from a test plan
+take results from every caller with `launches:write`.
 
 An untrusted launch changes nothing in cases: its new tests stay **unlinked** and appear on the
 **Unlinked tests** tab with the branches they were seen on (`GET $api/test-identities?unlinked=true`), where
@@ -309,9 +310,8 @@ never flood the repository.
 
 !!! tip "Merge request pipelines"
     `cases:sync` is part of the `uploader` and `editor` roles. Give pipelines of merge requests and forks a
-    token without it, so their results are reported as usual but never change cases. If such a token posts
-    into a launch that a trusted pipeline is still running, that launch is reported as usual but no longer
-    syncs: its new tests stay unlinked until the next clean pipeline. No built-in role
+    token without it, so their results are reported as usual but never change cases, baselines or the commit status
+    of protected branches ([rules](../operations/security.md#pipelines-of-merge-requests)). No built-in role
     uploads without `cases:sync`; define one in the [access file](../operations/security.md#access-file):
 
     ```yaml

@@ -2,7 +2,7 @@ import { CSRF_HEADER } from '@franshub/ui-shell';
 import { http, HttpResponse } from 'msw';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../mocks/node';
-import { ApiError, attachmentUrl, errorMessage, normalizeKind, request, setLoginRedirect, traceViewerUrl, withQuery } from './client';
+import { ApiError, attachmentUrl, errorMessage, normalizeKind, request, setLoginRedirect, withQuery } from './client';
 
 afterEach(() => setLoginRedirect((url) => window.location.assign(url)));
 
@@ -49,11 +49,8 @@ describe('urls', () => {
   it('builds query strings without empty values', () => {
     expect(withQuery('/a', { x: 'b c', y: undefined, z: '', n: 3, f: false })).toBe('/a?x=b+c&n=3&f=false');
   });
-  it('builds attachment and trace viewer links', () => {
+  it('builds attachment links', () => {
     expect(attachmentUrl('web-shop', 'id1', true)).toBe('/api/v1/projects/web-shop/attachments/id1/content?download=1');
-    const t = traceViewerUrl('web-shop', 'id1');
-    expect(t.startsWith('/trace/index.html?trace=')).toBe(true);
-    expect(decodeURIComponent(t.split('trace=')[1] ?? '')).toBe(`${window.location.origin}/api/v1/projects/web-shop/attachments/id1/content`);
   });
   it('normalizes attachment kinds, including snake_case', () => {
     expect(normalizeKind('image_diff')).toBe('imageDiff');

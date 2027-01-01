@@ -13,6 +13,9 @@ data:
   {{- with .Values.publicUrl }}
   FASTPROOF_PUBLIC_URL: {{ . | quote }}
   {{- end }}
+  {{- if include "fastproof.traceViewerHost" . }}
+  FASTPROOF_TRACE_VIEWER_URL: {{ .Values.traceViewer.url | quote }}
+  {{- end }}
   FASTPROOF_DATABASE_URL_FILE: /etc/fastproof/secrets/database-url
   FASTPROOF_DATABASE_MAX_CONNECTIONS: {{ .Values.database.maxConnections | quote }}
   FASTPROOF_DATABASE_STATEMENT_TIMEOUT_SECONDS: {{ .Values.database.statementTimeoutSeconds | int64 | quote }}
@@ -70,6 +73,9 @@ data:
   FASTPROOF_MEDIA_URL_KEY_FILE: /etc/fastproof/secrets/media-url-key
   {{- if .Values.server.blobBackendMigrated }}
   FASTPROOF_BLOB_BACKEND_MIGRATED: "true"
+  {{- end }}
+  {{- if eq (.Values.server.launchTrust | default "enforce") "off" }}
+  FASTPROOF_LAUNCH_TRUST: "off"
   {{- end }}
   FASTPROOF_MAX_UPLOAD_BYTES: {{ .Values.server.maxUploadBytes | int64 | quote }}
   FASTPROOF_INGEST_WORKERS: {{ .Values.server.ingestWorkers | quote }}

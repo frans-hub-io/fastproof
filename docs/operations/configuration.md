@@ -13,6 +13,8 @@ names the variable.
 | `FASTPROOF_PUBLIC_URL` | none | External base URL, for example `https://fastproof.example.com`. Required with OIDC |
 | `FASTPROOF_TLS_CERT_FILE`, `FASTPROOF_TLS_KEY_FILE` | none | Serve TLS on the main listener (PEM files) |
 | `FASTPROOF_TLS_CLIENT_CA_FILE` | none | Require client certificates signed by this CA on the main listener |
+| `FASTPROOF_TRACE_VIEWER_URL` | none | Address of the [trace viewer](security.md#trace-viewer), for example `https://fastproof-traces.example.com`: another host name than `FASTPROOF_PUBLIC_URL`, answered by the same server. https, or http on localhost. Without it traces are downloaded |
+| `FASTPROOF_LAUNCH_TRUST` | `enforce` | `enforce` keeps callers without `cases:sync` out of the launches of callers with it ([rules](security.md#pipelines-of-merge-requests)); `off` lets them in |
 | `FASTPROOF_UI` | `on` | Serve the embedded web UI (`off` leaves the API only) |
 | `FASTPROOF_SHUTDOWN_TIMEOUT_SECONDS` | `25` | Longest stop after `SIGTERM` (1 to 3600). The Helm chart sets it to `terminationGracePeriodSeconds` minus 5 |
 

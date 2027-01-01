@@ -282,8 +282,10 @@ async fn run_one(s: AppState, jobs: Arc<Vec<Registered>>, idx: usize, owner: Str
             }
         })
     };
-    let result = (job.run)(s.clone()).await;
-    hb.abort();
+    // A panic is a failed run: it is recorded and the job runs again at its next time.
+    let result = crate::ingest::with_lease(hb, (job.run)(s.clone()))
+        .await
+        .unwrap_or_else(|| Err(anyhow::anyhow!("the job panicked")));
     let elapsed = started.elapsed();
     let error = result.as_ref().err().map(|e| format!("{e:#}"));
     let outcome = if error.is_some() { "failed" } else { "ok" };

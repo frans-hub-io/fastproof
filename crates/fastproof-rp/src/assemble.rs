@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use fastproof_model::time;
 use fastproof_model::{
     Label, Link, Parameter, ReportAttachment, ReportError, ReportResult, ReportSource,
     ReportStatus, ReportStep, Status,
@@ -365,7 +366,7 @@ impl<'a> StepTree<'a> {
                 error,
                 start: Some(s.start_ms),
                 stop,
-                duration_ms: stop.map(|t| t - s.start_ms),
+                duration_ms: stop.and_then(|t| time::span(s.start_ms, t)),
                 parameters: parameters(&s.parameters),
                 attachments: attachments(&s.attachments),
                 steps,
@@ -470,7 +471,7 @@ pub fn assemble(item: &Item, steps: &[Item], o: &Options) -> (ReportResult, Vec<
         error,
         start: Some(item.start_ms),
         stop,
-        duration_ms: stop.map(|t| t - item.start_ms),
+        duration_ms: stop.and_then(|t| time::span(item.start_ms, t)),
         retry: None,
         description: item.description.clone().filter(|d| !d.trim().is_empty()),
         description_html: None,

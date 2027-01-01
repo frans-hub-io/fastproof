@@ -27,12 +27,12 @@ Permissions are `resource:action` strings:
 | `projects:read` | See the project and its settings |
 | `projects:write` | Create and delete projects (global only) |
 | `launches:read` | See launches, results, attachments and history |
-| `launches:write` | Create launches, upload reports, finish and delete launches |
+| `launches:write` | Create launches, upload reports and results, finish launches. A launch that a caller with `cases:sync` started takes them only from such callers |
 | `launches:rerun` | Rerun tests of a launch in the project's CI ([Rerun](../guide/rerun.md)); starts pipelines with the stored CI token, so the `uploader` role (CI report tokens) does not have it |
 | `results:triage` | Set defect types, comments and issue links |
 | `results:mute` | Mute and unmute results (quality gates ignore muted failures); also needs `results:triage` |
 | `rules:write` | Manage triage rules |
-| `settings:write` | Change project and server settings |
+| `settings:write` | Change project and server settings, delete launches |
 | `audit:read` | Read the audit log |
 | `issues:write` | Create, link and stop following issues in the project's issue trackers ([issue trackers](../guide/issue-trackers.md)) |
 | `cases:read` | See test cases, folders, fields, plans and their history |
@@ -61,8 +61,35 @@ permissions such as `projects:write`.
 
 CI tokens should have the `uploader` role on the projects they report to, and nothing more. Its `cases:sync`
 lets launches of trusted branches update test cases from code; give pipelines of merge requests and forks a
-custom role without it (see [Trusted launches](../guide/test-management.md#trusted-launches)). Custom field
+custom role without it, as in the next section. Custom field
 definitions, the code sync settings, purging cases and starting the backfill of cases need `settings:write`.
+
+### Pipelines of merge requests
+
+A pipeline of a merge request or a fork runs code nobody has reviewed yet, and its token can be read by that code.
+Give it a role without `cases:sync`, and keep `uploader` for the pipelines of protected branches:
+
+```yaml
+roles:
+  - name: mr-uploader
+    permissions: ["projects:read", "launches:read", "launches:write", "cases:read"]
+```
+
+FastProof keeps the two apart by the permission of the token, not by the branch or commit a launch names:
+
+- A launch that a token with `cases:sync` started is a **trusted launch**. A token without it cannot join it by its
+  `externalId`, add results or uploads to it, or finish it (`409`, `launch_trusted`).
+- When a token with `cases:sync` joins a running launch that a token without it started, the launch is closed to
+  tokens without the permission from then on. It may hold their results already, so it does not count as trusted.
+- On a branch with trusted launches in the last 90 days, comparisons of trusted launches, the `baseline` of gate rules,
+  `newErrors` and the pass rate metric use the trusted launches only.
+- A launch that is not trusted sets no commit status when its branch or its commit belongs to a protected branch
+  with trusted launches. Protected are the branches of `caseSync.branches`, the default branch and the baselines of the
+  gates. Comments in merge requests and statuses of their own commits work as before.
+- Test cases are updated from code by trusted launches only ([code sync](../guide/test-management.md#trusted-launches)).
+
+A project whose tokens all lack `cases:sync` has no trusted launches, and every launch counts as before.
+`FASTPROOF_LAUNCH_TRUST=off` turns these rules off, except for the last one.
 
 ### Access file
 
@@ -87,6 +114,35 @@ bindings:
 
 Errors in the file stop the server at start with a message naming the entry.
 
+## What runs where
+
+| Content | Where it is shown | What may run |
+|---|---|---|
+| Web UI, Swagger UI | The address of FastProof | Scripts of the release only; the page connects to its own origin and registers no workers |
+| Logs, messages, Markdown, JSON, tables | The web UI, as text or sanitized HTML | Nothing |
+| Images, video | The web UI, as `<img>` and `<video>` | Nothing |
+| HTML, SVG and XML attachments | Downloaded, or opened in a sandbox without scripts | Nothing |
+| HTML launch export | Downloaded | Nothing |
+| Playwright traces | The trace viewer on [an address of its own](#trace-viewer), or `npx playwright show-trace` on the reader's computer | The page snapshots of the trace, in an origin without sessions, tokens or API |
+
+## Trace viewer
+
+A Playwright trace is a recording of web pages, and the viewer rebuilds those pages in the browser. So the viewer is not
+part of the FastProof origin. Without further settings the UI offers the download of a trace and the command
+`npx playwright show-trace <file>`.
+
+Set `FASTPROOF_TRACE_VIEWER_URL` (`traceViewer.url` in the Helm chart) to open traces in the browser, for example
+`https://fastproof-traces.example.com`:
+
+- The same server answers it, by the `Host` of the request. It needs another **host name** than
+  `FASTPROOF_PUBLIC_URL` (another port is not enough, because cookies do not know ports), DNS and a certificate.
+- On that host there is only the viewer and the trace it was given: no API, no sign-in, no cookies, no UI.
+- The viewer opens traces of this installation only, by the short-lived signed
+  [media URL](../reference/api.md#attachment-content-and-media-urls) the UI asks for. It does not open files or other addresses.
+- Choose a name that shares no cookies with other applications of yours: if one of them sets cookies for the
+  whole parent domain, use another domain.
+- The proxy in front must pass the `Host` header unchanged and must not add single sign-on cookies to this name.
+
 ## Attachments are data
 
 Uploaded reports are never executed on the server, and attachments are served so that they cannot run in the
@@ -95,6 +151,9 @@ FastProof origin:
 - Only principals that can read the project can fetch its attachments.
 - Every attachment response carries `X-Content-Type-Options: nosniff` and
   `Content-Security-Policy: sandbox; default-src 'none'`.
+- A browser cannot load an attachment as a script, a worker, a style sheet or a plugin (`403`).
+- Names of attachments are kept on one line, without control characters and characters that change the text
+  direction; titles of tests and steps lose the characters that reorder text.
 - HTML, SVG and XML attachments are always served as downloads (`Content-Disposition: attachment`), as is
   any attachment requested with `?download=1`.
 - HTML descriptions from reports are sanitized before they are stored.

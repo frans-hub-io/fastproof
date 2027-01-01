@@ -88,6 +88,7 @@ fn hostile(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     out.push(("many-clusters".into(), many.bytes()));
     out.push(("dense-cue-point".into(), dense_cue_point(&header)));
     out.push(("huge-stco".into(), huge_stco()));
+    out.push(("many-boxes".into(), many_boxes()));
     let _ = dir;
     out
 }
@@ -141,6 +142,18 @@ fn huge_stco() -> Vec<u8> {
     v
 }
 
+/// A moov after the media data, just under the cap, of nothing but empty boxes.
+fn many_boxes() -> Vec<u8> {
+    let mut v = mp4_box(b"ftyp", b"isom\0\0\x02\0isomiso2");
+    v.extend(mp4_box(b"mdat", &[7u8; 64]));
+    let free = mp4_box(b"free", &[]);
+    v.extend(mp4_box(
+        b"moov",
+        &free.repeat((CAP as usize - (256 << 10)) / free.len()),
+    ));
+    v
+}
+
 #[test]
 fn peak_heap_stays_under_the_cap() {
     let dir = tempfile::tempdir().unwrap();
@@ -171,7 +184,7 @@ fn peak_heap_stays_under_the_cap() {
             peak <= CAP as usize + FIXED,
             "{name}: peak {peak} bytes, result {res:?}"
         );
-        if name == "many-clusters" {
+        if name == "many-clusters" || name == "many-boxes" {
             assert!(matches!(res, Err(Error::Limit(_))), "{res:?}");
         }
         if name == "dense-cue-point" {

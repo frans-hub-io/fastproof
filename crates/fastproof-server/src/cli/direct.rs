@@ -104,26 +104,68 @@ struct Hashed {
     sha256: String,
 }
 
+/// The address and headers of a direct upload when they are usable: https (http only when the
+/// server itself is configured with http), no user info, and only headers a signed S3 request
+/// needs. The API token is never among them.
+fn target(
+    server: &url::Url,
+    t: &DirectUploadTarget,
+) -> Result<(url::Url, reqwest::header::HeaderMap), &'static str> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    let url = t
+        .url
+        .as_deref()
+        .and_then(|u| url::Url::parse(u).ok())
+        .ok_or("the server named no address")?;
+    let scheme = url.scheme() == "https" || (url.scheme() == "http" && server.scheme() == "http");
+    if !scheme || url.host().is_none() || !url.username().is_empty() || url.password().is_some() {
+        return Err("the server named an address that is not used");
+    }
+    let mut headers = HeaderMap::new();
+    for (k, v) in t.headers.iter().flatten() {
+        let name = k.to_ascii_lowercase();
+        if !matches!(name.as_str(), "content-type" | "content-md5") && !name.starts_with("x-amz-") {
+            return Err("the server named a header that is not sent");
+        }
+        let (Ok(n), Ok(v)) = (
+            HeaderName::from_bytes(name.as_bytes()),
+            HeaderValue::from_str(v),
+        ) else {
+            return Err("the server named an invalid header");
+        };
+        headers.insert(n, v);
+    }
+    Ok((url, headers))
+}
+
+/// Redirects are not followed: a pre-signed URL is the address of the object.
+fn store_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .user_agent(format!("fastproof-cli/{}", crate::VERSION))
+        .connect_timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+}
+
 async fn put(
     http: &reqwest::Client,
+    server: &url::Url,
     t: &DirectUploadTarget,
     file: &Path,
     size: u64,
 ) -> Result<(), PutError> {
-    let url = t.url.as_deref().ok_or(PutError::Refused(0))?;
+    let (url, headers) = target(server, t).map_err(|e| PutError::File(e.into()))?;
     let f = tokio::fs::File::open(file)
         .await
         .map_err(|e| PutError::File(e.to_string()))?;
-    let mut rb = http
+    let rb = http
         .put(url)
+        .headers(headers)
         .header(reqwest::header::CONTENT_LENGTH, size)
         .timeout(Duration::from_secs(120 + size / (512 * 1024)))
         .body(reqwest::Body::wrap_stream(
             tokio_util::io::ReaderStream::with_capacity(f, 256 * 1024),
         ));
-    for (k, v) in t.headers.iter().flatten() {
-        rb = rb.header(k, v);
-    }
     match rb.send().await {
         Ok(r) if r.status().is_success() => Ok(()),
         Ok(r) => Err(PutError::Refused(r.status().as_u16())),
@@ -190,20 +232,22 @@ impl Job {
             DirectUploadStatus::Upload if self.unreachable.load(Ordering::Relaxed) => {
                 Err(String::new())
             }
-            DirectUploadStatus::Upload => match put(&self.http, &t, &self.abs, self.size).await {
-                Ok(()) => match t.upload_id {
-                    None => Err("no upload id".into()),
-                    Some(upload) => complete(&self.client, &self.project, self.launch, upload)
-                        .await
-                        .map_err(|e| format!("not verified: {e:#}")),
-                },
-                Err(PutError::Unreachable) => {
-                    self.unreachable.store(true, Ordering::Relaxed);
-                    Err(String::new())
+            DirectUploadStatus::Upload => {
+                match put(&self.http, self.client.base(), &t, &self.abs, self.size).await {
+                    Ok(()) => match t.upload_id {
+                        None => Err("no upload id".into()),
+                        Some(upload) => complete(&self.client, &self.project, self.launch, upload)
+                            .await
+                            .map_err(|e| format!("not verified: {e:#}")),
+                    },
+                    Err(PutError::Unreachable) => {
+                        self.unreachable.store(true, Ordering::Relaxed);
+                        Err(String::new())
+                    }
+                    Err(PutError::Refused(code)) => Err(format!("the store answered {code}")),
+                    Err(PutError::File(e)) => Err(e),
                 }
-                Err(PutError::Refused(code)) => Err(format!("the store answered {code}")),
-                Err(PutError::File(e)) => Err(e),
-            },
+            }
         };
         (self.rel, self.size, r)
     }
@@ -238,10 +282,7 @@ pub async fn upload(
         .filter_map(|h| async move { h })
         .collect()
         .await;
-    let http = reqwest::Client::builder()
-        .user_agent(format!("fastproof-cli/{}", crate::VERSION))
-        .connect_timeout(Duration::from_secs(10))
-        .build()?;
+    let http = store_client()?;
     let unreachable = Arc::new(AtomicBool::new(false));
     for batch in hashed.chunks(MAX_ITEMS) {
         if unreachable.load(Ordering::Relaxed) {
@@ -319,6 +360,104 @@ pub async fn upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named(url: &str, headers: &[(&str, &str)]) -> DirectUploadTarget {
+        DirectUploadTarget {
+            url: Some(url.into()),
+            headers: Some(
+                headers
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            ),
+            ..DirectUploadTarget::new("00", DirectUploadStatus::Upload)
+        }
+    }
+
+    #[test]
+    fn upload_addresses_are_checked() {
+        let https = url::Url::parse("https://fastproof.example.com/").unwrap();
+        let http = url::Url::parse("http://localhost:8080/").unwrap();
+        let signed = [
+            ("Content-Type", "application/octet-stream"),
+            ("x-amz-checksum-sha256", "abc="),
+            ("content-md5", "abc="),
+        ];
+        let (_, h) = target(
+            &https,
+            &named("https://s3.example.com/b/k?X-Amz-Signature=1", &signed),
+        )
+        .unwrap();
+        assert_eq!(h.len(), 3);
+        assert!(target(&http, &named("http://s3.example.com/b/k", &signed)).is_ok());
+        for bad in [
+            "http://s3.example.com/b/k",
+            "file:///dev/zero",
+            "ftp://s3.example.com/b/k",
+            "https://user:pw@s3.example.com/b/k",
+            "/b/k",
+            "",
+        ] {
+            assert!(target(&https, &named(bad, &signed)).is_err(), "{bad}");
+        }
+        assert!(target(&http, &named("file:///dev/zero", &[])).is_err());
+        for bad in [
+            "authorization",
+            "cookie",
+            "host",
+            "x-forwarded-for",
+            "x-amz-\n",
+        ] {
+            assert!(
+                target(&https, &named("https://s3.example.com/b/k", &[(bad, "v")])).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            target(
+                &https,
+                &named("https://s3.example.com/", &[("x-amz-a", "a\r\nb: c")])
+            )
+            .is_err()
+        );
+    }
+
+    /// The store gets the file without the API token, and a redirect is not followed.
+    #[tokio::test]
+    async fn the_store_gets_no_token_and_no_second_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let seen = tokio::spawn(async move {
+            let mut all = Vec::new();
+            while let Ok(Ok((mut s, _))) =
+                tokio::time::timeout(Duration::from_millis(500), l.accept()).await
+            {
+                let mut b = vec![0u8; 4096];
+                let n = s.read(&mut b).await.unwrap_or(0);
+                all.push(String::from_utf8_lossy(&b[..n]).to_ascii_lowercase());
+                let to = format!(
+                    "HTTP/1.1 307 Moved\r\nlocation: http://{addr}/second\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(to.as_bytes()).await;
+            }
+            all
+        });
+        fastproof_blob::install_crypto_provider();
+        let client = Client::new(&format!("http://{addr}/"), "secret-token").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.bin");
+        std::fs::write(&f, b"abc").unwrap();
+        let t = named(
+            &format!("http://{addr}/b/k"),
+            &[("content-type", "application/octet-stream")],
+        );
+        let r = put(&store_client().unwrap(), client.base(), &t, &f, 3).await;
+        assert!(matches!(r, Err(PutError::Refused(307))));
+        let seen = seen.await.unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].starts_with("put /b/k ") && !seen[0].contains("secret-token"));
+    }
 
     #[test]
     fn candidates_skip_small_and_report_files() {

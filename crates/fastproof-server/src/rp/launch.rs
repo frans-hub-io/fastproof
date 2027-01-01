@@ -228,6 +228,7 @@ pub async fn start(
         match s.rp_launch_info(&auth, &p, u).await {
             Ok(info) => {
                 s.rp_contributor(&auth, &p, &info).await?;
+                s.joined_launch(&auth, &p, &info.launch).await?;
                 return Ok(started(u, info.launch.number));
             }
             Err(e) if e.status == StatusCode::NOT_FOUND => {}
@@ -275,6 +276,8 @@ pub async fn start(
                 "externalId": launch.external_id, "debug": launch.debug, "source": "rp"}),
         )
         .await;
+    } else {
+        s.joined_launch(&auth, &p, &launch).await?;
     }
     let uuid = rq.uuid.clone().unwrap_or_else(|| launch.id.to_string());
     let creator = s.store.launch_creator(launch.id).await?.unwrap_or(who);

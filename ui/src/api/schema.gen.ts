@@ -1397,6 +1397,7 @@ export interface paths {
         };
         get: operations["launches_list"];
         put?: never;
+        /** @description Creates a launch, or joins the one with the same `externalId`. A caller without `cases:sync` cannot join a launch that a caller with it started (409 `launch_trusted`). */
         post: operations["launches_create"];
         delete?: never;
         options?: never;
@@ -1647,7 +1648,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Finishes a launch at once. A finished launch is finished again only by its creator or a caller with `cases:sync` (else 409 `launch_finished`). ReportPortal agents that reported into the launch settle after the finish: `rpSettling` counts those whose results are still being written, and the quality gate stays `pending`, analysis and merges wait, until they are written. With `status: interrupted` they are written at once. In Kafka mode results accepted before the finish may still be on their way to the database: `writerPending` is above 0 until the writer stored them, with the same effect. */
+        /** @description Finishes a launch at once. A finished launch is finished again only by its creator or a caller with `cases:sync` (else 409 `launch_finished`), and a launch that a caller with `cases:sync` started only by such a caller (else 409 `launch_trusted`). ReportPortal agents that reported into the launch settle after the finish: `rpSettling` counts those whose results are still being written, and the quality gate stays `pending`, analysis and merges wait, until they are written. With `status: interrupted` they are written at once. In Kafka mode results accepted before the finish may still be on their way to the database: `writerPending` is above 0 until the writer stored them, with the same effect. */
         post: operations["launches_finish"];
         delete?: never;
         options?: never;
@@ -1849,7 +1850,7 @@ export interface paths {
         };
         get: operations["results_list"];
         put?: never;
-        /** @description Adds results to a launch. A caller without `cases:sync` makes the launch untrusted for code sync, and may add to a finished launch only if it created it (else 409 `launch_finished`). */
+        /** @description Adds results to a launch. A caller without `cases:sync` makes the launch untrusted for code sync, and may add to a finished launch only if it created it (else 409 `launch_finished`). A launch that a caller with `cases:sync` started takes results only from such callers (409 `launch_trusted`). */
         post: operations["results_ingest"];
         delete?: never;
         options?: never;
@@ -1967,7 +1968,7 @@ export interface paths {
         };
         get: operations["uploads_list"];
         put?: never;
-        /** @description Uploads a report archive into a launch. A caller without `cases:sync` makes the launch untrusted for code sync, and may upload into a finished launch only if it created it (else 409 `launch_finished`). */
+        /** @description Uploads a report archive into a launch. A caller without `cases:sync` makes the launch untrusted for code sync, and may upload into a finished launch only if it created it (else 409 `launch_finished`). A launch that a caller with `cases:sync` started takes uploads only from such callers (409 `launch_trusted`). */
         post: operations["uploads_create"];
         delete?: never;
         options?: never;
@@ -6679,6 +6680,11 @@ export interface components {
         MediaUrl: {
             /** @description RFC 3339 expiry time. */
             expiresAt: string;
+            /**
+             * @description Address that opens the attachment in the Playwright trace viewer, until the same time;
+             *     only when the server has one (`FASTPROOF_TRACE_VIEWER_URL`).
+             */
+            traceViewerUrl?: string | null;
             /** @description Path of the URL, relative to the server: `/api/v1/media/<token>`. */
             url: string;
         };
@@ -16551,6 +16557,15 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

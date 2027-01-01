@@ -12,10 +12,14 @@ replicaCount: 1
 
 publicUrl: ""
 
+traceViewer:
+  url: ""
+
 server:
   logFormat: json
   logFilter: info
   ui: true
+  launchTrust: enforce
   maxUploadBytes: 1073741824
   mediaUrlTtlSeconds: 300
   mediaMaxStreams: 256

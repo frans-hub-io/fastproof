@@ -185,10 +185,12 @@ digest:
 | `image.repository`, `image.tag`, `image.digest` | `docker.io/franshub/fastproof`, app version, none | Image; set the digest to pin it |
 | `replicaCount` | `1` | Replicas when autoscaling is off |
 | `publicUrl` | none | External URL; required with OIDC |
+| `traceViewer.url` | none | Address of the [trace viewer](security.md#trace-viewer) under another host name. The chart adds the host to the HTTPRoute (when it lists `hostnames`) and to the Ingress; add it to the listener or to `ingress.tls` yourself |
 | `server.logFormat`, `server.logFilter` | `json`, `info` | `FASTPROOF_LOG_FORMAT`, `RUST_LOG` |
 | `server.maxUploadBytes`, `server.ingestWorkers` | 1 GiB, `2` | Ingest settings |
 | `server.retainUploads`, `server.outboxRetentionDays` | `false`, `7` | `FASTPROOF_RETAIN_UPLOADS`, `FASTPROOF_OUTBOX_RETENTION_DAYS` |
 | `server.ui` | `true` | Serve the web UI |
+| `server.launchTrust` | `enforce` | `enforce` or `off`, see [Pipelines of merge requests](security.md#pipelines-of-merge-requests) |
 | `server.logs.maxLineBytes`, `maxLinesPerRequest`, `maxRequestBytes`, `maxBytesPerLaunch` | 64 KiB, `5000`, 8 MiB, 256 MiB | Live log limits (`FASTPROOF_LOG_MAX_*`) |
 | `server.extraEnv`, `server.extraEnvFrom` | none | Additional environment |
 | `database.*` | | External database URL, pool size, TLS |

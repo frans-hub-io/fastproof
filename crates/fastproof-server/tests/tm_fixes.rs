@@ -487,15 +487,16 @@ async fn a_plan_launch_joined_by_ci_is_synced_on_close() {
         )
         .await;
     assert_eq!(st, StatusCode::OK);
-    let can: bool =
-        sqlx::query_scalar("select created_by_can_sync from launches where id = $1::uuid")
-            .bind(j["id"].as_str().unwrap())
-            .fetch_one(&db.pool)
-            .await
-            .unwrap();
+    let (trusted, blocked): (bool, bool) = sqlx::query_as(
+        "select created_by_can_sync and not sync_blocked, sync_blocked from launches where id = $1::uuid",
+    )
+    .bind(j["id"].as_str().unwrap())
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
     assert!(
-        !can,
-        "launches not started from a plan keep their creator's trust"
+        !trusted && blocked,
+        "a launch not started from a plan never becomes trusted by a join"
     );
 }
 

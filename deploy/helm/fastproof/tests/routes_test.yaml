@@ -1,0 +1,55 @@
+suite: routes
+templates:
+  - templates/routes.yaml
+release:
+  name: fp
+  namespace: qa
+values:
+  - ../ci/minimal-fs-values.yaml
+set:
+  publicUrl: https://fastproof.example.com
+tests:
+  - it: routes only the given hosts without a trace viewer
+    set:
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: gateway}]
+      httpRoute.hostnames: [fastproof.example.com]
+    asserts:
+      - equal:
+          path: spec.hostnames
+          value: [fastproof.example.com]
+
+  - it: adds the host of the trace viewer to the route
+    set:
+      traceViewer.url: https://fastproof-traces.example.com
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: gateway}]
+      httpRoute.hostnames: [fastproof.example.com]
+    asserts:
+      - equal:
+          path: spec.hostnames
+          value: [fastproof.example.com, fastproof-traces.example.com]
+
+  - it: does not repeat a host that is listed already
+    set:
+      traceViewer.url: https://fastproof-traces.example.com/
+      httpRoute.enabled: true
+      httpRoute.parentRefs: [{name: gateway}]
+      httpRoute.hostnames: [fastproof.example.com, fastproof-traces.example.com]
+    asserts:
+      - lengthEqual:
+          path: spec.hostnames
+          count: 2
+
+  - it: adds the host of the trace viewer to the ingress
+    set:
+      traceViewer.url: https://fastproof-traces.example.com
+      ingress.enabled: true
+      ingress.hosts: [fastproof.example.com]
+    asserts:
+      - equal:
+          path: spec.rules[1].host
+          value: fastproof-traces.example.com
+      - equal:
+          path: spec.rules[1].http.paths[0].backend.service.name
+          value: fp-fastproof

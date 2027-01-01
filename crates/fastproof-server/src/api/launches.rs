@@ -126,10 +126,13 @@ pub fn validate_start(b: &LaunchStart) -> ApiResult<()> {
 }
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches", tag = "launches", operation_id = "launches_create", request_body = LaunchStart,
+    description = "Creates a launch, or joins the one with the same `externalId`. A caller without `cases:sync` cannot join a launch \
+        that a caller with it started (409 `launch_trusted`).",
     params(("key" = String, Path)),
     responses((status = 201, description = "created", body = Launch),
         (status = 200, description = "a launch with this externalId exists", body = Launch),
-        (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+        (status = 400, body = ErrorBody), (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 409, body = ErrorBody)))]
 pub async fn create(
     State(s): State<AppState>,
     auth: Auth,
@@ -158,6 +161,8 @@ pub async fn create(
                 "externalId": launch.external_id, "debug": launch.debug}),
         )
         .await;
+    } else {
+        s.joined_launch(&auth, &project, &launch).await?;
     }
     Ok((
         if created {
@@ -224,7 +229,7 @@ pub async fn get(
 
 #[utoipa::path(post, path = "/api/v1/projects/{key}/launches/{id}/finish", tag = "launches", operation_id = "launches_finish",
     description = "Finishes a launch at once. A finished launch is finished again only by its creator or a caller with `cases:sync` \
-        (else 409 `launch_finished`). ReportPortal agents that reported into the launch settle after the finish: \
+        (else 409 `launch_finished`), and a launch that a caller with `cases:sync` started only by such a caller (else 409 `launch_trusted`). ReportPortal agents that reported into the launch settle after the finish: \
         `rpSettling` counts those whose results are still being written, and the quality gate stays `pending`, \
         analysis and merges wait, until they are written. With `status: interrupted` they are written at once. \
         In Kafka mode results accepted before the finish may still be on their way to the database: `writerPending` \

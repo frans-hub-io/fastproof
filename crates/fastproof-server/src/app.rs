@@ -267,15 +267,35 @@ pub fn router(state: AppState) -> Router {
         .route("/api/openapi.json", get(openapi_json))
         .merge(crate::mcp::router(&state))
         .merge(crate::rp::router(&state))
-        .route("/healthz", get(|| async { "ok" }));
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(crate::trace::legacy_router::<AppState>());
     if state.cfg.ui {
-        app = app
-            .merge(crate::trace::router::<AppState>())
-            .merge(crate::ui::router::<AppState>());
+        app = app.merge(crate::ui::router::<AppState>());
     }
     let app = app.with_state(state.clone());
-    let inner = app
-        .merge(swagger)
+    let inner = common_layers(app.merge(swagger), &state);
+    let mut outer = Router::new().fallback_service(inner);
+    if let Some(host) = state
+        .cfg
+        .trace_viewer_url
+        .as_ref()
+        .and_then(|u| u.host_str())
+    {
+        let viewer = crate::trace::ViewerHost {
+            host: host.trim_end_matches('.').to_string(),
+            router: common_layers(crate::trace::router().with_state(state.clone()), &state),
+        };
+        outer = outer.layer(middleware::from_fn_with_state(
+            viewer,
+            crate::trace::by_host,
+        ));
+    }
+    outer.layer(middleware::from_fn(api::media::redact_path))
+}
+
+/// The guards, security headers, metrics and request ids of every host this process serves.
+fn common_layers(router: Router, state: &AppState) -> Router {
+    router
         .layer(middleware::from_fn(crate::limits::catch_panic))
         .layer(middleware::from_fn_with_state(
             state.cfg.guards.body_idle_timeout,
@@ -296,10 +316,7 @@ pub fn router(state: AppState) -> Router {
             security_headers,
         ))
         .layer(middleware::from_fn(franshub_observe::http_metrics))
-        .layer(middleware::from_fn(franshub_observe::request_id));
-    Router::new()
-        .fallback_service(inner)
-        .layer(middleware::from_fn(api::media::redact_path))
+        .layer(middleware::from_fn(franshub_observe::request_id))
 }
 
 /// A running server.
@@ -516,7 +533,8 @@ async fn start_inner(cfg: Config, pool: PgPool, boot: Boot) -> anyhow::Result<Ru
     let store = Store::new(pool.clone())
         .with_log_chunk_events(cfg.log_chunk_events)
         .with_rp_settle_bound(cfg.rp.settle_bound())
-        .with_writer_wait(cfg.writer_wait());
+        .with_writer_wait(cfg.writer_wait())
+        .with_launch_trust(cfg.launch_trust);
     let pg = Arc::new(PgPlatformStore::new(pool.clone()));
     let platform = platform(&cfg, &store, pg.clone()).await?;
     let sessions = platform.oidc().map(|rt| {

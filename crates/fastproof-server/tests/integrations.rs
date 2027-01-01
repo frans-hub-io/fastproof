@@ -136,6 +136,24 @@ async fn handle(
         ("POST", ["api", "v4", "projects", _, "statuses", _]) => {
             (AxStatus::CREATED, axum::Json(json!({}))).into_response()
         }
+        (
+            "GET",
+            [
+                "api",
+                "v4",
+                "projects",
+                _,
+                "repository",
+                "commits",
+                sha,
+                "refs",
+            ],
+        ) => json_body(
+            json!([{"type": "branch", "name": if sha.starts_with("dd") { "main" } else { "feature" }}]),
+        ),
+        ("GET", ["repos", _, _, "commits", sha, "branches-where-head"]) => {
+            json_body(json!([{"name": if sha.starts_with("dd") { "main" } else { "feature" }}]))
+        }
         ("GET", ["repos", _, _, "issues", _, "comments"]) => comment_list(),
         ("POST", ["repos", _, _, "issues", _, "comments"]) => new_comment(),
         ("PATCH", ["repos", _, _, "issues", "comments", id]) => edit_comment(id),
@@ -753,6 +771,112 @@ async fn vcs_comments_are_created_then_updated() {
                 .count(),
             1
         );
+        fake.st.log.lock().unwrap().clear();
+    }
+}
+
+/// A launch of a token without `cases:sync` sets no status on a protected branch or on commits
+/// of it, as long as trusted launches report for the branch; its own commits get theirs.
+#[tokio::test]
+async fn untrusted_launches_set_no_status_on_protected_branches() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let fake = Fake::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let access = dir.path().join("access.yaml");
+    std::fs::write(
+        &access,
+        "roles:\n  - name: mr-uploader\n    permissions: [\"projects:read\", \"launches:read\", \"launches:write\", \"cases:read\"]\n",
+    )
+    .unwrap();
+    let access = access.to_string_lossy().into_owned();
+    let mut e = env(&fake, &[]);
+    e.vars.push(("FASTPROOF_ACCESS_FILE".into(), access));
+    let s = start(&db, &e).await;
+    let main_sha = "aa23456789abcdef0123456789abcdef01234567";
+    let merged_sha = "dd23456789abcdef0123456789abcdef01234567";
+    let own_sha = "ee23456789abcdef0123456789abcdef01234567";
+    for (project, provider) in [("gl", "gitlab"), ("gh", "github")] {
+        s.project(project).await;
+        put_secret(
+            &s,
+            project,
+            "vcs-token",
+            "vcs-token-123",
+            "vcs",
+            Some(&fake.url()),
+        )
+        .await;
+        settings(
+            &db,
+            project,
+            json!({"vcs": {"provider": provider, "url": fake.url(), "repository": "group/app",
+                           "tokenSecretRef": "vcs-token", "comment": false}}),
+        )
+        .await;
+        let mr = s
+            .token(&format!("mr-{project}"), "mr-uploader", &[project])
+            .await;
+        let run = |token: String, branch: &'static str, sha: &'static str| {
+            let (s, fake) = (&s, &fake);
+            async move {
+                let base = format!("/api/v1/projects/{project}/launches");
+                let (st, l) = s
+                    .post(
+                        &base,
+                        &token,
+                        json!({"name": "app", "vcs": {"repository": format!("{}/group/app", fake.url()),
+                            "branch": branch, "commit": sha}}),
+                    )
+                    .await;
+                assert_eq!(st, StatusCode::CREATED, "{l}");
+                let id = l["id"].as_str().unwrap().to_string();
+                let (st, b) = s
+                    .post(&format!("{base}/{id}/finish"), &token, json!({}))
+                    .await;
+                assert!(st.is_success(), "{b}");
+                wait_for("the delivery ends", || async {
+                    deliveries(s, project).await.iter().any(|d| {
+                        d["launchId"] == id.as_str()
+                            && (d["status"] == "delivered" || d["status"] == "failed")
+                    })
+                })
+                .await;
+                deliveries(s, project)
+                    .await
+                    .into_iter()
+                    .find(|d| d["launchId"] == id.as_str())
+                    .unwrap()
+            }
+        };
+        let d = run(mr.clone(), "main", main_sha).await;
+        assert_eq!(d["status"], "delivered", "no trusted launch yet: {d}");
+        let d = run(ADMIN_TOKEN.to_string(), "main", main_sha).await;
+        assert_eq!(d["status"], "delivered", "{d}");
+        for (branch, sha) in [
+            ("main", own_sha),
+            ("main", main_sha),
+            ("feature", main_sha),
+            ("feature", merged_sha),
+        ] {
+            let before = fake
+                .requests("/")
+                .iter()
+                .filter(|r| r.method == "POST")
+                .count();
+            let d = run(mr.clone(), branch, sha).await;
+            assert_eq!(d["status"], "failed", "{branch} {sha}: {d}");
+            assert!(d.to_string().contains("no commit status"), "{d}");
+            let after = fake
+                .requests("/")
+                .iter()
+                .filter(|r| r.method == "POST")
+                .count();
+            assert_eq!(before, after, "{branch} {sha}");
+        }
+        let d = run(mr.clone(), "feature", own_sha).await;
+        assert_eq!(d["status"], "delivered", "{d}");
         fake.st.log.lock().unwrap().clear();
     }
 }

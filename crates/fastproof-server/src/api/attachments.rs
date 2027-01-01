@@ -356,6 +356,26 @@ fn header_str(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
+/// Whether a browser asks for the bytes to run them: as a script, a worker, a style sheet or a
+/// plugin. Attachments are data, so such a request is refused.
+fn runs_as_code(req: &HeaderMap) -> bool {
+    req.get("sec-fetch-dest").is_some_and(|v| {
+        matches!(
+            v.as_bytes(),
+            b"script"
+                | b"worker"
+                | b"sharedworker"
+                | b"serviceworker"
+                | b"audioworklet"
+                | b"paintworklet"
+                | b"style"
+                | b"xslt"
+                | b"object"
+                | b"embed"
+        )
+    })
+}
+
 fn stream_permit(s: &AppState) -> ApiResult<tokio::sync::OwnedSemaphorePermit> {
     take_permit(s.media.streams())
 }
@@ -421,6 +441,13 @@ pub async fn serve(
     original: bool,
     cache: Cache,
 ) -> ApiResult<Response> {
+    if runs_as_code(req) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "attachment_is_data",
+            "attachments are data and cannot be loaded as code",
+        ));
+    }
     let blob = blob_to_serve(s, a, original).await?;
     let cache = if blob.settled {
         cache

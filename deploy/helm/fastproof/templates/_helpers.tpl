@@ -394,3 +394,19 @@ off
   $in.smtp.password.value -}}
 {{- toJson $parts | sha256sum -}}
 {{- end -}}
+
+{{/*
+Host name of the trace viewer, empty when it has none. It must differ from the host of publicUrl.
+*/}}
+{{- define "fastproof.traceViewerHost" -}}
+{{- with (.Values.traceViewer).url -}}
+{{- $host := (urlParse .).host | splitList ":" | first | lower -}}
+{{- if not $.Values.publicUrl -}}
+{{- fail "traceViewer.url needs publicUrl" -}}
+{{- end -}}
+{{- if eq $host ((urlParse $.Values.publicUrl).host | splitList ":" | first | lower) -}}
+{{- fail "traceViewer.url must have another host name than publicUrl, for example https://fastproof-traces.example.com" -}}
+{{- end -}}
+{{- $host -}}
+{{- end -}}
+{{- end -}}

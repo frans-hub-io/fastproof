@@ -2,6 +2,7 @@
 //! persist results in chunks. Any replica may process any upload.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +16,7 @@ use fastproof_store::attachments::NewAttachment;
 use fastproof_store::ingest::{LaunchRef, NewAttempt, launch_maybe_gone};
 use fastproof_store::uploads::{ClaimedJob, UploadDone};
 use fastproof_store::{UploadError, UploadItemCounts};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tokio_util::sync::CancellationToken;
 
 use crate::state::AppState;
@@ -196,6 +197,25 @@ pub async fn worker(s: AppState, n: usize, stop: CancellationToken) {
     }
 }
 
+/// A task that ends with its owner, also when the owner panics or is cancelled.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Runs the work of a job while `beat` renews its lease. The lease is not renewed any longer than
+/// the work runs; `None` when the work panicked.
+pub(crate) async fn with_lease<T>(
+    beat: tokio::task::JoinHandle<()>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let _beat = AbortOnDrop(beat);
+    std::panic::AssertUnwindSafe(work).catch_unwind().await.ok()
+}
+
 fn process<'a>(
     s: &'a AppState,
     worker_id: &'a str,
@@ -233,8 +253,14 @@ async fn process_impl(s: &AppState, worker_id: &str, job: ClaimedJob, stop: &Can
         .spool_dir
         .join("work")
         .join(format!("{}-{}", job.upload_id, job.attempt));
-    let r = process_inner(s, &job, &work, &lost, stop, None).await;
-    hb.abort();
+    // A panic is a failed attempt: the lease ends with it and the worker goes on.
+    let r = with_lease(hb, process_inner(s, &job, &work, &lost, stop, None))
+        .await
+        .unwrap_or_else(|| {
+            Err(JobFailure::Retry(anyhow::anyhow!(
+                "processing the upload panicked"
+            )))
+        });
     let _ = tokio::fs::remove_dir_all(&work).await;
     let completed = match &r {
         Ok(done) => Some(complete(s, &job, worker_id.to_string(), done.clone()).await),
@@ -303,6 +329,67 @@ async fn process_impl(s: &AppState, worker_id: &str, job: ClaimedJob, stop: &Can
     metrics::histogram!("fastproof_ingest_duration_seconds")
         .record(started.elapsed().as_secs_f64());
     metrics::counter!("fastproof_ingest_bytes_total").increment(job.size_bytes.max(0) as u64);
+}
+
+/// Types one content may have in one upload, besides the first; further ones show as the first.
+const MAX_OTHER_TYPES: usize = 4;
+
+fn declared_type(a: &fastproof_model::AttachmentRef) -> Option<String> {
+    a.content_type
+        .as_deref()
+        .map(|t| crate::api::attachments::clean_content_type(Some(t)))
+}
+
+/// The types references of the upload give to content that `rows` records under another one, in
+/// rounds that name each row once: `(index of the row, content type)`.
+fn other_types(
+    batch: &mut fastproof_ingest::IngestBatch,
+    rows: &[NewAttachment],
+    stub_sha: &HashMap<String, String>,
+) -> Vec<Vec<(usize, String)>> {
+    let by_sha: HashMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.sha256.as_str(), i))
+        .collect();
+    let mut found: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut look = |a: &mut fastproof_model::AttachmentRef| {
+        let Some(id) = &a.id else { return };
+        let sha = stub_sha.get(&id.0).unwrap_or(&id.0);
+        let (Some(&i), Some(t)) = (by_sha.get(sha.as_str()), declared_type(a)) else {
+            return;
+        };
+        let known = found.entry(i).or_default();
+        if t != rows[i].content_type && !known.contains(&t) && known.len() < MAX_OTHER_TYPES {
+            known.push(t);
+        }
+    };
+    each_attachment(batch, &mut look);
+    let mut rounds: Vec<Vec<(usize, String)>> = vec![Vec::new(); MAX_OTHER_TYPES];
+    for (i, types) in found {
+        for (n, t) in types.into_iter().enumerate() {
+            rounds[n].push((i, t));
+        }
+    }
+    rounds.retain(|r| !r.is_empty());
+    rounds
+}
+
+fn each_attachment(
+    batch: &mut fastproof_ingest::IngestBatch,
+    f: &mut dyn FnMut(&mut fastproof_model::AttachmentRef),
+) {
+    for r in &mut batch.results {
+        r.visit_attachments_mut(f);
+    }
+    for c in &mut batch.containers {
+        for st in c.befores.iter_mut().chain(c.afters.iter_mut()) {
+            st.visit_attachments_mut(f);
+        }
+    }
+    for a in &mut batch.globals.attachments {
+        f(a);
+    }
 }
 
 fn complete<'a>(
@@ -535,6 +622,7 @@ pub(crate) async fn process_inner(
         }
     }
     let n_attachments = rows.len();
+    let types = other_types(&mut batch, &rows, &stub_sha);
     let mut ids: HashMap<String, uuid::Uuid> = HashMap::new();
     for chunk in rows.chunks(5000) {
         match s
@@ -556,10 +644,40 @@ pub(crate) async fn process_inner(
             }
         }
     }
+    // The same content under another type is a reference of its own.
+    let mut typed: HashMap<(String, String), uuid::Uuid> = HashMap::new();
+    for round in types {
+        let round: Vec<NewAttachment> = round
+            .into_iter()
+            .filter_map(|(at, content_type)| {
+                Some(NewAttachment {
+                    content_type,
+                    ..rows.get(at)?.clone()
+                })
+            })
+            .collect();
+        for chunk in round.chunks(5000) {
+            let m = gone_on_error(
+                s,
+                job,
+                s.store
+                    .insert_attachments(job.project_id, job.launch_id, chunk)
+                    .await,
+            )
+            .await?;
+            for r in chunk {
+                if let Some(id) = m.get(&r.sha256) {
+                    typed.insert((r.sha256.clone(), r.content_type.clone()), *id);
+                }
+            }
+        }
+    }
     let mut rewrite = |a: &mut fastproof_model::AttachmentRef| {
         let id = a.id.as_ref().and_then(|i| {
             let sha = stub_sha.get(&i.0).unwrap_or(&i.0);
-            ids.get(sha)
+            declared_type(a)
+                .and_then(|t| typed.get(&(sha.clone(), t)))
+                .or_else(|| ids.get(sha))
         });
         if let Some(id) = id {
             a.id = Some(AttachmentId(id.to_string()));
@@ -567,17 +685,7 @@ pub(crate) async fn process_inner(
             a.id = None;
         }
     };
-    for r in &mut batch.results {
-        r.visit_attachments_mut(&mut rewrite);
-    }
-    for c in &mut batch.containers {
-        for st in c.befores.iter_mut().chain(c.afters.iter_mut()) {
-            st.visit_attachments_mut(&mut rewrite);
-        }
-    }
-    for a in &mut batch.globals.attachments {
-        rewrite(a);
-    }
+    each_attachment(&mut batch, &mut rewrite);
 
     let launch = LaunchRef {
         id: job.launch_id,
@@ -752,5 +860,37 @@ pub fn upload_client_key(format: &str, source_id: &str) -> String {
             "u:{format}:#{}",
             hex::encode(Sha256::digest(source_id.as_bytes()))
         )
+    }
+}
+
+#[cfg(test)]
+mod lease_tests {
+    use super::*;
+
+    fn beat(n: &Arc<std::sync::atomic::AtomicUsize>) -> tokio::task::JoinHandle<()> {
+        let n = n.clone();
+        tokio::spawn(async move {
+            loop {
+                n.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_panic_ends_the_lease_and_not_the_worker() {
+        let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let r: Option<()> = with_lease(beat(&n), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            panic!("expected by the test");
+        })
+        .await;
+        assert!(r.is_none());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let after = n.load(Ordering::SeqCst);
+        assert!(after > 0);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(n.load(Ordering::SeqCst), after, "the lease is not renewed");
+        assert_eq!(with_lease(beat(&n), async { 7 }).await, Some(7));
     }
 }

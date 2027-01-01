@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use fastproof_model::normalize::{normalize_path, normalize_text, split_junit_name};
+use fastproof_model::time;
 use fastproof_model::{
     AttachmentRef, IdentityInput, KeyValue, Label, Link, Parameter, ParsedResult, SourceFormat,
     SourceRef, Stage, Status, StatusDetails, TestIdentity,
@@ -661,7 +662,10 @@ impl<'c, 'a> Parser<'c, 'a> {
             if is_final {
                 r.duration_ms = case.time_ms;
                 r.start = case.timestamp;
-                r.stop = case.timestamp.zip(case.time_ms).map(|(s, d)| s + d);
+                r.stop = case
+                    .timestamp
+                    .zip(case.time_ms)
+                    .and_then(|(s, d)| time::end(s, d));
                 if r.stdout.is_none() {
                     r.stdout = bound_opt(&case.system_out, max);
                 }

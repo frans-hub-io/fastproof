@@ -740,20 +740,18 @@ impl AppState {
         Ok(info)
     }
 
-    /// Whether a caller may record a ReportPortal launch for `launch`: always while it runs; a
-    /// finished one (which a new record makes wait for its agents) only for its creator or a
-    /// caller with `cases:sync`, as for any write into it.
+    /// Whether a caller may record a ReportPortal launch for `launch` (a new record makes it
+    /// wait for its agents): as for any write into it.
     pub async fn rp_may_record(
         &self,
         auth: &Auth,
         project: &Project,
         launch: &Launch,
     ) -> RpResult<()> {
-        if launch.finished_at.is_some()
-            && auth
-                .principal
-                .denial(&self.perms.cases_sync, Some(&project.key))
-                .is_some()
+        if auth
+            .principal
+            .denial(&self.perms.cases_sync, Some(&project.key))
+            .is_some()
         {
             self.untrusted_contributor(auth, project, launch, false)
                 .await?;

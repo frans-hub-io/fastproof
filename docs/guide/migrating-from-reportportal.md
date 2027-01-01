@@ -7,7 +7,7 @@ endpoint, the project and the API key.
 
 The agent calls are translated into the native model: test items become results, retries become attempts of
 one result, nested steps become steps, log lines become [live logs](live-logs.md), and files become
-attachments. A `trace.zip` of the Playwright agent opens in the trace viewer like one from the native reporter.
+attachments. A `trace.zip` of the Playwright agent is shown like one from the native reporter.
 
 This is a migration path. The native [reporters](reporters.md) do more: `traceparent` per attempt, an offline
 spool when the server is down, masking of secrets at the source and test selection by `testplan.json`.

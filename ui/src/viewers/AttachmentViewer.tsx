@@ -1,19 +1,21 @@
-import { Alert, Anchor, Button, Group, SegmentedControl, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Code, Group, SegmentedControl, Stack, Text } from '@mantine/core';
 import { IconDownload, IconExternalLink, IconPlayerPlay } from '@tabler/icons-react';
 import { useState } from 'react';
 import { notifications } from '@mantine/notifications';
 import { usesToken } from '../lib/authToken';
 import { downloadWithToken, useAuthedUrl } from './authedUrl';
-import { attachmentUrl, errorMessage, traceViewerUrl } from '../api/client';
+import { attachmentUrl, errorMessage } from '../api/client';
 import type { AllureImageDiff, Attachment } from '../api/types';
 import { AnsiText } from '../components/Ansi';
+import { CopyValue } from '../components/CopyButton';
 import { Loading } from '../components/QueryState';
-import { attachmentKind, isActiveContent, type AttachmentEntry } from '../lib/attachments';
+import { attachmentKind, isActiveContent, showTraceCommand, type AttachmentEntry } from '../lib/attachments';
 import { formatBytes } from '../lib/format';
 import { HttpExchangeView } from './HttpExchangeView';
 import { safeDataImage } from '../lib/images';
 import { ImageCompare } from './ImageCompare';
 import { JsonTree } from './JsonTree';
+import { useMediaSource } from './player/mediaUrl';
 import { VideoPlayer } from './player/VideoPlayer';
 import { useAttachmentJson, useAttachmentText } from './useAttachmentText';
 
@@ -100,13 +102,26 @@ function TokenOnly({ what }: { what: string }) {
 }
 
 function TraceView({ project, a }: { project: string; a: Attachment }) {
-  if (usesToken()) return <TokenOnly what="The trace viewer" />;
+  const { src, viewer, error } = useMediaSource(project, a.id);
+  const command = showTraceCommand(a.name);
+  if (!src && !error) return <Loading />;
   return (
-    <Stack gap="sm" align="flex-start">
-      <Text size="sm">The Playwright trace opens in the trace viewer hosted by this server.</Text>
-      <Button component="a" href={traceViewerUrl(project, a.id)} target="_blank" rel="noopener noreferrer" leftSection={<IconPlayerPlay size={16} />} data-testid="trace-link">
-        Open in trace viewer
-      </Button>
+    <Stack gap="sm" align="flex-start" data-testid="trace-view">
+      {viewer && (
+        <>
+          <Text size="sm">The trace viewer opens on its own address and has no access to FastProof.</Text>
+          <Button component="a" href={viewer} target="_blank" rel="noopener noreferrer" leftSection={<IconPlayerPlay size={16} />} data-testid="trace-link">
+            Open in trace viewer
+          </Button>
+        </>
+      )}
+      <Text size="sm">{viewer ? 'Or download the trace and open the file on your computer:' : 'Download the trace and open the file on your computer:'}</Text>
+      <Group gap="xs" wrap="nowrap" style={{ maxWidth: '100%' }}>
+        <Code style={{ overflowWrap: 'anywhere' }} data-testid="trace-command">
+          {command}
+        </Code>
+        <CopyValue value={command} label="Copy the command" />
+      </Group>
     </Stack>
   );
 }

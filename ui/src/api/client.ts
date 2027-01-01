@@ -133,11 +133,6 @@ export function attachmentUrl(project: string, id: string, download = false): st
   return `${projectPath(project)}/attachments/${encodeURIComponent(id)}/content${download ? '?download=1' : ''}`;
 }
 
-export function traceViewerUrl(project: string, id: string): string {
-  const content = new URL(attachmentUrl(project, id), window.location.origin).href;
-  return `/trace/index.html?trace=${encodeURIComponent(content)}`;
-}
-
 const KIND_ALIASES: Record<string, AttachmentKind> = {
   image_diff: 'imageDiff',
   http_exchange: 'httpExchange',

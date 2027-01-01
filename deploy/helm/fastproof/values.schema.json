@@ -421,6 +421,16 @@
       "type": "string",
       "pattern": "^$|^https?://[^/]+(/.*)?$"
     },
+    "traceViewer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^$|^https?://[^/?#@]+/?$"
+        }
+      }
+    },
     "server": {
       "type": "object",
       "additionalProperties": false,
@@ -436,6 +446,12 @@
         },
         "ui": {
           "type": "boolean"
+        },
+        "launchTrust": {
+          "enum": [
+            "enforce",
+            "off"
+          ]
         },
         "maxUploadBytes": {
           "type": "integer",

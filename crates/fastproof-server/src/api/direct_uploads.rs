@@ -92,7 +92,7 @@ pub struct DirectUploadTarget {
 }
 
 impl DirectUploadTarget {
-    fn new(sha256: &str, status: DirectUploadStatus) -> Self {
+    pub(crate) fn new(sha256: &str, status: DirectUploadStatus) -> Self {
         Self {
             sha256: sha256.to_string(),
             status,

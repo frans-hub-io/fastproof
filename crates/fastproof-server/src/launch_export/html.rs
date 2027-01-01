@@ -8,10 +8,7 @@ use fastproof_store::{Launch, ResultSummary};
 pub const MAX_NAME_CHARS: usize = 1000;
 pub const MAX_MESSAGE_CHARS: usize = 500;
 
-/// Bidirectional and invisible format characters: they can reorder or hide text in a cell.
-pub fn is_format_control(c: char) -> bool {
-    matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{061c}' | '\u{feff}')
-}
+pub use fastproof_model::text::is_format_control;
 
 /// The policy of the report (the response header adds `sandbox`).
 pub const POLICY: &str =

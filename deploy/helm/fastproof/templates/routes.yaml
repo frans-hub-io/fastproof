@@ -1,4 +1,5 @@
 {{- $fullname := include "fastproof.fullname" . -}}
+{{- $viewer := include "fastproof.traceViewerHost" . -}}
 {{- if .Values.httpRoute.enabled }}
 {{- if not .Values.httpRoute.parentRefs }}
 {{- fail "httpRoute.parentRefs is required when httpRoute.enabled" }}
@@ -19,6 +20,9 @@ spec:
   {{- with .Values.httpRoute.hostnames }}
   hostnames:
     {{- toYaml . | nindent 4 }}
+    {{- if and $viewer (not (has $viewer .)) }}
+    - {{ $viewer }}
+    {{- end }}
   {{- end }}
   rules:
     - matches:
@@ -57,7 +61,11 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   rules:
-    {{- range .Values.ingress.hosts }}
+    {{- $hosts := .Values.ingress.hosts }}
+    {{- if and $viewer (not (has $viewer $hosts)) }}
+    {{- $hosts = append $hosts $viewer }}
+    {{- end }}
+    {{- range $hosts }}
     - host: {{ . | quote }}
       http:
         paths:

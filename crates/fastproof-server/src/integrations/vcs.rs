@@ -4,8 +4,11 @@
 //! The token is used only for the repository pinned in `vcs.repository`: launch metadata is
 //! written by uploaders, so a launch that names another repository is refused. Calls carry the
 //! token in `Authorization` and never follow redirects. Text from launches is escaped so a
-//! comment cannot carry links, images, mentions or HTML.
+//! comment cannot carry links, images, mentions or HTML. A launch that is not trusted
+//! (`fastproof_store::launch_trust`) sets no status on commits of branches trusted launches
+//! report for ([`status_refusal`]).
 
+use fastproof_store::analysis::settings::CaseSyncSettings;
 use reqwest::Method;
 use serde::Deserialize;
 
@@ -330,6 +333,106 @@ impl Api<'_> {
     }
 }
 
+#[derive(Deserialize)]
+struct BranchRef {
+    name: String,
+}
+
+/// Branches of one answer about a commit, at most; a commit on that many is not a merge
+/// request's own.
+const MAX_COMMIT_BRANCHES: usize = 100;
+
+impl Api<'_> {
+    /// The branches the provider knows for a commit: GitLab names those that contain it,
+    /// GitHub those whose head it is. `None` when the provider does not say (the token may not
+    /// read the repository).
+    async fn branches_of(&self, repo: &str, sha: &str) -> Option<Vec<String>> {
+        let path = if self.settings.provider == "gitlab" {
+            format!(
+                "/projects/{}/repository/commits/{sha}/refs?type=branch&per_page={MAX_COMMIT_BRANCHES}",
+                enc(repo)
+            )
+        } else {
+            format!("/repos/{repo}/commits/{sha}/branches-where-head")
+        };
+        let r = self.call(Method::GET, &path, None).await.ok()?;
+        let refs: Vec<BranchRef> = r.json().ok()?;
+        Some(refs.into_iter().map(|b| b.name).collect())
+    }
+}
+
+/// The branches whose commits only trusted launches may judge: those of `caseSync.branches`,
+/// the baselines of the gates and the default branch.
+struct ProtectedBranches {
+    sync: CaseSyncSettings,
+    baselines: Vec<String>,
+    default: Option<String>,
+}
+
+impl ProtectedBranches {
+    async fn of(st: &AppState, project_id: uuid::Uuid) -> anyhow::Result<Self> {
+        let doc = st.store.project_settings_json(project_id).await?;
+        let gates = super::settings::IntegrationSettings::parse(&doc)
+            .map(|s| s.gates)
+            .unwrap_or_default();
+        Ok(Self {
+            sync: serde_json::from_value(doc["caseSync"].clone()).unwrap_or_default(),
+            baselines: gates
+                .into_iter()
+                .flat_map(|g| g.rules)
+                .filter_map(|r| r.baseline)
+                .collect(),
+            default: st.store.trusted_default_branch(project_id).await?,
+        })
+    }
+
+    fn contains(&self, branch: &str) -> bool {
+        self.sync
+            .branch_trusted(Some(branch), self.default.as_deref())
+            || self.baselines.iter().any(|b| b == branch)
+    }
+}
+
+/// Why a launch may not set the status of its commit: it is not trusted, and its branch or its
+/// commit belongs to a protected branch that trusted launches report for.
+async fn status_refusal(
+    api: &Api<'_>,
+    project_id: uuid::Uuid,
+    repo: &str,
+    sha: &str,
+    s: &Summary,
+) -> anyhow::Result<Option<String>> {
+    let store = &api.st.store;
+    if store.launch_is_trusted(s.launch.id).await? {
+        return Ok(None);
+    }
+    let protected = ProtectedBranches::of(api.st, project_id).await?;
+    let mut candidates: Vec<String> = s.launch.branch.iter().cloned().collect();
+    candidates.extend(store.trusted_branches_of_commit(project_id, sha).await?);
+    let reported = candidates.len();
+    if let Some(known) = api.branches_of(repo, sha).await {
+        if known.len() >= MAX_COMMIT_BRANCHES {
+            return Ok(Some(
+                "no commit status: the commit is on many branches and the token of the launch lacks cases:sync".into(),
+            ));
+        }
+        candidates.extend(known);
+    }
+    tracing::debug!(launch = %s.launch.id, reported, known = candidates.len() - reported, "branches of the commit");
+    for b in candidates.iter().filter(|b| protected.contains(b)) {
+        if store
+            .branch_has_trusted(project_id, b, chrono::Utc::now())
+            .await?
+        {
+            return Ok(Some(format!(
+                "no commit status: the commit or branch is {}, for which only launches of tokens with cases:sync set one",
+                plain(b, 100)
+            )));
+        }
+    }
+    Ok(None)
+}
+
 /// Whether a launch has anything to post (a merge request number or a commit) and its branch
 /// is one of `vcs.sourceBranches`.
 pub fn applies(settings: &VcsSettings, s: &Summary) -> bool {
@@ -402,9 +505,18 @@ pub async fn deliver(
     }
     if settings.status
         && let Some(sha) = commit(s)
-        && let Err(o) = api.status(&repo, sha, s).await
     {
-        return o;
+        match status_refusal(&api, project_id, &repo, sha, s).await {
+            Ok(None) => {}
+            Ok(Some(reason)) => return Outcome::Fail(reason, None),
+            Err(e) => {
+                tracing::warn!(launch = %s.launch.id, error = %format!("{e:#}"), "checking who may set a commit status failed");
+                return Outcome::Retry("internal error".into(), None);
+            }
+        }
+        if let Err(o) = api.status(&repo, sha, s).await {
+            return o;
+        }
     }
     Outcome::Delivered(None)
 }

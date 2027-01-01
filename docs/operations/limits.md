@@ -247,6 +247,11 @@ Bulk changes, imports, exports, manual run reports, the whole folder tree and th
 ## Other protections
 
 - A request that makes a handler fail unexpectedly gets the uniform 500 error body; the connection stays usable.
+- Storage is not limited per project. Watch the size of the bucket or volume, set the retention of the projects, and
+  give upload tokens an expiry.
+- A direct upload URL is bound to the checksum of the file, not to its size. The quotas count declared bytes; an object
+  of another size is refused on completion and deleted, and one that is never completed is deleted after its URL
+  expired. Set a quota on the bucket if the store has one.
 - Identical attachment bytes are stored once per project; each upload keeps its own content type and file name.
 - Deleting a project revokes the API tokens scoped to it. Its key cannot be reused while the access file still
   grants roles in it. Its rows in ClickHouse and OpenSearch are deleted; deleted launches drop out of search at once.

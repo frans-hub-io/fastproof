@@ -70,11 +70,16 @@ export function mediaHandlers(error: ErrorFn) {
     http.post(`${API}/projects/:key/attachments/:id/media-url`, ({ params }) => {
       const id = String(params.id);
       const a = attachmentContent(id);
-      if (!a || a.meta.kind !== 'video') return error(404, 'not_found', 'attachment not found');
+      if (!a || (a.meta.kind !== 'video' && a.meta.kind !== 'trace')) return error(404, 'not_found', 'attachment not found');
       counter += 1;
       const token = `m${String(counter)}-${id.slice(0, 8)}`;
       issued.set(token, { attachmentId: id, expired: false });
-      return HttpResponse.json({ url: `${API}/media/${token}`, expiresAt: new Date(Date.now() + MEDIA_TTL_MS).toISOString() });
+      const url = `${API}/media/${token}`;
+      return HttpResponse.json({
+        url,
+        expiresAt: new Date(Date.now() + MEDIA_TTL_MS).toISOString(),
+        traceViewerUrl: `https://traces.example.com/?trace=${encodeURIComponent(url)}`,
+      });
     }),
 
     http.get(`${API}/media/:token`, async ({ params, request }) => {

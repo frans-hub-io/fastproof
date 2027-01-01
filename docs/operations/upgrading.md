@@ -7,6 +7,39 @@ version has migrated the schema.
 
 This page lists what needs attention per release.
 
+## 0.2.4: trace viewer on its own address, trusted launches
+
+0.2.4 is a security release; upgrade from 0.2.3 by replacing the image (or the chart's `image.tag`). Migration `1201`
+signs everybody out once. It changes no other data.
+
+- **The trace viewer moved.** Playwright traces are not shown under the address of FastProof any more, to isolate
+  what they contain from the application. After the upgrade the UI offers the download of a trace and the command
+  `npx playwright show-trace <file>`. To keep opening traces in the browser, give the viewer a host name of its own:
+  1. Choose a second host name, for example `fastproof-traces.example.com`, with DNS and a certificate, routed
+     to the same service with its `Host` header unchanged.
+  2. Set `FASTPROOF_TRACE_VIEWER_URL=https://fastproof-traces.example.com`; `FASTPROOF_PUBLIC_URL` must be set too. In
+     the Helm chart set `traceViewer.url`: the chart adds the host to its HTTPRoute or Ingress, and you add it to the
+     listener or `ingress.tls`.
+
+  See [Trace viewer](security.md#trace-viewer). Links to `/trace/` answer a page that says so.
+- **Everybody signs in again.** The migration ends the browser sessions, so that every browser loads the new
+  UI, which removes what the old viewer left in it. API tokens are not affected. People who sign in with a token close
+  their FastProof tabs and open them again.
+- **Replace all replicas.** Finish the rolling update soon: replicas of 0.2.3 still serve the old viewer. Delete
+  copies of `/trace/` in a cache or CDN in front of FastProof.
+- **One pipeline, one kind of token.** A launch that a token with `cases:sync` (for example the `uploader` role) started
+  takes results, uploads, joins by `externalId` and the finish only from tokens with that permission; others get `409`
+  with the code `launch_trusted`. Parallel jobs with the same token, or with tokens of the same role, work as before. If
+  jobs of one pipeline use tokens with and without `cases:sync` for one launch, give them the same role.
+- **Comparisons and commit statuses.** On a branch with trusted launches, launches of tokens without `cases:sync` are no
+  longer the baseline of other launches and set no commit status on protected branches. Projects whose tokens all lack
+  the permission work as before. If a protected branch reports with both kinds of tokens, give its pipeline a token
+  with `cases:sync`. See [Pipelines of merge requests](security.md#pipelines-of-merge-requests).
+- **Direct uploads over http.** The CLI uses an `http://` upload URL only when `FASTPROOF_URL` is http too. With an https
+  server and an http store it sends the files in the archive; give the store an https address to upload directly.
+- **Way back.** `FASTPROOF_LAUNCH_TRUST=off` (`server.launchTrust: "off"`) restores the behaviour of 0.2.3 for
+  launches, comparisons and commit statuses. Use it only while you change the tokens.
+
 ## 0.2.3: new look of the web UI
 
 0.2.3 adds no migrations and changes no settings: upgrade by replacing the image (or the chart's `image.tag`), from 0.2.2.

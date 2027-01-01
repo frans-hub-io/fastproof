@@ -603,9 +603,13 @@ fn parsed(p: &Prepared<'_>, point_start: i64) -> Option<ParsedResult> {
     };
     let start = r
         .start_ms
-        .or(r.stop_ms.map(|s| s - r.duration_ms.unwrap_or(0)))
+        .or(r
+            .stop_ms
+            .map(|s| s.saturating_sub(r.duration_ms.unwrap_or(0))))
         .unwrap_or(point_start);
-    let stop = r.stop_ms.unwrap_or(start + r.duration_ms.unwrap_or(0));
+    let stop = r
+        .stop_ms
+        .unwrap_or_else(|| start.saturating_add(r.duration_ms.unwrap_or(0)));
     Some(ParsedResult {
         identity,
         name: display_name,
@@ -613,7 +617,9 @@ fn parsed(p: &Prepared<'_>, point_start: i64) -> Option<ParsedResult> {
         status: r.status,
         start: Some(start),
         stop: Some(stop),
-        duration_ms: r.duration_ms.or(Some((stop - start).max(0))),
+        duration_ms: r
+            .duration_ms
+            .or_else(|| fastproof_model::time::span(start, stop.max(start))),
         status_details: StatusDetails {
             message: r.message.clone(),
             ..Default::default()

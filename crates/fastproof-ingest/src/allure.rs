@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use fastproof_model::time;
 use fastproof_model::{
     AttachmentRef, Category, Container, Description, Executor, GlobalError, Globals, IdentityInput,
     KeyValue, Label, Link, Parameter, ParameterMode, ParsedResult, SourceFormat, SourceRef, Stage,
@@ -236,10 +237,7 @@ pub(crate) fn parse_result(
         interrupted,
         start,
         stop,
-        duration_ms: match (start, stop) {
-            (Some(a), Some(b)) if b >= a => Some(b - a),
-            _ => None,
-        },
+        duration_ms: start.zip(stop).and_then(|(a, b)| time::span(a, b)),
         attempt: None,
         description: description(v),
         parameters: params,

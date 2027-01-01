@@ -11,6 +11,7 @@ use sqlx::Row;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::launch_trust::TRUSTED;
 use crate::launches::{LAUNCH_SELECT, launch_row};
 use crate::{Launch, Page, Store, json_no_nul, no_nul};
 
@@ -465,7 +466,7 @@ impl Store {
     }
 
     /// The newest finished, non-debug launch on `branch` (and the same environment) created
-    /// before `before`, other than `exclude`.
+    /// before `before`, other than `exclude`, and whether it is trusted (`launch_trust`).
     pub async fn baseline_launch(
         &self,
         project_id: Uuid,
@@ -473,9 +474,11 @@ impl Store {
         env_key: Option<&str>,
         exclude: Uuid,
         before: DateTime<Utc>,
-    ) -> anyhow::Result<Option<Launch>> {
+    ) -> anyhow::Result<Option<(Launch, bool)>> {
+        let select =
+            LAUNCH_SELECT.replacen("select ", &format!("select {TRUSTED} as trusted, "), 1);
         let r = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "{LAUNCH_SELECT} where l.project_id = $1 and l.branch = $2 and l.env_key is not distinct from $3 \
+            "{select} where l.project_id = $1 and l.branch = $2 and l.env_key is not distinct from $3 \
              and l.id <> $4 and l.created_at <= $5 and l.status <> 'running' and not l.debug \
              order by l.created_at desc, l.number desc limit 1"
         )))
@@ -486,7 +489,10 @@ impl Store {
         .bind(before)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(r.as_ref().map(launch_row).transpose()?)
+        Ok(match r {
+            Some(r) => Some((launch_row(&r)?, r.try_get("trusted")?)),
+            None => None,
+        })
     }
 
     /// Failed or broken (not muted) results of `launch` whose series was not failed or broken
@@ -905,7 +911,8 @@ impl Store {
     }
 
     /// The newest finished, non-debug launch per branch and environment of a project in the
-    /// last `days`, with the number of launches per branch and environment.
+    /// last `days`, with the number of launches per branch and environment; a trusted launch is
+    /// preferred (`launch_trust`).
     pub async fn quality_rows(
         &self,
         project_id: Uuid,
@@ -914,12 +921,13 @@ impl Store {
         let rows: Vec<(String, String, i32, i32, i32, i64)> = sqlx::query_as(
             "select distinct on (b, e) b, e, count_passed, count_total, count_skipped, n from \
              (select coalesce(branch, '') as b, coalesce(env_key, '') as e, count_passed, count_total, count_skipped, \
-             created_at, count(*) over (partition by coalesce(branch, ''), coalesce(env_key, '')) as n \
+             $3 and created_by_can_sync and not sync_blocked as trusted, created_at, count(*) over (partition by coalesce(branch, ''), coalesce(env_key, '')) as n \
              from launches where project_id = $1 and status = 'finished' and not debug \
-             and created_at > now() - make_interval(days => $2::int)) x order by b, e, created_at desc",
+             and created_at > now() - make_interval(days => $2::int)) x order by b, e, trusted desc, created_at desc",
         )
         .bind(project_id)
         .bind(days)
+        .bind(self.launch_trust)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows

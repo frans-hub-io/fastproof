@@ -24,6 +24,7 @@ use super::types::{
     ErrorSort, ErrorState, ErrorStateChange, ErrorSummary, ErrorTest, ErrorTimelinePoint,
     LaunchCtx, MemoryEntry, NEW_ERRORS_DAYS, OTHER_BRANCH, TRACKED_BRANCHES,
 };
+use crate::launch_trust::{TRUST_DAYS, TRUSTED};
 use crate::tm::TmError;
 use crate::{Launch, Store, no_nul};
 
@@ -1352,8 +1353,14 @@ impl Store {
             .map(str::to_string)
             .or_else(|| launch.vcs.as_ref().and_then(|v| v.branch.clone()))
             .unwrap_or_default();
+        // `t`: whether only trusted launches count, as for the comparison launch (`launch_trust`).
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "with mine as (select distinct coalesce(f.alias_of, r.fingerprint) as canon from results r \
+            "with t as materialized (select $6 \
+                 and ($7 or exists (select 1 from launches l where l.id = $1 and {TRUSTED})) \
+                 and exists (select 1 from launches l where l.project_id = $3 and l.branch = $4 \
+                   and l.created_at <= $2 and l.created_at > $2 - make_interval(days => $8) \
+                   and not l.debug and {TRUSTED}) as only_trusted), \
+             mine as (select distinct coalesce(f.alias_of, r.fingerprint) as canon from results r \
                left join failure_fingerprints f on f.project_id = r.project_id and f.fingerprint = r.fingerprint \
                where r.launch_id = $1 and r.launch_created_at = $2 and r.project_id = $3 \
                  and r.status in {FAILING} and r.fingerprint is not null), \
@@ -1367,13 +1374,16 @@ impl Store {
                  join launches l on l.id = r.launch_id \
                  where m.canon = c.canon and r.launch_created_at >= $2 - make_interval(days => $5) \
                    and r.launch_created_at < $2 and r.launch_id <> $1 and r.status in {FAILING} \
-                   and not l.debug and coalesce(l.branch, '') = $4)"
+                   and not l.debug and coalesce(l.branch, '') = $4 and ({TRUSTED} or not (select only_trusted from t)))"
         )))
         .bind(launch.id)
         .bind(launch.created_at)
         .bind(project_id)
         .bind(&branch)
         .bind(NEW_ERRORS_DAYS as i32)
+        .bind(self.launch_trust())
+        .bind(baseline.is_some())
+        .bind(TRUST_DAYS)
         .fetch_one(&self.pool)
         .await?)
     }

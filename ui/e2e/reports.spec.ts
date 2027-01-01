@@ -122,11 +122,12 @@ test('attachment viewers', async ({ page, context }) => {
   await expect(viewer.getByTestId('text-viewer')).toContainText('Payment gateway answered');
   await page.keyboard.press('Escape');
 
-  const trace = item('trace.zip');
-  const href = await trace.getAttribute('href');
-  expect(href).toMatch(/^\/trace\/index\.html\?trace=/);
-  expect(decodeURIComponent(href?.split('trace=')[1] ?? '')).toMatch(/\/api\/v1\/projects\/web-shop\/attachments\/[0-9a-f-]+\/content$/);
-  await expect(trace).toHaveAttribute('target', '_blank');
+  await item('trace.zip').click();
+  await expect(viewer.getByTestId('trace-command')).toContainText('npx playwright show-trace trace.zip');
+  const viewerLink = viewer.getByTestId('trace-link');
+  await expect(viewerLink).toHaveAttribute('href', /^https:\/\/traces\.example\.com\/\?trace=%2Fapi%2Fv1%2Fmedia%2F/);
+  await expect(viewerLink).toHaveAttribute('target', '_blank');
+  await page.keyboard.press('Escape');
 
   for (const name of ['report.html', 'badge.svg']) {
     const link = item(name);

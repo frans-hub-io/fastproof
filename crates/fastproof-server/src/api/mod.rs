@@ -46,6 +46,7 @@ pub mod wire;
 
 use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::request::Parts;
+use fastproof_store::launch_trust::Contribution;
 use fastproof_store::{Launch, Project};
 use franshub_access::Permission;
 use franshub_auth::{Auth, require};
@@ -346,7 +347,8 @@ impl AppState {
     /// An upload or results batch into a launch. A caller with `cases:sync` makes a launch
     /// started from a plan trusted for code sync (`Store::join_plan_launch`). A caller
     /// without it makes the launch untrusted for good (`sync_blocked`), and a finished
-    /// launch refuses it with 409 `launch_finished` unless it created the launch.
+    /// launch refuses it with 409 `launch_finished` unless it created the launch. A launch a
+    /// caller with `cases:sync` started refuses it with 409 `launch_trusted`.
     pub async fn note_plan_contributor(
         &self,
         auth: &Auth,
@@ -385,13 +387,61 @@ impl AppState {
             .await?
         {
             None => Err(ApiError::not_found("launch")),
-            Some(true) => Ok(()),
-            Some(false) => Err(ApiError::new(
+            Some(Contribution::Allowed) => Ok(()),
+            Some(Contribution::Trusted) => Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "launch_trusted",
+                "a caller with cases:sync started this launch, so a caller without it cannot add to it: \
+                 use the same token in every job of a pipeline, or another externalId",
+            )),
+            Some(Contribution::Finished) => Err(ApiError::new(
                 axum::http::StatusCode::CONFLICT,
                 "launch_finished",
                 "the launch is finished: only its creator or a caller with cases:sync may add to it",
             )),
         }
+    }
+
+    /// A caller joined an existing launch by its external id. Without `cases:sync` it may not
+    /// join a launch of a caller that has it (409 `launch_trusted`); with it, a launch that a
+    /// caller without it started becomes the caller's (`Store::take_over_launch`). A finished
+    /// launch is only named by a join; every write into it has its own check.
+    pub async fn joined_launch(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        launch: &Launch,
+    ) -> ApiResult<()> {
+        if !self.store.launch_trust() || launch.finished_at.is_some() {
+            return Ok(());
+        }
+        let trusted = auth
+            .principal
+            .allowed(&self.perms.cases_sync, Some(&project.key));
+        if !trusted {
+            return self
+                .untrusted_contributor(auth, project, launch, false)
+                .await;
+        }
+        if self
+            .store
+            .take_over_launch(
+                project.id,
+                launch.id,
+                &auth.principal.name,
+                &crate::limits::caller_key(auth),
+            )
+            .await?
+        {
+            self.audit(
+                auth,
+                "launch.takeover",
+                Some(&project.key),
+                serde_json::json!({"launchId": launch.id, "number": launch.number}),
+            )
+            .await;
+        }
+        Ok(())
     }
 
     /// Whether the caller has `cases:review` in the project.

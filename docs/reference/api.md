@@ -115,6 +115,9 @@ A URL that is malformed, expired, altered, or no longer allowed is `404` with th
 At most `FASTPROOF_MEDIA_MAX_STREAMS` bodies are streamed at once per replica; beyond that the answer is `503`
 with `Retry-After`.
 
+When the server has a [trace viewer](../operations/security.md#trace-viewer), the answer also has `traceViewerUrl`: the
+address that opens this attachment in the viewer, valid as long as `url`.
+
 ## Project settings
 
 `GET /api/v1/projects/{key}/settings` returns the whole settings document of a project (needs
@@ -212,6 +215,7 @@ management routes answer:
 | 409 | `run_item_not_final` | A defect on a run item without a final status |
 | 409 | `no_issue_tracker` | A new-issue link when the project has no matching issue tracker |
 | 403 | `ai_self_review` | The creator of an unreviewed AI case reviews or activates it, or the author of a suggestion accepts it |
+| 409 | `launch_trusted` | Joining, results, uploads or the finish of a launch that a caller with `cases:sync` started, by a caller without it |
 | 409 | `launch_finished` | Uploads, results or a second finish into a finished launch by a caller that neither created it nor has `cases:sync` |
 | 409 | `import_busy` | Another import of the project is running |
 | 409 | `history_import_busy`, `history_import_quota` | An import of Allure history is queued or running in the project (or two on the server), or the project started 20 in 24 hours |

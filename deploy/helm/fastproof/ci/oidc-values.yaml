@@ -1,4 +1,6 @@
 publicUrl: https://fastproof.example.com
+traceViewer:
+  url: https://fastproof-traces.example.com
 
 database:
   url: postgres://fastproof:change-me@db.example.com:5432/fastproof?sslmode=verify-full

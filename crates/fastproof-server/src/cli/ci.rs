@@ -12,9 +12,37 @@ pub struct CiMeta {
     pub vcs: LaunchVcs,
 }
 
+/// An address as it is sent: without user info, query and fragment. Git addresses of the form
+/// `git@host:path` keep their user, and lose a password.
+fn clean_url(v: &str) -> String {
+    let v = v.trim();
+    let Some((scheme, rest)) = v.split_once("://") else {
+        let host_at = v.find('/').unwrap_or(v.len());
+        return match v[..host_at].rsplit_once('@') {
+            Some((user, host)) if user.contains(':') => format!("{host}{}", &v[host_at..]),
+            _ => v.to_string(),
+        };
+    };
+    // A password with a slash that is not encoded: everything up to the last `@` is user info.
+    let odd = rest.split('/').next().is_some_and(|a| {
+        !a.contains('@')
+            && a.rsplit_once(':')
+                .is_some_and(|(_, port)| !port.bytes().all(|b| b.is_ascii_digit()))
+    });
+    let rest = match rest.rsplit_once('@') {
+        Some((_, r)) if odd => r,
+        _ => rest,
+    };
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    format!("{scheme}://{host}{path}")
+}
+
 /// Detects the CI; `None` outside of the supported ones.
 pub fn detect(get: &dyn Fn(&str) -> Option<String>) -> Option<CiMeta> {
     let v = |k: &str| get(k).filter(|s| !s.trim().is_empty());
+    let address = |k: &str| v(k).map(|a| clean_url(&a));
     if v("GITLAB_CI").is_some() {
         let pipeline = v("CI_PIPELINE_ID");
         return Some(CiMeta {
@@ -29,12 +57,12 @@ pub fn detect(get: &dyn Fn(&str) -> Option<String>) -> Option<CiMeta> {
                 provider: Some("gitlab".into()),
                 pipeline_id: pipeline,
                 job_id: v("CI_JOB_ID"),
-                url: v("CI_PIPELINE_URL").or(v("CI_JOB_URL")),
+                url: address("CI_PIPELINE_URL").or(address("CI_JOB_URL")),
                 build_order: v("CI_PIPELINE_IID").and_then(|n| n.parse().ok()),
                 merge_request: v("CI_MERGE_REQUEST_IID"),
             },
             vcs: LaunchVcs {
-                repository: v("CI_PROJECT_URL"),
+                repository: address("CI_PROJECT_URL"),
                 branch: v("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME").or(v("CI_COMMIT_REF_NAME")),
                 commit: v("CI_COMMIT_SHA"),
                 commit_url: None,
@@ -45,7 +73,7 @@ pub fn detect(get: &dyn Fn(&str) -> Option<String>) -> Option<CiMeta> {
     if v("GITHUB_ACTIONS").is_some() {
         let run = v("GITHUB_RUN_ID");
         let repo = v("GITHUB_REPOSITORY");
-        let server = v("GITHUB_SERVER_URL").unwrap_or_else(|| "https://github.com".into());
+        let server = address("GITHUB_SERVER_URL").unwrap_or_else(|| "https://github.com".into());
         return Some(CiMeta {
             external_id: run.as_ref().map(|r| {
                 format!(
@@ -95,12 +123,12 @@ pub fn detect(get: &dyn Fn(&str) -> Option<String>) -> Option<CiMeta> {
                 provider: Some("jenkins".into()),
                 pipeline_id: build.clone(),
                 job_id: job,
-                url: v("BUILD_URL"),
+                url: address("BUILD_URL"),
                 build_order: build.and_then(|n| n.parse().ok()),
                 merge_request: v("CHANGE_ID"),
             },
             vcs: LaunchVcs {
-                repository: v("GIT_URL"),
+                repository: address("GIT_URL"),
                 branch: v("BRANCH_NAME")
                     .or(v("GIT_BRANCH").map(|b| b.trim_start_matches("origin/").to_string())),
                 commit: v("GIT_COMMIT"),
@@ -142,6 +170,63 @@ mod tests {
         vars.iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn addresses_are_sent_without_credentials() {
+        for (from, to) in [
+            (
+                "https://ci:s3cret@git.example.com/a/b.git?token=x#y",
+                "https://git.example.com/a/b.git",
+            ),
+            (
+                "https://a@b:c@git.example.com:8443/a",
+                "https://git.example.com:8443/a",
+            ),
+            ("https://git.example.com?token=x", "https://git.example.com"),
+            ("https://ci:a/b@git.example.com", "https://git.example.com"),
+            ("git@git.example.com:a/b.git", "git@git.example.com:a/b.git"),
+            (
+                "ci:s3cret@git.example.com:a/b.git",
+                "git.example.com:a/b.git",
+            ),
+            ("/srv/git/a@b:c", "/srv/git/a@b:c"),
+        ] {
+            assert_eq!(clean_url(from), to);
+        }
+        let m = env(&[
+            ("JENKINS_URL", "https://ci.example.com/"),
+            ("GIT_URL", "https://bot:s3cret@git.example.com/app.git"),
+            (
+                "BUILD_URL",
+                "https://u:s3cret@ci.example.com/job/app/31/?token=s3cret",
+            ),
+        ]);
+        let c = detect(&|k| m.get(k).cloned()).unwrap();
+        assert_eq!(
+            c.vcs.repository.as_deref(),
+            Some("https://git.example.com/app.git")
+        );
+        assert_eq!(
+            c.ci.url.as_deref(),
+            Some("https://ci.example.com/job/app/31/")
+        );
+        let m = env(&[
+            ("GITLAB_CI", "true"),
+            ("CI_PROJECT_URL", "https://u:s3cret@gitlab.example.com/app"),
+            (
+                "CI_JOB_URL",
+                "https://u:s3cret@gitlab.example.com/app/-/jobs/1",
+            ),
+        ]);
+        assert!(!format!("{:?}", detect(&|k| m.get(k).cloned())).contains("s3cret"));
+        let m = env(&[
+            ("GITHUB_ACTIONS", "true"),
+            ("GITHUB_SERVER_URL", "https://u:s3cret@github.example.com"),
+            ("GITHUB_REPOSITORY", "org/app"),
+            ("GITHUB_RUN_ID", "1"),
+        ]);
+        assert!(!format!("{:?}", detect(&|k| m.get(k).cloned())).contains("s3cret"));
     }
 
     #[test]

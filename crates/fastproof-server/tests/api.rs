@@ -70,26 +70,6 @@ async fn auth_is_uniform_and_scoped() {
             .unwrap()
             .contains("script-src 'self'")
     );
-    let r = s.req(Method::GET, "/trace/", None).send().await.unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    assert!(
-        r.headers()["content-security-policy"]
-            .to_str()
-            .unwrap()
-            .contains("worker-src 'self'")
-    );
-    assert_eq!(r.headers()["x-frame-options"], "SAMEORIGIN");
-    let r = s
-        .req(Method::GET, "/trace/sw.bundle.js", None)
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        r.headers()["content-type"]
-            .to_str()
-            .unwrap()
-            .starts_with("text/javascript")
-    );
     let r = s
         .req(Method::GET, "/launches/x", None)
         .send()
@@ -100,7 +80,10 @@ async fn auth_is_uniform_and_scoped() {
         .unwrap()
         .to_string();
     assert!(
-        csp.contains("img-src 'self' data: blob:") && csp.contains("media-src 'self' blob:"),
+        csp.contains("img-src 'self' data: blob:")
+            && csp.contains("media-src 'self' blob:")
+            && csp.contains("connect-src 'self';")
+            && csp.contains("worker-src 'none'"),
         "{csp}"
     );
     let (st, doc) = s.get("/api/openapi.json", ADMIN_TOKEN).await;
@@ -913,4 +896,372 @@ async fn token_sign_in_without_sso() {
         StatusCode::CREATED,
         "bearer requests need no CSRF header"
     );
+}
+
+/// A server with the trace viewer on `traces.localhost`, and a trace attachment in `web`.
+async fn with_viewer(db: &TestDb) -> (Server, String) {
+    let s = Server::start_with(
+        db,
+        &[
+            ("FASTPROOF_PUBLIC_URL", "http://localhost:8080"),
+            ("FASTPROOF_TRACE_VIEWER_URL", "http://traces.localhost:8080"),
+        ],
+    )
+    .await;
+    s.project("web").await;
+    let launch = s.launch("web", None).await;
+    let r = s
+        .req(
+            Method::POST,
+            &format!(
+                "/api/v1/projects/web/launches/{}/attachments",
+                launch["id"].as_str().unwrap()
+            ),
+            Some(ADMIN_TOKEN),
+        )
+        .header("content-type", "text/plain")
+        .header("x-fastproof-attachment-name", "trace.zip")
+        .body("trace bytes")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CREATED);
+    let b: serde_json::Value = r.json().await.unwrap();
+    let (st, m) = s
+        .call(
+            Method::POST,
+            &format!(
+                "/api/v1/projects/web/attachments/{}/media-url",
+                b["id"].as_str().unwrap()
+            ),
+            Some(ADMIN_TOKEN),
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{m}");
+    let url = m["url"].as_str().unwrap().to_string();
+    let viewer = url::Url::parse(m["traceViewerUrl"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        viewer.origin().ascii_serialization(),
+        "http://traces.localhost:8080"
+    );
+    assert_eq!(viewer.path(), "/");
+    assert_eq!(
+        viewer.query_pairs().collect::<Vec<_>>(),
+        vec![("trace".into(), url.as_str().into())]
+    );
+    (s, url)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trace_viewer_is_served_only_on_its_own_host() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let (s, media) = with_viewer(&db).await;
+    let get = |host: &'static str, path: &str| {
+        s.req(Method::GET, path, Some(ADMIN_TOKEN))
+            .header("host", host)
+            .send()
+    };
+    let viewer = "traces.localhost:8080";
+    let app = "localhost:8080";
+
+    let r = get(viewer, "/").await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        csp.contains("connect-src 'self';") && csp.contains("frame-src 'self';"),
+        "{csp}"
+    );
+    assert_eq!(r.headers()["cross-origin-opener-policy"], "same-origin");
+    assert!(r.headers().get("set-cookie").is_none());
+    assert!(r.text().await.unwrap().contains("Playwright"));
+    let r = get(viewer, "/sw.bundle.js").await.unwrap();
+    assert!(
+        r.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/javascript")
+    );
+    assert!(
+        r.headers()["content-security-policy"]
+            .to_str()
+            .unwrap()
+            .contains("connect-src 'self';")
+    );
+    let sw = r.text().await.unwrap();
+    assert!(
+        sw.contains("opens only traces of its FastProof server") && sw.contains("snapshotServer")
+    );
+
+    let r = get(viewer, &media).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(
+        r.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    assert_eq!(
+        r.headers()["content-security-policy"],
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(r.text().await.unwrap(), "trace bytes");
+    let r = get(viewer, "/api/v1/media/a.b.c").await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+
+    for path in [
+        "/api/v1/me",
+        "/api/v1/projects",
+        "/api/v1/projects/web/launches",
+        "/api/openapi.json",
+        "/api/docs/",
+        "/auth/login",
+        "/auth/config",
+        "/mcp",
+        "/rp/api/health",
+        "/healthz",
+        "/p/web",
+        "/uiMode.html",
+        "/trace/",
+    ] {
+        let r = get(viewer, path).await.unwrap();
+        assert_eq!(
+            r.status(),
+            StatusCode::NOT_FOUND,
+            "{path} on the viewer's host"
+        );
+    }
+    for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+        let r = s
+            .req(method.clone(), "/api/v1/projects", Some(ADMIN_TOKEN))
+            .header("host", viewer)
+            .json(&json!({"key": "x", "name": "x"}))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_client_error(), "{method}");
+    }
+
+    for path in [
+        "/sw.bundle.js",
+        "/snapshot.html",
+        "/trace/snapshot.html",
+        "/trace/index.html",
+    ] {
+        let r = get(app, path).await.unwrap();
+        let text = r.text().await.unwrap();
+        assert!(
+            !text.contains("snapshotServer") && !text.contains("Playwright"),
+            "{path}"
+        );
+    }
+    assert_eq!(
+        get(app, "/api/v1/me").await.unwrap().status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_host_of_its_own_there_is_no_trace_viewer() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    for path in [
+        "/trace",
+        "/trace/",
+        "/trace/index.html",
+        "/trace/file/resources/p",
+        "/trace/snapshot/x",
+    ] {
+        let r = s.req(Method::GET, path, None).send().await.unwrap();
+        assert_eq!(r.status(), StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(
+            r.headers()["content-security-policy"],
+            "default-src 'none'; frame-ancestors 'none'"
+        );
+        assert!(r.text().await.unwrap().contains("not at this address"));
+    }
+    // The address of the worker that older releases registered answers one that removes itself.
+    let r = s
+        .req(Method::GET, "/trace/sw.bundle.js", None)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(
+        r.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/javascript")
+    );
+    assert_eq!(r.headers()["cache-control"], "no-store");
+    let sw = r.text().await.unwrap();
+    assert!(
+        sw.contains("registration.unregister()") && !sw.contains("'fetch'"),
+        "{sw}"
+    );
+
+    s.project("web").await;
+    let launch = s.launch("web", None).await;
+    let r = s
+        .req(
+            Method::POST,
+            &format!(
+                "/api/v1/projects/web/launches/{}/attachments",
+                launch["id"].as_str().unwrap()
+            ),
+            Some(ADMIN_TOKEN),
+        )
+        .header("content-type", "text/javascript")
+        .body("1")
+        .send()
+        .await
+        .unwrap();
+    let id = r.json::<serde_json::Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, m) = s
+        .call(
+            Method::POST,
+            &format!("/api/v1/projects/web/attachments/{id}/media-url"),
+            Some(ADMIN_TOKEN),
+            None,
+        )
+        .await;
+    assert!(m.get("traceViewerUrl").is_none(), "{m}");
+
+    // Attachments are data: a browser cannot load one as a script, a worker or a style sheet.
+    let content = format!("/api/v1/projects/web/attachments/{id}/content");
+    let media = m["url"].as_str().unwrap();
+    for (path, dest, want) in [
+        (content.as_str(), "script", StatusCode::FORBIDDEN),
+        (content.as_str(), "serviceworker", StatusCode::FORBIDDEN),
+        (content.as_str(), "style", StatusCode::FORBIDDEN),
+        (media, "worker", StatusCode::FORBIDDEN),
+        (content.as_str(), "empty", StatusCode::OK),
+        (content.as_str(), "document", StatusCode::OK),
+        (media, "video", StatusCode::OK),
+    ] {
+        let r = s
+            .req(Method::GET, path, Some(ADMIN_TOKEN))
+            .header("sec-fetch-dest", dest)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), want, "{dest}");
+    }
+}
+
+fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        z.start_file(*name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(data).unwrap();
+    }
+    z.finish().unwrap().into_inner()
+}
+
+/// What an upload may claim is stored as people can read it: names on one line, durations
+/// within their range, and every reference to a file with its own content type.
+#[tokio::test]
+async fn uploaded_values_are_stored_readable() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let s = Server::start(&db).await;
+    s.project("web").await;
+    let launch = s.launch("web", None).await;
+    let lid = launch["id"].as_str().unwrap();
+    let result = json!({"uuid": "u1", "name": "pays\n\u{202e}twice", "fullName": "shop.Cart#pays",
+        "status": "passed", "start": i64::MIN, "stop": i64::MAX,
+        "steps": [{"name": "open\u{202e}", "status": "passed"}],
+        "attachments": [
+            {"name": "page\u{202e}lmth", "source": "a.bin", "type": "text/html"},
+            {"name": "page", "source": "a.bin", "type": "text/plain"},
+            {"name": "page again", "source": "a.bin", "type": "text/html"}]})
+    .to_string();
+    let u = s
+        .ingest(
+            "web",
+            lid,
+            zip_of(&[
+                ("u1-result.json", result.as_bytes()),
+                ("a.bin", b"the same bytes"),
+            ]),
+            "",
+        )
+        .await;
+    assert_eq!(u["status"], "done", "{u}");
+    let r = s.results("web", lid, "").await.remove(0);
+    assert_eq!(r["name"], "pays twice", "{r}");
+    assert!(r["durationMs"].is_null(), "{r}");
+    let (_, full) = s
+        .get(
+            &format!("/api/v1/projects/web/results/{}", r["id"].as_str().unwrap()),
+            ADMIN_TOKEN,
+        )
+        .await;
+    let attempt = &full["attempts"][0];
+    let atts = attempt["attachments"].as_array().unwrap();
+    assert_eq!(atts.len(), 3, "{full}");
+    assert_eq!(atts[0]["name"], "pagelmth");
+    for (a, want) in atts.iter().zip(["text/html", "text/plain", "text/html"]) {
+        let r = s
+            .req(
+                Method::GET,
+                &format!(
+                    "/api/v1/projects/web/attachments/{}/content",
+                    a["id"].as_str().unwrap()
+                ),
+                Some(ADMIN_TOKEN),
+            )
+            .send()
+            .await
+            .unwrap();
+        let ct = r.headers()["content-type"].to_str().unwrap();
+        assert!(ct.starts_with(want), "{ct} for {a}");
+    }
+    assert!(!full.to_string().contains('\u{202e}'), "{full}");
+}
+
+/// The upgrade that moved the trace viewer ends the browser sessions of the older release once.
+#[tokio::test]
+async fn the_viewer_move_signs_everybody_out_once() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    Server::start(&db).await.stop().await;
+    let sign_in = || async {
+        sqlx::query(
+            "insert into platform_sessions (key, name, created_at, last_seen, expires_at) \
+             values ('k', 'ann', now(), now(), now() + interval '1 hour') on conflict do nothing",
+        )
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    };
+    let sessions = || async {
+        sqlx::query_scalar::<_, i64>("select count(*) from platform_sessions")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    sign_in().await;
+    sqlx::query("delete from fastproof_schema_migrations where version = 1201")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    Server::start(&db).await.stop().await;
+    assert_eq!(sessions().await, 0, "the upgrade ends the sessions");
+    sign_in().await;
+    Server::start(&db).await.stop().await;
+    assert_eq!(sessions().await, 1, "a restart does not");
 }

@@ -1,6 +1,7 @@
 //! Playwright JSON reporter output.
 
 use fastproof_model::normalize::{normalize_path, normalize_text};
+use fastproof_model::time;
 use fastproof_model::{
     AttachmentRef, GlobalError, IdentityInput, Label, LaunchMeta, Link, ParsedResult, SourceFormat,
     SourceRef, Stage, Status, StatusDetails, Step, TestIdentity,
@@ -134,7 +135,7 @@ pub(crate) fn parse(
     meta.stop = meta
         .start
         .zip(f64_field(stats, "duration"))
-        .map(|(s, d)| s + d.round() as i64);
+        .and_then(|(s, d)| time::end(s, d.round() as i64));
     let max = ctx.limits.max_log_bytes;
     let errors = arr(v, "errors")
         .iter()
@@ -395,7 +396,7 @@ fn visit_spec(
                 },
                 interrupted: raw == "interrupted",
                 start,
-                stop: start.zip(duration).map(|(s, d)| s + d),
+                stop: start.zip(duration).and_then(|(s, d)| time::end(s, d)),
                 duration_ms: duration,
                 attempt: Some(retry),
                 labels: labels.clone(),

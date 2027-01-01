@@ -6,6 +6,7 @@ import type { Attachment } from '../api/types';
 import { server } from '../mocks/node';
 import { renderWith } from '../test/render';
 import { AttachmentList } from './AttachmentList';
+import { showTraceCommand } from '../lib/attachments';
 import { AttachmentBody } from './AttachmentViewer';
 
 const P = 'web-shop';
@@ -78,9 +79,42 @@ describe('attachment viewers', () => {
     expect(document.querySelector('iframe')).toBeNull();
   });
 
-  it('links a Playwright trace to the hosted trace viewer', () => {
-    renderWith(<AttachmentBody project={P} attachment={a('t1', 'trace.zip', 'application/zip', 'trace')} />);
-    expect(screen.getByTestId('trace-link').getAttribute('href')).toMatch(/^\/trace\/index\.html\?trace=http/);
+  describe('Playwright trace', () => {
+    const trace = a('t1', 'trace.zip', 'application/zip', 'trace');
+    const answer = (extra: object) =>
+      server.use(http.post('/api/v1/projects/web-shop/attachments/t1/media-url', () => HttpResponse.json({ url: '/api/v1/media/tok', expiresAt: new Date(Date.now() + 900_000).toISOString(), ...extra })));
+
+    it('offers the download and the command when the server has no trace viewer', async () => {
+      answer({});
+      renderWith(<AttachmentBody project={P} attachment={trace} />);
+      expect((await screen.findByTestId('trace-command')).textContent).toBe('npx playwright show-trace trace.zip');
+      expect(screen.queryByTestId('trace-link')).toBeNull();
+    });
+
+    it('links to the trace viewer on its own address', async () => {
+      answer({ traceViewerUrl: 'https://traces.example.com/?trace=%2Fapi%2Fv1%2Fmedia%2Ftok' });
+      renderWith(<AttachmentBody project={P} attachment={trace} />);
+      const link = await screen.findByTestId('trace-link');
+      expect(link).toHaveAttribute('href', 'https://traces.example.com/?trace=%2Fapi%2Fv1%2Fmedia%2Ftok');
+      expect(link).toHaveAttribute('target', '_blank');
+      expect(link.getAttribute('rel')).toContain('noopener');
+      expect(screen.getByTestId('trace-command')).toBeInTheDocument();
+    });
+
+    it('never links to a viewer on the host of the app', async () => {
+      for (const url of [`${window.location.origin}/?trace=x`, `http://${window.location.hostname}:9999/?trace=x`, 'javascript:alert(1)', 'nonsense']) {
+        answer({ traceViewerUrl: url });
+        const { unmount } = renderWith(<AttachmentBody project={P} attachment={trace} />);
+        await screen.findByTestId('trace-command');
+        expect(screen.queryByTestId('trace-link')).toBeNull();
+        unmount();
+      }
+    });
+
+    it('puts only a plain file name into the command', () => {
+      expect(showTraceCommand('login-trace_1.zip')).toBe('npx playwright show-trace login-trace_1.zip');
+      for (const name of ['trace', 'a b.zip', '$(x).zip', '--help', 'a;b', '', 'трейс.zip']) expect(showTraceCommand(name)).toBe('npx playwright show-trace trace.zip');
+    });
   });
 
   it('lists attachments, groups Playwright triples and opens the viewer', async () => {

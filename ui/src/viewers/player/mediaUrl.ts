@@ -5,6 +5,8 @@ import { refreshAllowed, refreshDelay } from './playerMath';
 export interface MediaUrl {
   url: string;
   expiresAt: string;
+  /** Opens the attachment in the trace viewer; absent when the server has none. */
+  traceViewerUrl?: string | null;
 }
 
 export async function requestMediaUrl(project: string, id: string): Promise<MediaUrl> {
@@ -13,10 +15,23 @@ export async function requestMediaUrl(project: string, id: string): Promise<Medi
   return m;
 }
 
+/** The trace viewer address of a media address, only when it is on another origin than this app. */
+export function traceViewerAddress(m: MediaUrl): string | null {
+  if (!m.traceViewerUrl) return null;
+  try {
+    const u = new URL(m.traceViewerUrl);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname !== window.location.hostname ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 const RETRY_MS = 30_000;
 
 export interface MediaSource {
   src: string | undefined;
+  /** The address of the trace viewer for it, `null` when the server has no viewer. */
+  viewer: string | null;
   error: string | null;
   /** Ask for a new address now (for example after a 404). `false` when refreshing too often or failing. */
   refresh: () => Promise<boolean>;
@@ -28,6 +43,7 @@ export interface MediaSource {
  */
 export function useMediaSource(project: string, id: string): MediaSource {
   const [src, setSrc] = useState<string | undefined>();
+  const [viewer, setViewer] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const history = useRef<number[]>([]);
@@ -46,6 +62,7 @@ export function useMediaSource(project: string, id: string): MediaSource {
         const m = await requestMediaUrl(project, id);
         if (!alive.current) return false;
         setSrc(m.url);
+        setViewer(traceViewerAddress(m));
         setError(null);
         timer.current = setTimeout(() => void loadRef.current(false), refreshDelay(m.expiresAt, Date.now()));
         return true;
@@ -67,6 +84,7 @@ export function useMediaSource(project: string, id: string): MediaSource {
     alive.current = true;
     history.current = [];
     setSrc(undefined);
+    setViewer(null);
     setError(null);
     void load(true);
     return () => {
@@ -76,5 +94,5 @@ export function useMediaSource(project: string, id: string): MediaSource {
   }, [load]);
 
   const refresh = useCallback(() => load(false), [load]);
-  return { src, error, refresh };
+  return { src, viewer, error, refresh };
 }

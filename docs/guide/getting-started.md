@@ -74,8 +74,14 @@ token**. The token stays in that browser tab only (session storage, gone when th
 personal tokens with an expiry under **API tokens**, or configure OIDC
 ([Configuration](../operations/configuration.md)) and the page offers **Sign in with SSO** as well.
 
-While signed in with a token, the Playwright trace viewer and opening HTML or SVG attachments in a sandboxed
-tab are not available (they need a browser session); download those files instead.
+While signed in with a token, opening HTML or SVG attachments in a sandboxed tab is not available (it needs a
+browser session); download those files instead.
+
+Playwright traces are offered as a download with the command `npx playwright show-trace <file>`. To open them in the
+browser, give the trace viewer a host name of its own. For a local try, add
+`-e FASTPROOF_PUBLIC_URL=http://localhost:8080 -e FASTPROOF_TRACE_VIEWER_URL=http://traces.localhost:8080` to the
+`docker run` command (browsers resolve `*.localhost` to your machine). See
+[Trace viewer](../operations/security.md#trace-viewer).
 
 ## Option 2: Docker Compose with PostgreSQL and Garage
 

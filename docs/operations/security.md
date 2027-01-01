@@ -40,7 +40,7 @@ their `exp`; keep their lifetime at the provider short.
 
 Bindings (`user:<name>`), sessions and the audit log use the user name from `FASTPROOF_OIDC_USERNAME_CLAIM`. The
 first sign-in of a name records which identity of the provider (`sub`) it is, and from then on the name belongs
-to that identity: another one with the same name is refused (`loginError=identity_conflict` after a sign-in,
+to that identity, in the browser and for bearer JWTs alike: another one with the same name is refused (`loginError=identity_conflict` after a sign-in,
 `403` for a bearer JWT), with a warning in the server log. The sign-in page then asks the person to turn to an
 administrator and does not say why; the log and the audit log do. Names used before
 0.2.4 are recorded at the first sign-in after the update, for the account that signs in. If that is not the right
@@ -61,7 +61,13 @@ under the same issuer. Managed API tokens have names of their own and are not ch
 created when the person leaves.
 
 Use a username claim that people cannot change themselves. `FASTPROOF_OIDC_BIND_IDENTITY=false` turns the check
-off, for providers that do not keep `sub` stable.
+off, for providers that do not keep `sub` stable. When the issuer URL changes, names are recorded anew for the new
+issuer.
+
+Some providers give one person another `sub` for every client (pairwise subjects). Then a person who signs in with
+the browser is refused with a bearer JWT. `FASTPROOF_OIDC_PAIRWISE_SUBJECTS=true` is for them: bearer JWTs get a record
+of their own, so the first bearer JWT with a name owns the name for bearer JWTs, whoever signs in with it in the
+browser. Leave it off for every other provider.
 
 ## Roles and permissions
 

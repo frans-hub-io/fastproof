@@ -205,7 +205,9 @@ pub async fn start(
             let launch = s.launch_of(&p, id).await?;
             s.refuse_merged(&launch)?;
             let creator = s.store.launch_creator(id).await?.unwrap_or_default();
-            if creator != who {
+            let key = crate::limits::caller_key(&auth);
+            let caller = s.launch_caller(&auth, &p.key, &key);
+            if !s.store.created_launch(p.id, id, &caller).await? {
                 return Err(RpError::conflict(
                     "rerun: only the creator of a launch may open it again",
                 ));

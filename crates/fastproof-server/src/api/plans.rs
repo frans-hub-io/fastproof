@@ -467,6 +467,9 @@ pub async fn start_plan_launch(
         .map_err(tm_error)?;
     let launch = started.launch;
     if started.created {
+        s.store
+            .set_launch_owner_key(launch.id, &crate::limits::caller_key(&auth))
+            .await?;
         audit_start(&s, &auth, &p, id, &launch, started.run_items, &body).await;
     }
     let ci_hint = hint_of(&p.key, &launch, &external_id, &body, started.automated);
@@ -682,6 +685,11 @@ async fn start_in_ci(
             }
             Ok(started) => {
                 launches.push(started.launch.clone());
+                let key = crate::limits::caller_key(auth);
+                if let Err(e) = s.store.set_launch_owner_key(started.launch.id, &key).await {
+                    failure = Some(e.into());
+                    break;
+                }
                 audit_start(
                     s,
                     auth,

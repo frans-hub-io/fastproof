@@ -55,6 +55,12 @@ with `cases:sync`. Anyone else with `launches:write` gets `409 launch_finished`.
 attachments (also [direct uploads](../guide/direct-uploads.md)), log lines, a second finish, and
 `PATCH .../launches/{id}` (name, attributes, `important`), which callers with `results:triage` may send too.
 
+The creator is the API token or the person itself, not the name: a person with the name of a token, or a new token
+with the name of a revoked one, is somebody else. So after a token is replaced, its finished launches take writes only
+from callers with `cases:sync`. Launches from a plan or from imported history that are older than 0.2.4, and all
+launches from before 0.2.0, have only the name of the creator; there the name still counts, unless the launch was
+started with `cases:sync` and the caller does not have it.
+
 So late results of the pipeline that owns the launch still arrive. [Signals](../guide/signals.md) are accepted from
 every caller with `launches:write`, because traces and mock reports come from other systems after the run. A launch
 merged into another one takes no writes (`409 launch_merged`).

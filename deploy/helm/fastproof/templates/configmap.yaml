@@ -210,6 +210,9 @@ data:
   {{- if eq (toString $o.bindIdentity) "false" }}
   FASTPROOF_OIDC_BIND_IDENTITY: "false"
   {{- end }}
+  {{- if $o.pairwiseSubjects }}
+  FASTPROOF_OIDC_PAIRWISE_SUBJECTS: "true"
+  {{- end }}
   {{- if or $o.ca.existingSecret $o.ca.existingConfigMap }}
   FASTPROOF_OIDC_CA_FILE: /etc/fastproof/ca/oidc.crt
   {{- end }}

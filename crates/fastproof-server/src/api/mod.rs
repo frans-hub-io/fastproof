@@ -46,6 +46,7 @@ pub mod wire;
 
 use axum::extract::{FromRequestParts, Path, Query};
 use axum::http::request::Parts;
+use fastproof_store::launches::LaunchCaller;
 use fastproof_store::{Launch, Project};
 use franshub_access::Permission;
 use franshub_auth::{Auth, require};
@@ -418,9 +419,11 @@ impl AppState {
         launch: &Launch,
         mark: bool,
     ) -> ApiResult<()> {
+        let key = crate::limits::caller_key(auth);
+        let caller = self.launch_caller(auth, &project.key, &key);
         match self
             .store
-            .untrusted_contributor(project.id, launch.id, &auth.principal.name, mark)
+            .untrusted_contributor(project.id, launch.id, &caller, mark)
             .await?
         {
             None => Err(ApiError::not_found("launch")),
@@ -430,6 +433,22 @@ impl AppState {
                 "launch_finished",
                 "the launch is finished: only its creator or a caller with cases:sync may write to it",
             )),
+        }
+    }
+
+    /// The caller as the store knows who starts a launch; `key`: [`crate::limits::caller_key`].
+    pub fn launch_caller<'a>(
+        &self,
+        auth: &'a Auth,
+        project: &str,
+        key: &'a str,
+    ) -> LaunchCaller<'a> {
+        LaunchCaller {
+            name: &auth.principal.name,
+            key: Some(key),
+            can_sync: auth
+                .principal
+                .allowed(&self.perms.cases_sync, Some(project)),
         }
     }
 

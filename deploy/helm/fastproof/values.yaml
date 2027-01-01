@@ -305,6 +305,7 @@ oidc:
   postLogoutRedirect: ""
   insecureCookie: false
   bindIdentity: true
+  pairwiseSubjects: false
   ca:
     existingSecret: ""
     existingConfigMap: ""

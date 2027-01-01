@@ -192,6 +192,11 @@ fn user_admin<'a>(
     if name.is_empty() || name.len() > franshub_oidc::session::MAX_NAME_BYTES {
         return Err(ApiError::bad_request("a user name has 1 to 256 bytes"));
     }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "a user name has no control characters",
+        ));
+    }
     s.platform.oidc().map(|rt| rt.as_ref()).ok_or_else(|| {
         ApiError::new(
             axum::http::StatusCode::NOT_FOUND,

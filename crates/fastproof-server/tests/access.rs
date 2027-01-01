@@ -336,6 +336,135 @@ async fn a_finished_launch_takes_writes_by_one_rule() {
     s.stop().await;
 }
 
+/// The creator of a launch is the token or the person, not the name.
+#[tokio::test]
+async fn somebody_with_the_name_of_the_creator_is_not_the_creator() {
+    let Some(db) = TestDb::new().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let access = dir.path().join("access.yaml");
+    let bindings = "bindings:\n  - subject: group:mr\n    role: mr-uploader\n    scopes: [\"*\"]\n";
+    std::fs::write(&access, format!("{ROLES}{bindings}")).unwrap();
+    let extra = [("FASTPROOF_ACCESS_FILE", access.to_str().unwrap())];
+    let issuer = provider().await;
+    let mut s = sso_server(&db, &issuer, &extra, |_| {}).await;
+    s.project("shop").await;
+    let first = s.token("ci", "mr-uploader", &["shop"]).await;
+    let finished = async |token: &str| {
+        let base = "/api/v1/projects/shop/launches";
+        let (st, l) = s.post(base, token, json!({"name": "mine"})).await;
+        assert!(st.is_success(), "{l}");
+        let path = format!("{base}/{}", id(&l));
+        let (st, b) = s.post(&format!("{path}/finish"), token, json!({})).await;
+        assert!(st.is_success(), "{b}");
+        path
+    };
+    let launch = finished(&first).await;
+    let old = finished(&first).await;
+    let trusted = finished(ADMIN_TOKEN).await;
+    // As launches without a key are stored.
+    for (path, name) in [(&old, "ci"), (&trusted, "ci")] {
+        let launch = path.rsplit('/').next().unwrap();
+        sqlx::query(
+            "update launches set created_by_key = null, created_by = $2 where id = $1::uuid",
+        )
+        .bind(launch)
+        .bind(name)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+
+    let secret = "p".repeat(43);
+    let now = chrono::Utc::now();
+    franshub_store_pg::PgPlatformStore::new(db.pool.clone())
+        .create_session(
+            &franshub_oidc::session::digest(&secret),
+            &SessionRecord {
+                name: "ci".into(),
+                groups: vec!["mr".into()],
+                created_at: now,
+                last_seen: now,
+                id_token: None,
+            },
+            now + chrono::Duration::hours(1),
+        )
+        .await
+        .unwrap();
+    let person = async |path: &str| {
+        reqwest::Client::new()
+            .patch(format!("{}{path}", s.base))
+            .header("cookie", format!("franshub_session={secret}"))
+            .header("x-franshub-request", "1")
+            .json(&json!({"name": "renamed"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let patch = async |path: &str, token: &str| {
+        let body = Some(json!({"name": "renamed"}));
+        s.call(Method::PATCH, path, Some(token), body).await.0
+    };
+    assert_eq!(person(&launch).await, StatusCode::CONFLICT);
+    assert_eq!(patch(&launch, &first).await, StatusCode::OK);
+
+    let (_, tokens) = s.get("/api/v1/tokens", ADMIN_TOKEN).await;
+    let token_id = id(&tokens["tokens"][0]);
+    let (st, b) = s
+        .call(
+            Method::DELETE,
+            &format!("/api/v1/tokens/{token_id}"),
+            Some(ADMIN_TOKEN),
+            None,
+        )
+        .await;
+    assert!(st.is_success(), "{b}");
+    let second = s.token("ci", "mr-uploader", &["shop"]).await;
+    assert_eq!(patch(&launch, &second).await, StatusCode::CONFLICT);
+    assert_eq!(patch(&old, &second).await, StatusCode::OK, "only a name");
+    assert_eq!(
+        patch(&trusted, &second).await,
+        StatusCode::CONFLICT,
+        "started with cases:sync"
+    );
+
+    // A launch started from a plan has its creator too.
+    let (st, case) = s
+        .post(
+            "/api/v1/projects/shop/cases",
+            ADMIN_TOKEN,
+            json!({"name": "Look"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{case}");
+    let (st, plan) = s
+        .post(
+            "/api/v1/projects/shop/test-plans",
+            ADMIN_TOKEN,
+            json!({"name": "smoke", "kind": "managed", "caseNumbers": [case["number"]]}),
+        )
+        .await;
+    assert!(st.is_success(), "{plan}");
+    let (st, b) = s
+        .post(
+            &format!("/api/v1/projects/shop/test-plans/{}/launches", id(&plan)),
+            ADMIN_TOKEN,
+            json!({"name": "from the plan"}),
+        )
+        .await;
+    assert!(st.is_success(), "{b}");
+    let key: Option<String> =
+        sqlx::query_scalar("select created_by_key from launches where id = $1::uuid")
+            .bind(id(&b["launch"]))
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+    assert!(key.is_some_and(|k| k.starts_with("token:")));
+    s.stop().await;
+}
+
 async fn provider() -> String {
     provider_with(Arc::default()).await
 }
@@ -455,6 +584,13 @@ async fn an_administrator_ends_sessions_and_releases_names() {
         .call(Method::DELETE, sessions, Some(ADMIN_TOKEN), None)
         .await;
     assert_eq!((st, b), (StatusCode::OK, json!({"ended": 2})));
+    for what in ["sessions", "identity"] {
+        for name in ["bo%00ris", "bo%0Aris", "%7F"] {
+            let path = format!("/api/v1/admin/users/{name}/{what}");
+            let (st, b) = s.call(Method::DELETE, &path, Some(ADMIN_TOKEN), None).await;
+            assert_eq!(st, StatusCode::BAD_REQUEST, "{path}: {b}");
+        }
+    }
     assert_eq!(me(0).await, StatusCode::UNAUTHORIZED);
     assert_eq!(me(1).await, StatusCode::UNAUTHORIZED);
     assert_eq!(me(2).await, StatusCode::OK);
@@ -578,6 +714,29 @@ async fn sign_ins_store_nothing_and_clients_do_not_wait_for_each_other() {
             at_once,
             "trusted: {proxies:?}"
         );
+
+        // A client that failed often waits; another one does not, and nobody does when the address
+        // is that of a proxy.
+        let end = async |(cookie, state): &(String, String), client: &str| {
+            let at = std::time::Instant::now();
+            let r = http
+                .get(format!("{base}/auth/callback?code=c&state={state}"))
+                .header("x-forwarded-for", client)
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap();
+            let to = r.headers()["location"].to_str().unwrap().to_string();
+            (to, at.elapsed().as_millis())
+        };
+        let (to, slow) = end(&started[30], "203.0.113.9").await;
+        assert_eq!(to, "/?loginError=failed");
+        assert_eq!(slow >= 1500, !proxies.is_empty(), "{proxies:?}: {slow} ms");
+        let (to, other) = end(&started[31], "198.51.100.4").await;
+        assert_eq!(to, "/?loginError=failed");
+        assert!(other < 1500, "{proxies:?}: {other} ms");
+        let (to, _) = end(&started[31], "198.51.100.4").await;
+        assert_eq!(to, "/?loginError=invalid_state", "a sign-in ends once");
         s.stop().await;
     }
 }

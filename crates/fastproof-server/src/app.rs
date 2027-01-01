@@ -384,7 +384,9 @@ pub async fn platform(
                     .unwrap_or_default(),
             );
         if cfg.oidc_bind_identity {
-            rt = rt.with_identities(pg.clone());
+            rt = rt
+                .with_identities(pg.clone())
+                .with_pairwise_subjects(cfg.oidc_pairwise_subjects);
         }
         let rt = Arc::new(rt);
         rt.start().await.context("starting OIDC")?;

@@ -344,7 +344,8 @@ OIDC is off until `FASTPROOF_OIDC_ISSUER` is set; then the other variables apply
 | `FASTPROOF_OIDC_COOKIE_NAME` | `franshub` | Base name of the session cookies |
 | `FASTPROOF_OIDC_INSECURE_COOKIE` | `false` | Cookies without `Secure`; only for a loopback redirect URL in development |
 | `FASTPROOF_OIDC_POST_LOGOUT_REDIRECT` | public URL | Where the provider sends the browser after logout |
-| `FASTPROOF_TRUSTED_PROXIES` | empty | Addresses of the reverse proxies, ingress or gateway in front of FastProof: a comma list of IP addresses and CIDR ranges, for example `198.51.100.7,2001:db8::/32`. Only from these the client address in `X-Forwarded-For` is taken |
+| `FASTPROOF_OIDC_PAIRWISE_SUBJECTS` | `false` | Only for a provider that gives one person another `sub` per client; see [User names belong to one identity](security.md#user-names-belong-to-one-identity) |
+| `FASTPROOF_TRUSTED_PROXIES` | empty | Recommended behind every proxy. Addresses of the reverse proxies, ingress or gateway in front of FastProof: a comma list of IP addresses and CIDR ranges, for example `198.51.100.7,2001:db8::/32`. Only from these the client address in `X-Forwarded-For` is taken |
 
 ### Sign-in
 
@@ -357,7 +358,16 @@ When the browser comes back from the provider, the server asks the provider for 
 time per replica, and 8 per client. More of them wait, up to 10 seconds. Behind a proxy every request comes from the
 address of the proxy, and all clients wait in one line of 32. Set `FASTPROOF_TRUSTED_PROXIES` to the proxy, so that
 each client has a line of its own; the server logs a hint (`proxy_not_trusted`) when sign-ins wait too long without
-it. List only proxies that set or append to `X-Forwarded-For` themselves, and no address that clients come from;
+it.
+
+The cookie of a sign-in is taken once per replica. A client whose token requests fail ten times within a minute is
+slowed down, not locked out: until the minute is over, its next ones go one by one, one per second, and one that
+would wait longer than 10 seconds ends with a message to try again. Other clients do not notice. Without
+`FASTPROOF_TRUSTED_PROXIES` the server cannot tell the clients behind a proxy apart; it then slows nobody down,
+because that would stop the sign-ins of everybody, and the provider gets as many requests as the line of 32 lets
+through.
+
+List only proxies that set or append to `X-Forwarded-For` themselves, and no address that clients come from;
 networks wider than `/8` (IPv4) or `/16` (IPv6, except private ones) are refused at start.
 
 ## Integrations

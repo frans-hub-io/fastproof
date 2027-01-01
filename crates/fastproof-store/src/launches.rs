@@ -257,6 +257,23 @@ pub(crate) async fn insert_launch_with(
     Ok(Some(id))
 }
 
+/// Who starts or writes into a launch.
+#[derive(Clone, Copy, Debug)]
+pub struct LaunchCaller<'a> {
+    pub name: &'a str,
+    /// The managed token or the account (`limits::caller_key` of the server). A name can be given
+    /// to another token later, a key cannot.
+    pub key: Option<&'a str>,
+    /// Whether the caller has `cases:sync`.
+    pub can_sync: bool,
+}
+
+/// SQL condition: the caller with the name `$3`, the key `$4` and `cases:sync` `$5` created the launch. A
+/// launch without a key (from a plan or imported history before 0.2.4, or from before 0.2.0) is known by the
+/// name, but a caller without `cases:sync` did not start one that was started with it.
+const CREATOR: &str = "(case when created_by_key is null then created_by is not distinct from $3 \
+    and (not created_by_can_sync or $5) else created_by_key is not distinct from $4 end)";
+
 impl Store {
     /// Creates a launch, or returns the existing one with the same external id (`false`).
     pub async fn start_launch(
@@ -370,16 +387,18 @@ impl Store {
         &self,
         project_id: Uuid,
         launch_id: Uuid,
-        by: &str,
+        by: &LaunchCaller<'_>,
         mark: bool,
     ) -> anyhow::Result<Option<bool>> {
-        let r: Option<(bool, bool)> = sqlx::query_as(
-            "select finished_at is null or created_by is not distinct from $3, sync_blocked \
-             from launches where id = $1 and project_id = $2",
-        )
+        let r: Option<(bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select finished_at is null or {CREATOR}, sync_blocked \
+             from launches where id = $1 and project_id = $2"
+        )))
         .bind(launch_id)
         .bind(project_id)
-        .bind(no_nul(by))
+        .bind(no_nul(by.name))
+        .bind(by.key.map(no_nul))
+        .bind(by.can_sync)
         .fetch_optional(&self.pool)
         .await?;
         let Some((allowed, blocked)) = r else {
@@ -395,6 +414,26 @@ impl Store {
             .await?;
         }
         Ok(Some(allowed))
+    }
+
+    /// Whether `by` created a launch, by its key as in [`Store::untrusted_contributor`].
+    pub async fn created_launch(
+        &self,
+        project_id: Uuid,
+        launch_id: Uuid,
+        by: &LaunchCaller<'_>,
+    ) -> anyhow::Result<bool> {
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select {CREATOR} from launches where id = $1 and project_id = $2"
+        )))
+        .bind(launch_id)
+        .bind(project_id)
+        .bind(no_nul(by.name))
+        .bind(by.key.map(no_nul))
+        .bind(by.can_sync)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false))
     }
 
     /// The launch a merged launch went into (following a few merges in a row), else `l`.

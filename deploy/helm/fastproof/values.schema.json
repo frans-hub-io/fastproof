@@ -1017,6 +1017,9 @@
         },
         "bindIdentity": {
           "type": "boolean"
+        },
+        "pairwiseSubjects": {
+          "type": "boolean"
         }
       }
     },

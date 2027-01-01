@@ -11,7 +11,7 @@ use fastproof_blob::{BlobConfig, S3Config, Secret};
 use fastproof_ingest::Limits;
 
 use crate::db::DbSettings;
-use franshub_http::TlsFiles;
+use franshub_http::{TlsFiles, TrustedProxies};
 use franshub_observe::LogFormat;
 use franshub_oidc::OidcConfig;
 
@@ -278,6 +278,11 @@ pub struct Config {
     /// Longest lifetime of a managed token in days (`FASTPROOF_TOKEN_MAX_DAYS`, 1 to 3650).
     pub token_max_days: u32,
     pub oidc: Option<OidcConfig>,
+    /// A user name belongs to the identity of the provider that used it first
+    /// (`FASTPROOF_OIDC_BIND_IDENTITY`).
+    pub oidc_bind_identity: bool,
+    /// Reverse proxies whose `X-Forwarded-For` names the client (`FASTPROOF_TRUSTED_PROXIES`).
+    pub trusted_proxies: TrustedProxies,
     pub tls: Option<TlsFiles>,
     pub log_format: LogFormat,
     pub ui: bool,
@@ -530,6 +535,8 @@ impl fmt::Debug for Config {
             .field("admin_tokens_file", &self.admin_tokens_file)
             .field("token_max_days", &self.token_max_days)
             .field("oidc", &self.oidc)
+            .field("oidc_bind_identity", &self.oidc_bind_identity)
+            .field("trusted_proxies", &self.trusted_proxies)
             .field("tls", &self.tls.as_ref().map(|t| &t.cert_file))
             .field("log_format", &self.log_format)
             .field("ui", &self.ui)
@@ -994,6 +1001,12 @@ impl Config {
             admin_tokens_file: env.path("FASTPROOF_ADMIN_TOKENS_FILE"),
             token_max_days: bounded_env(&env, "FASTPROOF_TOKEN_MAX_DAYS", 365, 1, 3650)? as u32,
             oidc,
+            oidc_bind_identity: env.bool("FASTPROOF_OIDC_BIND_IDENTITY", true)?,
+            trusted_proxies: env
+                .var("FASTPROOF_TRUSTED_PROXIES")
+                .unwrap_or_default()
+                .parse()
+                .context("FASTPROOF_TRUSTED_PROXIES")?,
             tls,
             log_format,
             ui: env.bool("FASTPROOF_UI", true)?,
@@ -1373,6 +1386,7 @@ mod tests {
             c.oidc.as_ref().unwrap().redirect_url,
             "https://fastproof.example.com/auth/callback"
         );
+        assert!(c.oidc_bind_identity && c.trusted_proxies.is_empty());
         let s = format!("{c:?}");
         for secret in [
             "db-pass-123",

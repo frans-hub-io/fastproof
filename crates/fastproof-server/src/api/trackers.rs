@@ -39,7 +39,7 @@ pub const MAX_TARGET_RESULTS: usize = 100;
 pub const MAX_CREATES_PER_HOUR: i64 = 60;
 /// Existing issues linked per project per hour, at most.
 pub const MAX_LINKS_PER_HOUR: i64 = 120;
-/// Webhook calls per project per minute, at most.
+/// Verified webhook calls per tracker per minute, at most.
 pub const MAX_WEBHOOKS_PER_MINUTE: u32 = 120;
 /// Largest webhook body.
 pub const MAX_WEBHOOK_BYTES: usize = 256 * 1024;
@@ -61,27 +61,62 @@ pub fn router() -> OpenApiRouter<AppState> {
         )
 }
 
-/// Webhook calls per project and tracker in the current minute (per replica).
-static WEBHOOK_CALLS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, u32)>>,
-> = std::sync::LazyLock::new(Default::default);
+/// Calls of each tracker's webhook in the current minute (per replica). Only trackers that exist
+/// are counted, and verified calls apart from refused ones: what strangers send does not use up
+/// what the tracker may send.
+#[derive(Default)]
+struct WebhookCalls(std::sync::Mutex<std::collections::HashMap<(Uuid, String), CallMinute>>);
 
-fn webhook_allowed(key: &str, tracker: &str) -> bool {
-    let mut m = WEBHOOK_CALLS.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    if m.len() >= 10_000 {
-        m.retain(|_, (t, _)| now.duration_since(*t) < std::time::Duration::from_secs(60));
-        if m.len() >= 10_000 {
-            m.clear();
-        }
-    }
-    let e = m.entry(format!("{key}/{tracker}")).or_insert((now, 0));
-    if now.duration_since(e.0) >= std::time::Duration::from_secs(60) {
-        *e = (now, 0);
-    }
-    e.1 += 1;
-    e.1 <= MAX_WEBHOOKS_PER_MINUTE
+#[derive(Clone, Copy)]
+struct CallMinute {
+    since: std::time::Instant,
+    verified: u32,
+    refused: u32,
 }
+
+const MAX_COUNTED_TRACKERS: usize = 10_000;
+
+impl WebhookCalls {
+    /// Counts a call; returns how many of its kind came this minute.
+    fn count(&self, project: Uuid, tracker: &str, verified: bool, now: std::time::Instant) -> u32 {
+        const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (project, tracker.to_string());
+        if m.len() >= MAX_COUNTED_TRACKERS && !m.contains_key(&key) {
+            m.retain(|_, c| now.duration_since(c.since) < MINUTE);
+            if m.len() >= MAX_COUNTED_TRACKERS
+                && let Some(oldest) = m
+                    .iter()
+                    .min_by_key(|(_, c)| c.since)
+                    .map(|(k, _)| k.clone())
+            {
+                m.remove(&oldest);
+            }
+        }
+        let fresh = CallMinute {
+            since: now,
+            verified: 0,
+            refused: 0,
+        };
+        let c = m.entry(key).or_insert(fresh);
+        if now.duration_since(c.since) >= MINUTE {
+            *c = fresh;
+        }
+        let n = if verified {
+            &mut c.verified
+        } else {
+            &mut c.refused
+        };
+        *n = n.saturating_add(1);
+        *n
+    }
+}
+
+static WEBHOOK_CALLS: std::sync::LazyLock<WebhookCalls> =
+    std::sync::LazyLock::new(WebhookCalls::default);
+
+/// Webhook calls verified at once, so a flood of them leaves the database to everybody else.
+static WEBHOOK_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 /// Refusals of the webhook take at least this long, whether the project and tracker exist or
 /// not.
@@ -1157,7 +1192,7 @@ pub async fn test_tracker(
         body), GitLab `X-Gitlab-Token`, Azure DevOps basic authentication with the secret as the password. A verified call \
         only schedules a read of the issue it names through the tracker's API (at most one per issue per 5 seconds); its \
         payload is never taken as the state; an issue that backs off after failed reads or is being read is left alone. Every \
-        refusal is the same `401` after the same minimum time. At most 120 calls per project and tracker per minute (`429`). \
+        refusal is the same `401` after the same minimum time. At most 120 verified calls per project and tracker per minute (`429`). \
         Body at most 256 KiB.",
     request_body(content = Object, content_type = "application/json", description = "The tracker's webhook payload"),
     params(("key" = String, Path), ("trackerId" = String, Path)),
@@ -1177,11 +1212,10 @@ pub async fn webhook(
             "the body is larger than 256 KiB",
         ));
     }
-    if !webhook_allowed(&key, &tracker_id) {
-        return Err(ApiError::too_many_requests("too many webhook calls")
-            .with_header(header::RETRY_AFTER, HeaderValue::from_static("60")));
-    }
-    let verified = verified_webhook(&s, &key, &tracker_id, &headers, &body).await;
+    let verified = {
+        let _permit = WEBHOOK_CHECKS.acquire().await;
+        verified_webhook(&s, &key, &tracker_id, &headers, &body).await
+    };
     let Some((project_id, tracker)) = verified else {
         metrics::counter!("fastproof_tracker_webhooks_total", "outcome" => "refused").increment(1);
         tokio::time::sleep_until(started + WEBHOOK_REFUSAL_FLOOR).await;
@@ -1191,6 +1225,11 @@ pub async fn webhook(
             "webhook not verified",
         ));
     };
+    let calls = WEBHOOK_CALLS.count(project_id, &tracker_id, true, std::time::Instant::now());
+    if calls > MAX_WEBHOOKS_PER_MINUTE {
+        return Err(ApiError::too_many_requests("too many webhook calls")
+            .with_header(header::RETRY_AFTER, HeaderValue::from_static("60")));
+    }
     let refs = tracker_sync::refs(&tracker, &body);
     let n = s
         .store
@@ -1222,6 +1261,50 @@ async fn verified_webhook(
         .project_secret(p.id, secret_ref, SecretPurpose::TrackerHook, None)
         .await
         .ok()?;
-    tracker_sync::verify(&t.tracker, headers, body, secret.expose())
-        .then(|| (p.id, t.tracker.clone()))
+    if tracker_sync::verify(&t.tracker, headers, body, secret.expose()) {
+        return Some((p.id, t.tracker.clone()));
+    }
+    // A wrong secret at the tracker looks like this too: say so, once a minute.
+    if WEBHOOK_CALLS.count(p.id, tracker_id, false, std::time::Instant::now()) == 1 {
+        tracing::warn!(project = %p.key, tracker = %tracker_id, "a tracker webhook call does not prove the secret of webhookSecretRef");
+    }
+    None
+}
+
+#[cfg(test)]
+mod webhook_calls_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn refused_calls_and_other_trackers_take_nothing_from_a_tracker() {
+        let calls = WebhookCalls::default();
+        let (p, now) = (Uuid::new_v4(), Instant::now());
+        for n in 1..=500 {
+            assert_eq!(calls.count(p, "gh", false, now), n);
+        }
+        assert_eq!(calls.count(p, "gh", true, now), 1);
+        assert_eq!(calls.count(p, "gl", true, now), 1);
+        assert_eq!(calls.count(p, "gh", true, now), 2);
+        let later = now + Duration::from_secs(60);
+        assert_eq!(calls.count(p, "gh", true, later), 1, "a new minute");
+    }
+
+    #[test]
+    fn many_trackers_push_out_the_oldest_only() {
+        let calls = WebhookCalls::default();
+        let now = Instant::now();
+        let first = Uuid::new_v4();
+        calls.count(first, "gh", true, now);
+        let kept = Uuid::new_v4();
+        let soon = now + Duration::from_secs(1);
+        calls.count(kept, "gh", true, soon);
+        for _ in 0..MAX_COUNTED_TRACKERS - 1 {
+            calls.count(Uuid::new_v4(), "gh", true, soon + Duration::from_secs(1));
+        }
+        assert_eq!(calls.0.lock().unwrap().len(), MAX_COUNTED_TRACKERS);
+        assert_eq!(calls.count(kept, "gh", true, soon), 2);
+        assert_eq!(calls.count(first, "gh", true, soon), 1);
+    }
 }

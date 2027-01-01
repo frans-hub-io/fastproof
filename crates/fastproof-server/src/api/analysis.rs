@@ -1037,9 +1037,11 @@ pub async fn retention_preview(
 // Launches.
 
 #[utoipa::path(patch, path = "/api/v1/projects/{key}/launches/{id}", tag = "launches", operation_id = "launches_patch", request_body = LaunchPatch,
+    description = "Changes the name, the attributes or the `important` mark of a launch. Needs `launches:write`; a finished \
+        launch can be changed by its creator and by callers with `cases:sync` or `results:triage` (else 409 `launch_finished`).",
     params(("key" = String, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = Launch), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "`launch_finished` or `launch_merged`")))]
 pub async fn patch_launch(
     State(s): State<AppState>,
     auth: Auth,
@@ -1047,7 +1049,8 @@ pub async fn patch_launch(
     ApiJson(body): ApiJson<LaunchPatch>,
 ) -> ApiResult<Json<Launch>> {
     let p = s.project_for(&auth, &key, &s.perms.launches_write).await?;
-    s.refuse_merged(&s.launch_of(&p, id).await?)?;
+    let launch = s.launch_of(&p, id).await?;
+    s.launch_editor(&auth, &p, &launch).await?;
     if let Some(n) = &body.name
         && (n.trim().is_empty() || n.len() > 300)
     {

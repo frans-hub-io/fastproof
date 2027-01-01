@@ -1297,6 +1297,18 @@ async fn webhooks_link_limits_permissions_and_secrets() {
             .unwrap();
         assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{path}");
     }
+    // Calls that prove nothing, more than a tracker may send a minute, take nothing from it.
+    let bad = futures::future::join_all((0..130).map(|_| {
+        s.req(Method::POST, &hook, None)
+            .header("x-hub-signature-256", sign("wrong", &payload))
+            .header("x-github-event", "issues")
+            .body(payload.clone())
+            .send()
+    }))
+    .await;
+    for r in bad {
+        assert_eq!(r.unwrap().status(), StatusCode::UNAUTHORIZED);
+    }
     let gets_before = fake.requests("GET", "/gh/repos/octo/app/issues/1").len();
     fake.set("gh", 1, "closed", true);
     let r = s

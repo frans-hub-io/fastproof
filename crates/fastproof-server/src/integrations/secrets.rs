@@ -82,6 +82,7 @@ impl SecretPurpose {
                 | SecretPurpose::Tracker
                 | SecretPurpose::Fastmock
                 | SecretPurpose::Teams
+                | SecretPurpose::Webhook
                 | SecretPurpose::Testops
                 | SecretPurpose::Ci
         )
@@ -481,5 +482,6 @@ mod tests {
             assert!(check_teams_url(bad).is_err(), "{bad}");
         }
         assert!(SecretPurpose::Teams.needs_origin() && SecretPurpose::Teams.is_url());
+        assert!(SecretPurpose::Webhook.needs_origin() && !SecretPurpose::Webhook.is_url());
     }
 }

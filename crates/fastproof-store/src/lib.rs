@@ -8,6 +8,22 @@
 //!
 //! Every query lists its columns explicitly.
 
+/// SQL condition: the attachment `a` is in use. A launch links it, a case holds it, or a manual step
+/// result references it (by its id or by the id of a reference to it). One that is not in use waits for
+/// the garbage collector and must not be served or used again by its id.
+macro_rules! attachment_in_use {
+    () => {
+        "(exists (select 1 from attachment_links l where l.attachment_id = a.id) \
+          or exists (select 1 from case_attachments c where c.attachment_id = a.id) \
+          or exists (select 1 from run_step_results s where s.attachment_ids @> array[a.id]) \
+          or exists (select 1 from attachment_refs r join run_step_results s \
+            on s.attachment_ids @> array[r.id] where r.attachment_id = a.id) \
+          or exists (select 1 from run_iteration_step_results s where s.attachment_ids @> array[a.id]) \
+          or exists (select 1 from attachment_refs r join run_iteration_step_results s \
+            on s.attachment_ids @> array[r.id] where r.attachment_id = a.id))"
+    };
+}
+
 pub mod analysis;
 pub mod attachments;
 pub mod blob_identity;

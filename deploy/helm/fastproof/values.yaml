@@ -16,6 +16,7 @@ server:
   logFormat: json
   logFilter: info
   ui: true
+  trustedProxies: []
   maxUploadBytes: 1073741824
   mediaUrlTtlSeconds: 300
   mediaMaxStreams: 256
@@ -303,6 +304,7 @@ oidc:
   cookieName: ""
   postLogoutRedirect: ""
   insecureCookie: false
+  bindIdentity: true
   ca:
     existingSecret: ""
     existingConfigMap: ""

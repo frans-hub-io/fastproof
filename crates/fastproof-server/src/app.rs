@@ -79,6 +79,8 @@ pub fn api_router() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .routes(routes!(api::admin::audit))
         .routes(routes!(api::admin::jobs))
         .routes(routes!(api::admin::replicas))
+        .routes(routes!(api::admin::end_sessions))
+        .routes(routes!(api::admin::release_identity))
         .routes(routes!(api::version::get))
         .routes(routes!(api::integrations::gate))
         .routes(routes!(api::integrations::secrets))
@@ -296,7 +298,11 @@ pub fn router(state: AppState) -> Router {
             security_headers,
         ))
         .layer(middleware::from_fn(franshub_observe::http_metrics))
-        .layer(middleware::from_fn(franshub_observe::request_id));
+        .layer(middleware::from_fn(franshub_observe::request_id))
+        .layer(middleware::from_fn_with_state(
+            Arc::new(state.cfg.trusted_proxies.clone()),
+            franshub_http::client_addr,
+        ));
     Router::new()
         .fallback_service(inner)
         .layer(middleware::from_fn(api::media::redact_path))
@@ -369,16 +375,18 @@ pub async fn platform(
     if let Some(o) = &cfg.oidc {
         let settings = OidcSettings::new(o.clone()).context("FASTPROOF_OIDC_*")?;
         let oidc = Oidc::new(settings).context("FASTPROOF_OIDC_*")?;
-        let rt = Arc::new(
-            OidcRuntime::new(oidc, pg.clone(), policy.clone())
-                .with_audit(pg.clone())
-                .with_allowed_origins(
-                    cfg.public_url
-                        .as_ref()
-                        .map(|u| vec![u.origin().ascii_serialization()])
-                        .unwrap_or_default(),
-                ),
-        );
+        let mut rt = OidcRuntime::new(oidc, pg.clone(), policy.clone())
+            .with_audit(pg.clone())
+            .with_allowed_origins(
+                cfg.public_url
+                    .as_ref()
+                    .map(|u| vec![u.origin().ascii_serialization()])
+                    .unwrap_or_default(),
+            );
+        if cfg.oidc_bind_identity {
+            rt = rt.with_identities(pg.clone());
+        }
+        let rt = Arc::new(rt);
         rt.start().await.context("starting OIDC")?;
         b = b.oidc(rt);
     }

@@ -121,3 +121,30 @@ tests:
       - equal:
           path: data.FASTPROOF_RP_MAX_INFLIGHT
           value: "64"
+
+  - it: leaves client addresses and user names at the defaults of the server
+    documentIndex: 0
+    values:
+      - ../ci/oidc-values.yaml
+    asserts:
+      - notExists:
+          path: data.FASTPROOF_TRUSTED_PROXIES
+      - notExists:
+          path: data.FASTPROOF_OIDC_BIND_IDENTITY
+
+  - it: sets the trusted proxies and turns identity binding off
+    documentIndex: 0
+    values:
+      - ../ci/oidc-values.yaml
+    set:
+      server.trustedProxies:
+        - 198.51.100.0/24
+        - 2001:db8::/32
+      oidc.bindIdentity: false
+    asserts:
+      - equal:
+          path: data.FASTPROOF_TRUSTED_PROXIES
+          value: 198.51.100.0/24,2001:db8::/32
+      - equal:
+          path: data.FASTPROOF_OIDC_BIND_IDENTITY
+          value: "false"

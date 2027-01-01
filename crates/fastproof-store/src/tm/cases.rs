@@ -498,7 +498,7 @@ pub fn draft_when_required_missing(
     missing
 }
 
-/// Resolves attachment ids (or attachment reference ids) of the project to attachment ids.
+/// Resolves ids of attachments (or attachment references) in use in the project to attachment ids.
 async fn resolve_attachments(
     conn: &mut PgConnection,
     project_id: Uuid,
@@ -507,12 +507,14 @@ async fn resolve_attachments(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "select id, id from attachments where project_id = $1 and id = any($2) \
-         union all \
-         select r.id, a.id from attachment_refs r join attachments a on a.id = r.attachment_id \
-           where a.project_id = $1 and r.id = any($2)",
-    )
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(concat!(
+        "select a.id, a.id from attachments a where a.project_id = $1 and a.id = any($2) and ",
+        attachment_in_use!(),
+        " union all \
+             select r.id, a.id from attachment_refs r join attachments a on a.id = r.attachment_id \
+               where a.project_id = $1 and r.id = any($2) and ",
+        attachment_in_use!()
+    ))
     .bind(project_id)
     .bind(ids)
     .fetch_all(&mut *conn)
@@ -530,6 +532,19 @@ pub async fn prepare_write(
     w: &CaseWrite,
     current: Option<&CaseRow>,
     defs: &[CaseFieldDef],
+) -> TmResult<CaseSnapshot> {
+    prepare_write_stored(conn, ctx, w, current, defs, &[]).await
+}
+
+/// [`prepare_write`] for an import: `stored` are attachments it has just stored for this case,
+/// which nothing uses yet.
+pub async fn prepare_write_stored(
+    conn: &mut PgConnection,
+    ctx: &CaseCtx<'_>,
+    w: &CaseWrite,
+    current: Option<&CaseRow>,
+    defs: &[CaseFieldDef],
+    stored: &[Uuid],
 ) -> TmResult<CaseSnapshot> {
     let l = ctx.limits;
     let name = check_name("name", &w.name, l.max_name_bytes).map_err(|e| match e {
@@ -588,7 +603,11 @@ pub async fn prepare_write(
     );
     if !walk.attachments.is_empty() {
         let found = resolve_attachments(conn, ctx.project_id, &walk.attachments).await?;
-        if walk.attachments.iter().any(|a| !found.contains_key(a)) {
+        if walk
+            .attachments
+            .iter()
+            .any(|a| !found.contains_key(a) && !stored.contains(a))
+        {
             return Err(TmError::NotFound("attachment"));
         }
     }
@@ -1192,8 +1211,20 @@ pub async fn update_case_in(
     w: &CaseWrite,
     source: VersionSource,
 ) -> TmResult<CaseRow> {
+    update_case_stored(conn, ctx, cur, w, source, &[]).await
+}
+
+/// [`update_case_in`] with the `stored` attachments of [`prepare_write_stored`].
+pub async fn update_case_stored(
+    conn: &mut PgConnection,
+    ctx: &CaseCtx<'_>,
+    cur: &CaseRow,
+    w: &CaseWrite,
+    source: VersionSource,
+    stored: &[Uuid],
+) -> TmResult<CaseRow> {
     let defs = field_defs(conn, ctx.project_id, true).await?;
-    let snap = prepare_write(conn, ctx, w, Some(cur), &defs).await?;
+    let snap = prepare_write_stored(conn, ctx, w, Some(cur), &defs, stored).await?;
     let activates = snap.status == CaseStatus::Active && cur.ai_unreviewed;
     if activates {
         super::ai::check_ai_review(cur, ctx.by)?;

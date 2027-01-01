@@ -595,7 +595,8 @@ function Secrets({ project, canWrite }: { project: string; canWrite: boolean }) 
   }
   const nameError = name && !SECRET_NAME.test(name) ? 'Lowercase letters, digits, . _ -; up to 63 characters' : null;
   const valueError = value.length > 8192 ? 'At most 8192 characters' : purpose === 'teams' && value && !/^https:\/\/\S+$/i.test(value.trim()) ? 'The workflow URL: https://… (its origin is bound automatically)' : null;
-  const needsOrigin = purpose === 'vcs' || purpose === 'tracker' || purpose === 'fastmock' || purpose === 'ci';
+  const webhookUrl = purpose === 'webhook' && /^https?:\/\//i.test(value.trim());
+  const needsOrigin = purpose === 'vcs' || purpose === 'tracker' || purpose === 'fastmock' || purpose === 'ci' || (purpose === 'webhook' && !webhookUrl);
   const originError = origin && !ORIGIN.test(origin) ? 'An origin such as https://gitlab.example.com' : needsOrigin && !origin ? 'Required for this purpose' : null;
   const scopeError = purpose === 'ci' && !/^(github:[^:\s]+:[^:\s]+|gitlab:[^:\s]+|webhook:https?:\/\/\S+)$/.test(scope) ? 'github:owner/repo:workflow.yml, gitlab:group/project or webhook:<URL>' : null;
   const valid = SECRET_NAME.test(name) && value.length > 0 && !valueError && !!purpose && !originError && !scopeError;
@@ -631,7 +632,7 @@ function Secrets({ project, canWrite }: { project: string; canWrite: boolean }) 
             <TextInput label="Name" placeholder="gitlab-token" value={name} onChange={(e) => setName(e.currentTarget.value.trim())} error={nameError} maxLength={63} data-testid="secret-name" />
             <PasswordInput label="Value" value={value} onChange={(e) => setValue(e.currentTarget.value)} error={valueError} autoComplete="new-password" data-testid="secret-value" />
             <Select label="Purpose" placeholder="Choose" data={PURPOSES} value={purpose} onChange={(v) => setPurpose(PURPOSES.find((p) => p.value === v)?.value ?? null)} allowDeselect={false} comboboxProps={{ withinPortal: true }} data-testid="secret-purpose" />
-            <TextInput label="Origin" description={needsOrigin ? 'Where the secret is sent, e.g. https://gitlab.example.com' : 'Optional: the only origin it may be sent to'} placeholder="https://gitlab.example.com" value={origin} onChange={(e) => setOrigin(e.currentTarget.value.trim())} error={originError} data-testid="secret-origin" />
+            <TextInput label="Origin" description={needsOrigin ? 'Where the secret is sent, e.g. https://gitlab.example.com' : webhookUrl ? 'Taken from the URL in the value' : 'Optional: the only origin it may be sent to'} placeholder="https://gitlab.example.com" value={origin} onChange={(e) => setOrigin(e.currentTarget.value.trim())} error={originError} data-testid="secret-origin" />
             {purpose === 'ci' && <TextInput label="Scope" description="What the token may be used for. The rerun settings must name exactly this target" placeholder="github:owner/repo:tests.yml" value={scope} onChange={(e) => setScope(e.currentTarget.value.trim())} error={scopeError} data-testid="secret-scope" />}
           </SimpleGrid>
           {exists && (

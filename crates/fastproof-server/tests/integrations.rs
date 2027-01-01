@@ -989,8 +989,52 @@ async fn secrets_are_bound_to_purpose_and_origin() {
         Some(&fake.url()),
     )
     .await;
-    put_secret(&s, "shop", "hook-key", "hmac-key-9", "webhook", None).await;
+    put_secret(
+        &s,
+        "shop",
+        "hook-key",
+        "hmac-key-9",
+        "webhook",
+        Some(&fake.url()),
+    )
+    .await;
     let moved = fake.url().replace("127.0.0.1", "localhost");
+
+    // A webhook signing key names its target: given, from the settings or the URL it is.
+    let origin_of = async |name: &str| {
+        let (_, l) = s.get("/api/v1/projects/shop/secrets", ADMIN_TOKEN).await;
+        let items = l["items"].as_array().unwrap().clone();
+        items.into_iter().find(|x| x["name"] == name).unwrap()["origin"].clone()
+    };
+    let unbound = json!({"value": "hmac-key-10", "purpose": "webhook"});
+    let put = async |name: &str, body: &Value| {
+        let path = format!("/api/v1/projects/shop/secrets/{name}");
+        s.call(Method::PUT, &path, Some(ADMIN_TOKEN), Some(body.clone()))
+            .await
+    };
+    let (st, b) = put("new-key", &unbound).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    assert!(b["message"].as_str().unwrap().contains("origin"), "{b}");
+    put_secret(
+        &s,
+        "shop",
+        "hook-url",
+        "https://hooks.example.com/T1/secret",
+        "webhook",
+        None,
+    )
+    .await;
+    assert_eq!(origin_of("hook-url").await, "https://hooks.example.com");
+    settings(
+        &db,
+        "shop",
+        json!({"notifications": [{"id": "h", "kind": "webhook", "on": ["launchFinished"],
+            "target": format!("{}/hook", fake.url()), "secretRef": "new-key"}]}),
+    )
+    .await;
+    let (st, b) = put("new-key", &unbound).await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    assert_eq!(origin_of("new-key").await, json!(fake.url()));
 
     settings(
         &db,
@@ -1127,7 +1171,15 @@ async fn notifications_are_signed_retried_and_listed() {
     );
     let s = start(&db, &e).await;
     s.project("shop").await;
-    put_secret(&s, "shop", "hook-key", "hmac-key-456", "webhook", None).await;
+    put_secret(
+        &s,
+        "shop",
+        "hook-key",
+        "hmac-key-456",
+        "webhook",
+        Some(&fake.url()),
+    )
+    .await;
     put_secret(&s, "shop", "tg", "123456:ABC-def_ghi", "telegram", None).await;
     put_secret(
         &s,
@@ -1470,7 +1522,9 @@ async fn secrets_are_write_only() {
             Method::PUT,
             path,
             Some(&editor),
-            Some(json!({"value": "x", "purpose": "webhook"})),
+            Some(
+                json!({"value": "x", "purpose": "webhook", "origin": "https://hooks.example.com"}),
+            ),
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
@@ -1533,7 +1587,9 @@ async fn secrets_are_write_only() {
             Method::PUT,
             path,
             Some(ADMIN_TOKEN),
-            Some(json!({"value": "x", "purpose": "webhook"})),
+            Some(
+                json!({"value": "x", "purpose": "webhook", "origin": "https://hooks.example.com"}),
+            ),
         )
         .await;
     assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{b}");
@@ -2526,7 +2582,15 @@ async fn test_notifications_are_sent_on_request() {
         None,
     )
     .await;
-    put_secret(&s, "shop", "hook-key", "hmac-key-789", "webhook", None).await;
+    put_secret(
+        &s,
+        "shop",
+        "hook-key",
+        "hmac-key-789",
+        "webhook",
+        Some(&fake.url()),
+    )
+    .await;
     settings(
         &db,
         "shop",

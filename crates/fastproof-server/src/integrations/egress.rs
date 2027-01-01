@@ -146,21 +146,44 @@ pub enum EgressError {
         host: String,
         list: &'static str,
     },
+    /// A name only a wildcard lists did not resolve.
+    NoPublicAddress {
+        host: String,
+        list: &'static str,
+    },
     /// A redirect to another host resolved to an internal address.
     RedirectInternal(String),
+    /// The host of a redirect did not resolve.
+    RedirectUnresolved(String),
     /// A redirect from https to http (the body and headers would go out in clear text).
     RedirectDowngrade(String),
     TooManyRedirects,
+    /// An exactly listed host did not resolve.
     Resolve(String),
 }
 
 impl EgressError {
+    /// What happened, for the server log: more exact than the text callers get.
+    fn cause(&self) -> String {
+        match self {
+            EgressError::Internal { .. } | EgressError::RedirectInternal(_) => {
+                "the host has an internal address".into()
+            }
+            EgressError::NoPublicAddress { .. } | EgressError::RedirectUnresolved(_) => {
+                "the host does not resolve".into()
+            }
+            e => e.to_string(),
+        }
+    }
+
     /// The refused host, for the server log.
     pub fn host(&self) -> &str {
         match self {
             EgressError::NotAllowed { host, .. }
             | EgressError::Internal { host, .. }
+            | EgressError::NoPublicAddress { host, .. }
             | EgressError::RedirectInternal(host)
+            | EgressError::RedirectUnresolved(host)
             | EgressError::RedirectDowngrade(host)
             | EgressError::Resolve(host) => host,
             EgressError::Scheme | EgressError::TooManyRedirects => "",
@@ -175,12 +198,13 @@ impl fmt::Display for EgressError {
             EgressError::NotAllowed { list, .. } => {
                 write!(f, "egress denied: the host is not in {list}")
             }
-            EgressError::Internal { list, .. } => write!(
+            // One text for both: a name only a wildcard lists does not tell whether it exists inside.
+            EgressError::Internal { list, .. } | EgressError::NoPublicAddress { list, .. } => write!(
                 f,
-                "egress denied: the host resolves to an internal address (list it exactly in {list} to allow it)"
+                "egress denied: the host does not resolve or has an internal address (list it exactly in {list} to allow it)"
             ),
-            EgressError::RedirectInternal(_) => f.write_str(
-                "egress denied: a redirect to another host may not reach an internal address",
+            EgressError::RedirectInternal(_) | EgressError::RedirectUnresolved(_) => f.write_str(
+                "egress denied: a redirect leads to another host that does not resolve or has an internal address",
             ),
             EgressError::RedirectDowngrade(_) => {
                 f.write_str("egress denied: a redirect from https to http is not followed")
@@ -448,11 +472,18 @@ async fn lookup(
         Ok(ip) => vec![SocketAddr::new(ip, port)],
         Err(_) => tokio::net::lookup_host((host, port))
             .await
-            .map_err(|_| EgressError::Resolve(host.to_string()))?
-            .collect(),
+            .map(Iterator::collect)
+            .unwrap_or_default(),
     };
     if addrs.is_empty() {
-        return Err(EgressError::Resolve(host.to_string()));
+        return Err(if allow_internal {
+            EgressError::Resolve(host.to_string())
+        } else {
+            EgressError::NoPublicAddress {
+                host: host.to_string(),
+                list: policy.list,
+            }
+        });
     }
     if !allow_internal && addrs.iter().any(|a| is_internal(a.ip())) {
         return Err(policy.internal(host));
@@ -731,7 +762,7 @@ impl<'a> Outbound<'a> {
     }
 
     fn denied(&self, e: EgressError) -> OutboundError {
-        tracing::warn!(site = ?self.site, list = self.ch.policy.list(), host = e.host(), reason = %e, "egress denied");
+        tracing::warn!(site = ?self.site, list = self.ch.policy.list(), host = e.host(), reason = %e.cause(), "egress denied");
         OutboundError::Denied(e)
     }
 
@@ -817,6 +848,9 @@ impl<'a> Outbound<'a> {
             let resp = http.execute(req).await.map_err(|e| match classify(e) {
                 OutboundError::Denied(EgressError::Internal { host, .. }) if moved => {
                     self.denied(EgressError::RedirectInternal(host))
+                }
+                OutboundError::Denied(EgressError::NoPublicAddress { host, .. }) if moved => {
+                    self.denied(EgressError::RedirectUnresolved(host))
                 }
                 OutboundError::Denied(d) => self.denied(d),
                 other => other,
@@ -1007,7 +1041,7 @@ mod tests {
         assert!(p.resolve("localhost", 80).await.is_ok());
         assert!(matches!(
             p.resolve("foo.localhost", 80).await,
-            Err(EgressError::Internal { .. }) | Err(EgressError::Resolve(_))
+            Err(EgressError::Internal { .. }) | Err(EgressError::NoPublicAddress { .. })
         ));
         assert!(matches!(
             p.resolve("example.com", 80).await,
@@ -1019,6 +1053,25 @@ mod tests {
             ported.resolve("localhost", 22).await,
             Err(EgressError::Internal { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_does_not_tell_which_names_exist_inside() {
+        let p = EgressPolicy::parse("*, missing.invalid").unwrap();
+        let text = |r: Result<Vec<SocketAddr>, EgressError>| r.unwrap_err().to_string();
+        let inside = text(p.resolve("localhost", 80).await);
+        let missing = text(p.resolve("other.invalid", 80).await);
+        assert_eq!(inside, missing);
+        assert!(inside.contains(GLOBAL_LIST), "{inside}");
+        assert_eq!(
+            text(p.resolve("missing.invalid", 80).await),
+            "cannot resolve the host",
+            "an exactly listed name is no secret"
+        );
+        let moved = EgressError::RedirectInternal("a".into());
+        let gone = EgressError::RedirectUnresolved("a".into());
+        assert_eq!(moved.to_string(), gone.to_string());
+        assert_ne!(moved.cause(), gone.cause());
     }
 
     type Seen = Arc<std::sync::Mutex<Vec<String>>>;

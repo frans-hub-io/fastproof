@@ -253,6 +253,10 @@ export function stageCHandlers({ role, error, audit }: Helpers) {
         if (!/^https:\/\/[^\s/]+\/\S*$/.test(body.value)) return error(400, 'invalid_body', 'a teams secret is the workflow URL: https://… with its sig parameter', { field: 'value' });
         body.origin = new URL(body.value).origin;
       }
+      if (body.purpose === 'webhook' && !body.origin) {
+        if (!/^https?:\/\/[^\s/]+/i.test(body.value)) return error(400, 'invalid_body', 'a webhook secret needs the origin it may be sent to', { field: 'origin' });
+        body.origin = new URL(body.value).origin;
+      }
       if ((body.purpose === 'vcs' || body.purpose === 'tracker' || body.purpose === 'fastmock') && !body.origin) return error(400, 'invalid_body', `a ${body.purpose} secret needs origin`, { field: 'origin' });
       writeSecret(String(params.key), name, body.purpose, body.origin ?? null);
       audit('secret.write', String(params.key), { name, purpose: body.purpose });

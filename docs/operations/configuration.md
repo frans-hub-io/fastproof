@@ -332,17 +332,33 @@ OIDC is off until `FASTPROOF_OIDC_ISSUER` is set; then the other variables apply
 | `FASTPROOF_OIDC_CLIENT_SECRET_FILE` | | File with the client secret (or `FASTPROOF_OIDC_CLIENT_SECRET` inline) |
 | `FASTPROOF_OIDC_REDIRECT_URL` | required | `<public URL>/auth/callback` |
 | `FASTPROOF_OIDC_SCOPES` | `openid profile email` | Requested scopes; must include `openid` |
-| `FASTPROOF_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim (or dotted path) with the user name |
+| `FASTPROOF_OIDC_USERNAME_CLAIM` | `preferred_username` | Claim (or dotted path) with the user name. Use one that people cannot change themselves |
+| `FASTPROOF_OIDC_BIND_IDENTITY` | `true` | A user name belongs to the identity (`sub`) that signed in with it first; see [User names belong to one identity](security.md#user-names-belong-to-one-identity) |
 | `FASTPROOF_OIDC_GROUPS_CLAIM` | `groups` | Claim (or dotted path such as `realm_access.roles`) with the groups |
 | `FASTPROOF_OIDC_ALLOWED_ALGS` | `RS256,PS256,ES256,EdDSA` | Accepted signature algorithms |
 | `FASTPROOF_OIDC_API_AUDIENCE` | off | Audience of bearer JWTs accepted on the API; must differ from the client id |
 | `FASTPROOF_OIDC_CA_FILE` | none | Extra CA bundle for the provider |
-| `FASTPROOF_OIDC_SESSION_TTL` | `8h` | Absolute session lifetime (`30m`, `8h`, `1d`) |
+| `FASTPROOF_OIDC_SESSION_TTL` | `8h` | Absolute session lifetime (`30m`, `8h`, `1d`); also the longest time until a group taken away at the provider has an effect, see [Sessions and changed rights](security.md#sessions-and-changed-rights) |
 | `FASTPROOF_OIDC_SESSION_IDLE` | `1h` | Session idle timeout |
 | `FASTPROOF_OIDC_ALLOWED_HOSTS` | none | Hosts besides the issuer's that discovery may point to |
 | `FASTPROOF_OIDC_COOKIE_NAME` | `franshub` | Base name of the session cookies |
 | `FASTPROOF_OIDC_INSECURE_COOKIE` | `false` | Cookies without `Secure`; only for a loopback redirect URL in development |
 | `FASTPROOF_OIDC_POST_LOGOUT_REDIRECT` | public URL | Where the provider sends the browser after logout |
+| `FASTPROOF_TRUSTED_PROXIES` | empty | Addresses of the reverse proxies, ingress or gateway in front of FastProof: a comma list of IP addresses and CIDR ranges, for example `198.51.100.7,2001:db8::/32`. Only from these the client address in `X-Forwarded-For` is taken |
+
+### Sign-in
+
+A sign-in that is under way is an encrypted cookie in the browser, valid for 10 minutes. The server stores nothing until
+the identity provider has confirmed the person. The key comes from the client secret, so every replica must have the
+same one, and after a change of the secret sign-ins under way start again. Keep the client secret long and random, as
+providers generate it; one shorter than 24 characters is logged as a warning at start.
+
+When the browser comes back from the provider, the server asks the provider for the tokens: at most 64 requests at a
+time per replica, and 8 per client. More of them wait, up to 10 seconds. Behind a proxy every request comes from the
+address of the proxy, and all clients wait in one line of 32. Set `FASTPROOF_TRUSTED_PROXIES` to the proxy, so that
+each client has a line of its own; the server logs a hint (`proxy_not_trusted`) when sign-ins wait too long without
+it. List only proxies that set or append to `X-Forwarded-For` themselves, and no address that clients come from;
+networks wider than `/8` (IPv4) or `/16` (IPv6, except private ones) are refused at start.
 
 ## Integrations
 
@@ -379,8 +395,9 @@ hosts your projects need, for example
 Teams workflow URLs are on `*.environment.api.powerplatform.com:443` (and `*.logic.azure.com:443` for
 workflows built in Azure Logic Apps); see [Microsoft Teams](../guide/notifications.md#microsoft-teams-workflows).
 
-Error messages of denied calls name the list that refused the call but not the host; the server logs the host
-(`egress denied`, with the call site and the list) for the operator.
+Error messages of denied calls name the list that refused the call but not the host. A name that only a wildcard
+lists gets the same message whether it does not resolve or has an internal address. The server logs the host and
+the exact reason (`egress denied`, with the call site and the list) for the operator.
 
 ### Egress per feature
 
@@ -480,6 +497,9 @@ lists every option.
 | `bench` | Generate launches, results and log lines against a server and measure throughput and end-to-end lag (see [Scaling](scaling.md#benchmark)). Like `bench tm` and `bench analysis` it needs `--url` on the command line (`FASTPROOF_URL` only with `--yes`) and refuses a server with more than one running replica that serves the API (role `api`), or whose replicas the token may not read, unless `--allow-multi-replica` |
 | `bench tm` | Load test management (cases with shared steps and parameters, versions, code sync, reads, a plan launch run by virtual testers, export, a TestRail CSV import, requirements with links and coverage, FPQL, a launch with iterations, review) in a new project and print p50/p95/max per operation against the lab targets; the project is deleted afterwards unless `--keep` (see [Scaling](scaling.md#test-management)) |
 | `version` | Print the version |
+
+`fastproof release-user <name>` and `fastproof release-user --all` need the same variables and no running server;
+they release user names for [another identity](security.md#user-names-belong-to-one-identity).
 
 The CLI reads:
 

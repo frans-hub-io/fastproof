@@ -371,6 +371,45 @@ impl AppState {
         Ok(())
     }
 
+    /// The rule of every other write into a launch (attachments, log lines): a finished launch takes
+    /// it only from its creator or a caller with `cases:sync`, else 409 `launch_finished`. A merged
+    /// launch takes none (409 `launch_merged`).
+    pub async fn launch_contributor(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        launch: &Launch,
+    ) -> ApiResult<()> {
+        self.refuse_merged(launch)?;
+        if launch.finished_at.is_none()
+            || auth
+                .principal
+                .allowed(&self.perms.cases_sync, Some(&project.key))
+        {
+            return Ok(());
+        }
+        self.untrusted_contributor(auth, project, launch, false)
+            .await
+    }
+
+    /// The rule for a change of the launch itself (name, attributes, `important`): that of
+    /// [`AppState::launch_contributor`], and holders of `results:triage` may do it too.
+    pub async fn launch_editor(
+        &self,
+        auth: &Auth,
+        project: &Project,
+        launch: &Launch,
+    ) -> ApiResult<()> {
+        self.refuse_merged(launch)?;
+        if auth
+            .principal
+            .allowed(&self.perms.results_triage, Some(&project.key))
+        {
+            return Ok(());
+        }
+        self.launch_contributor(auth, project, launch).await
+    }
+
     /// See [`AppState::note_plan_contributor`]; `mark = false` for a finish request.
     pub async fn untrusted_contributor(
         &self,
@@ -389,7 +428,7 @@ impl AppState {
             Some(false) => Err(ApiError::new(
                 axum::http::StatusCode::CONFLICT,
                 "launch_finished",
-                "the launch is finished: only its creator or a caller with cases:sync may add to it",
+                "the launch is finished: only its creator or a caller with cases:sync may write to it",
             )),
         }
     }

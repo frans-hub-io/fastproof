@@ -298,8 +298,9 @@ A launch is trusted when all of these hold:
 When a caller without `cases:sync` (for example a merge-request token with the `mr-uploader` role below)
 uploads or posts results into a launch, the launch is reported as usual but becomes untrusted for good: its
 tests stay unlinked and it changes no case, even if a syncing token adds to it later. A finished launch
-accepts uploads, results and a second finish only from the caller that created it or a caller with
-`cases:sync`; anyone else gets `409 launch_finished`. Joining a launch by `externalId` still works for every
+accepts uploads, results, attachments, log lines, changes and a second finish only from the caller that created it
+or a caller with `cases:sync`; anyone else gets `409 launch_finished`
+(see [Finished launches](../reference/api.md#finished-launches)). Joining a launch by `externalId` still works for every
 caller with `launches:write`.
 
 An untrusted launch changes nothing in cases: its new tests stay **unlinked** and appear on the

@@ -48,6 +48,17 @@ Everything the UI and the CLI do goes through the HTTP API at `/api/v1`. It is d
 | Audit | `GET /api/v1/audit?action=&principal=&scope=&before=&limit=` (see [Audit log](#audit-log)) |
 | Version | `GET /api/v1/version` (any signed-in principal): `{version}` of the server, the same as `fastproof version` |
 
+## Finished launches
+
+After a launch is finished, one rule decides who may still write to it: the caller that created it, or a caller
+with `cases:sync`. Anyone else with `launches:write` gets `409 launch_finished`. The rule covers uploads, results,
+attachments (also [direct uploads](../guide/direct-uploads.md)), log lines, a second finish, and
+`PATCH .../launches/{id}` (name, attributes, `important`), which callers with `results:triage` may send too.
+
+So late results of the pipeline that owns the launch still arrive. [Signals](../guide/signals.md) are accepted from
+every caller with `launches:write`, because traces and mock reports come from other systems after the run. A launch
+merged into another one takes no writes (`409 launch_merged`).
+
 ## Attachment content and media URLs
 
 `GET /api/v1/projects/{key}/attachments/{id}/content` serves the bytes of an attachment (the id of the
@@ -162,6 +173,16 @@ projects and roles the caller may grant. `DELETE /api/v1/tokens/{id}` revokes a 
 created; a token may always revoke itself. A token can grant only permissions its creator holds where it
 grants them, and a token created by a managed token expires no later than its creator.
 
+### People with single sign-on
+
+With the global `settings:write`; both answer `404 sso_disabled` when OIDC is not configured. See
+[Sessions and changed rights](../operations/security.md#sessions-and-changed-rights).
+
+| Request | Effect |
+|---|---|
+| `DELETE /api/v1/admin/users/{name}/sessions` | Ends every browser session of the user name: `{"ended": 2}` |
+| `DELETE /api/v1/admin/users/{name}/identity` | Releases the user name for another identity of the provider and ends its sessions: `{"released": true}` |
+
 ## Audit log
 
 `GET /api/v1/audit` (needs `audit:read`; with `scope=<project>` the permission in that project is enough)
@@ -212,7 +233,7 @@ management routes answer:
 | 409 | `run_item_not_final` | A defect on a run item without a final status |
 | 409 | `no_issue_tracker` | A new-issue link when the project has no matching issue tracker |
 | 403 | `ai_self_review` | The creator of an unreviewed AI case reviews or activates it, or the author of a suggestion accepts it |
-| 409 | `launch_finished` | Uploads, results or a second finish into a finished launch by a caller that neither created it nor has `cases:sync` |
+| 409 | `launch_finished` | A write to a [finished launch](#finished-launches) by a caller that neither created it nor has `cases:sync` |
 | 409 | `import_busy` | Another import of the project is running |
 | 409 | `history_import_busy`, `history_import_quota` | An import of Allure history is queued or running in the project (or two on the server), or the project started 20 in 24 hours |
 | 409 | `export_busy` | Too many zip exports of the caller (2) or the project (4) are queued or running; `details {limit, max}` |

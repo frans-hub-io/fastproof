@@ -1,3 +1,4 @@
+{{- $public := ne .Values.service.type "ClusterIP" -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -24,11 +25,13 @@ spec:
       {{- if .Values.tls.existingSecret }}
       appProtocol: https
       {{- end }}
+    {{- if not $public }}
     - name: ops
       port: {{ .Values.service.opsPort }}
       targetPort: ops
       protocol: TCP
-{{- if .Values.roles.split }}
+    {{- end }}
+{{- if or .Values.roles.split $public }}
 ---
 apiVersion: v1
 kind: Service

@@ -1,8 +1,9 @@
 # Security
 
-FastProof is secure by default: every API and UI route needs authentication, except health, readiness and
-metrics on the separate operations port, the sign-in flow itself and the API description (`/api/openapi.json`
-and the Swagger UI at `/api/docs`, the same document as on this site).
+FastProof is secure by default: every API and UI route needs authentication, except `/healthz` (the main port
+answers it too, with no more than that the process is alive), readiness and metrics on the separate operations
+port, the sign-in flow itself and the API description (`/api/openapi.json` and the Swagger UI at `/api/docs`, the
+same document as on this site).
 
 ## Authentication
 
@@ -18,6 +19,49 @@ Tokens are sent as `Authorization: Bearer <token>`. Unknown, expired and revoked
 `401` answer. Browser sessions must send `X-FransHub-Request: 1` on requests that change something, and
 requests from a foreign `Origin` are refused.
 
+### Sessions and changed rights
+
+A session keeps the groups the provider gave at sign-in. What changes at the provider (a group taken away, an
+account closed) applies at the next sign-in, at most `FASTPROOF_OIDC_SESSION_TTL` later (8 hours by default;
+unused sessions end after `FASTPROOF_OIDC_SESSION_IDLE`, 1 hour). To apply it at once, end the sessions of the
+person:
+
+```http
+DELETE /api/v1/admin/users/{name}/sessions
+```
+
+It needs the global `settings:write`, answers `{"ended": <sessions>}` and is in the audit log as
+`user.sessions.end`. It ends sessions only: a person whose account is still open signs in again with the groups of
+that moment, and managed API tokens stay valid until they are revoked. Bindings and roles of the
+[access file](#access-file) are read at start, so a restart applies them to everybody. Bearer JWTs are valid until
+their `exp`; keep their lifetime at the provider short.
+
+### User names belong to one identity
+
+Bindings (`user:<name>`), sessions and the audit log use the user name from `FASTPROOF_OIDC_USERNAME_CLAIM`. The
+first sign-in of a name records which identity of the provider (`sub`) it is, and from then on the name belongs
+to that identity: another one with the same name is refused (`loginError=identity_conflict` after a sign-in,
+`403` for a bearer JWT), with a warning in the server log. Names used before
+0.2.4 are recorded at the first sign-in after the update, for the account that signs in. If that is not the right
+person, give that account another name at the provider and release the name: the right person gets it at the next
+sign-in.
+
+When a name really passes to another identity, for example because the account was created again, an
+administrator releases it. That ends its sessions, and the next sign-in records the name anew:
+
+```http
+DELETE /api/v1/admin/users/{name}/identity
+```
+
+Look at the bindings of the name first: they apply to whoever has it. `fastproof release-user <name>` does the
+same with access to the database only, for the case that no administrator can sign in, and
+`fastproof release-user --all` releases every name, for example after the accounts moved to a new directory
+under the same issuer. Managed API tokens have names of their own and are not changed: revoke the ones a person
+created when the person leaves.
+
+Use a username claim that people cannot change themselves. `FASTPROOF_OIDC_BIND_IDENTITY=false` turns the check
+off, for providers that do not keep `sub` stable.
+
 ## Roles and permissions
 
 Permissions are `resource:action` strings:
@@ -27,12 +71,12 @@ Permissions are `resource:action` strings:
 | `projects:read` | See the project and its settings |
 | `projects:write` | Create and delete projects (global only) |
 | `launches:read` | See launches, results, attachments and history |
-| `launches:write` | Create launches, upload reports, finish and delete launches |
+| `launches:write` | Create launches, upload reports, add attachments and log lines, change and finish launches. In a [finished launch](../reference/api.md#finished-launches) only the caller that created it or one with `cases:sync` |
 | `launches:rerun` | Rerun tests of a launch in the project's CI ([Rerun](../guide/rerun.md)); starts pipelines with the stored CI token, so the `uploader` role (CI report tokens) does not have it |
-| `results:triage` | Set defect types, comments and issue links |
+| `results:triage` | Set defect types, comments and issue links; with `launches:write`, also rename and mark finished launches of others |
 | `results:mute` | Mute and unmute results (quality gates ignore muted failures); also needs `results:triage` |
 | `rules:write` | Manage triage rules |
-| `settings:write` | Change project and server settings |
+| `settings:write` | Change project and server settings, delete launches; globally also end sessions of a person |
 | `audit:read` | Read the audit log |
 | `issues:write` | Create, link and stop following issues in the project's issue trackers ([issue trackers](../guide/issue-trackers.md)) |
 | `cases:read` | See test cases, folders, fields, plans and their history |
@@ -102,6 +146,9 @@ FastProof origin:
 - Test case texts are stored as Markdown and rendered on the server: raw HTML becomes text, links work only for
   `http`, `https` and `mailto`, and images only for attachments of the same project.
 - Manual run attachments and case attachments are served by the same rules as launch attachments.
+- Content is served as long as a launch, test case or manual run that exists refers to it. What was only in a
+  deleted launch, a purged case or a deleted project answers `404` from then on, by the API and by media URLs;
+  cleanup removes the stored files later. Copies that browsers already hold are not recalled.
 - Content is immutable and addressed by its SHA-256, so it is served with a strong `ETag` and
   `Cache-Control: private, max-age=31536000, immutable`; every status (200, 206, 304, 416) keeps the
   sandboxing headers.
@@ -109,7 +156,7 @@ FastProof origin:
   load one attachment without an `Authorization` header or cookie. It is signed (HMAC-SHA256 under a key
   derived from a database secret and a secret held outside the database), names one attachment of one project
   and is valid until its `expiresAt`: 5 minutes by default, one hour at most, and never beyond the session or
-  bearer token of the caller. Each request checks that the attachment exists and that the principal that asked
+  bearer token of the caller. Each request checks that the attachment is in use and that the principal that asked
   still reads the project. Every refusal is the same `404`. Media responses are cacheable only until
   `expiresAt`, and at most `FASTPROOF_MEDIA_MAX_STREAMS` bodies stream at once per replica.
 - The token is removed from the request path before FastProof logs or traces it, and metrics label the route as
@@ -154,14 +201,17 @@ Every parser has size, depth and count limits, and one byte budget per upload co
   `settings:write`; changes of those URLs are audited with the old and the new value. URLs that are
   credentials (Slack incoming webhooks, Microsoft Teams workflows) belong in project secrets; Teams accepts
   nothing else.
-- Keep port 9090 (metrics, health, readiness) inside the cluster; the Helm chart's NetworkPolicy allows it
-  only from the monitoring namespace.
+- Keep port 9090 (metrics, health, readiness) inside the cluster: it has no authentication, and the metrics name
+  projects and branches. The Helm chart keeps it off a Service of type `LoadBalancer` or `NodePort`. Inside the
+  cluster every pod can reach it until you set `networkPolicy.enabled: true`, which allows it only from the
+  namespace of `networkPolicy.ingress.metrics` ([NetworkPolicy](helm.md#networkpolicy)).
 
 ## Audit
 
 Every change (projects, launches, triage, rules, settings, tokens, sign-ins, test cases, plans, manual runs,
 imports and exports) is recorded with who, what, when
-and the project. Admins read the audit log in the UI or with `GET /api/v1/audit`.
+and the project. Failed sign-ins of nobody known are recorded up to 100 at once and 10 per second per replica; the
+server log and the metrics have all of them. Admins read the audit log in the UI or with `GET /api/v1/audit`.
 
 ## Container image
 

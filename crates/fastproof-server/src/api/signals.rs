@@ -85,7 +85,8 @@ fn admit(s: &AppState, p: &Project, n: usize) -> ApiResult<()> {
         numbers and booleans of at most 4 KiB, shown as text; at most 50 signals per attempt; duplicates (same \
         source, kind, `at` and addressing) are refused per item. Refused items are listed with their index and \
         code (`unknown_kind`, `bad_address`, `too_old`, `detail_too_large`, `attempt_full`, `duplicate`). \
-        Signals never change a defect. 409 `analysis_disabled` while Analysis is off; 429 `rate_limited` beyond \
+        Signals never change a defect, and a finished launch takes them from every caller with `launches:write`: \
+        grids and clusters report after the tests end. 409 `analysis_disabled` while Analysis is off; 429 `rate_limited` beyond \
         `FASTPROOF_ANALYSIS_SIGNALS_PER_MINUTE` signals a minute per project. Needs `launches:write`.",
     params(("key" = String, Path)),
     responses((status = 200, body = SignalsAccepted), (status = 400, body = ErrorBody),

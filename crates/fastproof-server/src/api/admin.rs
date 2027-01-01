@@ -10,7 +10,7 @@ use franshub_http::{ApiError, ApiResult};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{ErrorBody, Q};
+use super::{ErrorBody, P, Q};
 use crate::state::AppState;
 
 /// Query of the audit log.
@@ -166,6 +166,88 @@ pub async fn replicas(
         replicas: s.store.replica_levels().await?,
         analysis,
     }))
+}
+
+/// What ending the sessions of a user did.
+#[derive(Serialize, ToSchema)]
+pub struct EndedSessions {
+    /// Sessions that were open.
+    pub ended: u64,
+}
+
+/// What releasing a user name did.
+#[derive(Serialize, ToSchema)]
+pub struct ReleasedName {
+    /// The name belonged to an identity of the provider; `false`: it was free already.
+    pub released: bool,
+}
+
+/// OIDC and the checked user name of an administrator's request about a user.
+fn user_admin<'a>(
+    s: &'a AppState,
+    auth: &Auth,
+    name: &str,
+) -> ApiResult<&'a franshub_oidc::OidcRuntime> {
+    require(auth, &s.perms.settings_write, None)?;
+    if name.is_empty() || name.len() > franshub_oidc::session::MAX_NAME_BYTES {
+        return Err(ApiError::bad_request("a user name has 1 to 256 bytes"));
+    }
+    s.platform.oidc().map(|rt| rt.as_ref()).ok_or_else(|| {
+        ApiError::new(
+            axum::http::StatusCode::NOT_FOUND,
+            "sso_disabled",
+            "single sign-on is not configured",
+        )
+    })
+}
+
+#[utoipa::path(delete, path = "/api/v1/admin/users/{name}/sessions", tag = "admin", operation_id = "admin_end_sessions",
+    description = "Ends every session of a user of single sign-on, on all replicas. The user can sign in again and then has \
+        the groups and roles of that moment. API tokens stay: revoke them with `DELETE /api/v1/tokens/{id}`. Needs \
+        `settings:write` without a project scope.",
+    params(("name" = String, Path, description = "the user name")),
+    responses((status = 200, body = EndedSessions), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody, description = "`sso_disabled`")))]
+pub async fn end_sessions(
+    State(s): State<AppState>,
+    auth: Auth,
+    P(name): P<String>,
+) -> ApiResult<Json<EndedSessions>> {
+    let ended = user_admin(&s, &auth, &name)?
+        .end_sessions(&name)
+        .await?
+        .unwrap_or_default();
+    s.audit(
+        &auth,
+        "user.sessions.end",
+        None,
+        serde_json::json!({"user": name, "ended": ended}),
+    )
+    .await;
+    Ok(Json(EndedSessions { ended }))
+}
+
+#[utoipa::path(delete, path = "/api/v1/admin/users/{name}/identity", tag = "admin", operation_id = "admin_release_identity",
+    description = "Releases a user name that belongs to an identity (`sub`) of the provider: the sessions of the name end, and \
+        the next identity that signs in with it gets the name with everything bound to it (role bindings, tokens it \
+        created). Use it when the provider gave a person a new identity. Needs `settings:write` without a project scope.",
+    params(("name" = String, Path, description = "the user name")),
+    responses((status = 200, body = ReleasedName), (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody, description = "`sso_disabled`")))]
+pub async fn release_identity(
+    State(s): State<AppState>,
+    auth: Auth,
+    P(name): P<String>,
+) -> ApiResult<Json<ReleasedName>> {
+    let released = user_admin(&s, &auth, &name)?.release_name(&name).await?;
+    s.audit(
+        &auth,
+        "user.identity.release",
+        None,
+        serde_json::json!({"user": name, "released": released}),
+    )
+    .await;
+    Ok(Json(ReleasedName { released }))
 }
 
 // Documentation of the platform routes (`/api/v1/me`, `/api/v1/tokens`), served by

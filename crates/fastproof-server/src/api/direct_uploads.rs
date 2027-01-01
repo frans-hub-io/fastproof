@@ -136,7 +136,8 @@ fn unavailable() -> ApiError {
     description = "Pre-signed S3 PUT URLs for attachments of the launch. Content the project already stores is linked at once (`exists`, only for callers who may read the launch, and only for content still in use). URLs are bound to `content-type: application/octet-stream` and, unless turned off, to `x-amz-checksum-sha256`; the object is verified on completion. 501 when the server has no S3 store or direct uploads are off: use POST .../attachments.",
     params(("key" = String, Path), ("id" = Uuid, Path)),
     responses((status = 200, body = DirectUploadResponse), (status = 400, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody), (status = 501, body = ErrorBody)))]
+        (status = 404, body = ErrorBody), (status = 409, body = ErrorBody, description = "`launch_finished` or `launch_merged`"),
+        (status = 501, body = ErrorBody)))]
 pub async fn create(
     State(s): State<AppState>,
     auth: Auth,
@@ -145,6 +146,7 @@ pub async fn create(
 ) -> ApiResult<Json<DirectUploadResponse>> {
     let project = s.project_for(&auth, &key, &s.perms.launches_write).await?;
     let launch = s.launch_of(&project, id).await?;
+    s.launch_contributor(&auth, &project, &launch).await?;
     let Some(inst) = ready(&s).await? else {
         return Err(unavailable());
     };
@@ -308,7 +310,7 @@ pub async fn create(
     params(("key" = String, Path), ("id" = Uuid, Path), ("uploadId" = Uuid, Path)),
     responses((status = 201, body = AttachmentCreated), (status = 200, description = "completed before", body = AttachmentCreated),
         (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
-        (status = 409, description = "`not_uploaded` (PUT first) or `verification_in_progress` (retry)", body = ErrorBody),
+        (status = 409, description = "`not_uploaded` (PUT first) or `verification_in_progress` (retry), `launch_finished` or `launch_merged`", body = ErrorBody),
         (status = 410, description = "`upload_expired`", body = ErrorBody),
         (status = 422, description = "`verification_failed`: the object was deleted; upload through POST .../attachments", body = ErrorBody),
         (status = 501, body = ErrorBody), (status = 503, body = ErrorBody)))]
@@ -319,6 +321,7 @@ pub async fn complete(
 ) -> ApiResult<(StatusCode, Json<AttachmentCreated>)> {
     let project = s.project_for(&auth, &key, &s.perms.launches_write).await?;
     let launch = s.launch_of(&project, id).await?;
+    s.launch_contributor(&auth, &project, &launch).await?;
     let Some(inst) = ready(&s).await? else {
         return Err(unavailable());
     };

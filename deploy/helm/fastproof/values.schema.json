@@ -437,6 +437,13 @@
         "ui": {
           "type": "boolean"
         },
+        "trustedProxies": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9A-Fa-f.:]+(/[0-9]{1,3})?$"
+          }
+        },
         "maxUploadBytes": {
           "type": "integer",
           "minimum": 1
@@ -1006,6 +1013,9 @@
           "$ref": "#/definitions/caRef"
         },
         "insecureCookie": {
+          "type": "boolean"
+        },
+        "bindIdentity": {
           "type": "boolean"
         }
       }

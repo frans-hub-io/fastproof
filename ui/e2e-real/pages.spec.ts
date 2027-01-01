@@ -142,6 +142,7 @@ test('admin: rules (create, dry run, apply), gates, notifications, integrations,
   await page.getByTestId('secret-value').fill('e2e-secret-value-0001');
   await page.getByTestId('secret-purpose').click();
   await page.getByRole('option', { name: 'Webhook signing key or URL' }).click();
+  await page.getByTestId('secret-origin').fill('https://hooks.example.com');
   await page.getByTestId('secret-save').click();
   await expect(page.getByTestId('secret-row').filter({ hasText: `hook-key-${run}` })).toBeVisible();
   expect(await page.content()).not.toContain('e2e-secret-value-0001');

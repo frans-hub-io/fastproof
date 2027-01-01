@@ -71,7 +71,7 @@ and the attributes `[FastProofId("CASE-7")]`, `[FastProofLabel("owner", "payment
   `Assert.Skip` at run time is reported as skipped.
 - The spool sent by `flush` of the other reporters: `npx fastproof-playwright flush` or
   `python -m pytest_fastproof flush` send any spool session (the format is shared); the next run of this reporter
-  sends it too.
+  against the same `FASTPROOF_URL` sends it too.
 
 ## Development
 

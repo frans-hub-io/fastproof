@@ -17,10 +17,9 @@ public sealed class FakeServer : IDisposable
     private readonly Thread _thread;
     private int _launchCounter;
 
-    public FakeServer()
+    public FakeServer(string? url = null)
     {
-        var port = FreePort();
-        Url = $"http://127.0.0.1:{port}";
+        Url = url ?? $"http://127.0.0.1:{FreePort()}";
         _listener.Prefixes.Add(Url + "/");
         _listener.Start();
         _thread = new Thread(Loop) { IsBackground = true };

@@ -3,18 +3,12 @@ package io.franshub.fastproof.allure;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
-import java.net.URI;
 import java.net.URLEncoder;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.security.SecureRandom;
-import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -35,7 +29,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Nothing here throws into the caller.
  */
 final class Client {
-    static final String VERSION = "0.1.0";
+    static final String VERSION = Http.VERSION;
     private static final int RESULT_BATCH = 500;
     private static final int RESULT_BYTES = 4 * 1024 * 1024;
     private static final int LOG_BATCH = 1000;
@@ -43,7 +37,6 @@ final class Client {
     private static final int MAX_LOG_MESSAGE = 64 * 1024;
     private static final int BREAKER = 5;
     private static final int MASK_TEXT_BYTES = 4 * 1024 * 1024;
-    private static final SecureRandom RANDOM = new SecureRandom();
 
     /** A file to upload for an attempt. */
     record FileRef(String name, String contentType, Path path) {
@@ -56,20 +49,10 @@ final class Client {
     private record Item(Map<String, Object> result, boolean running, int bytes) {
     }
 
-    private record Resp(int status, Object body, long retryAfterMs, String error) {
-        boolean ok() {
-            return status >= 200 && status < 300;
-        }
-
-        boolean retryable() {
-            return status == 0 || status == 408 || status == 429 || status >= 500;
-        }
-    }
-
     final Config cfg;
     final Masker masker;
     private final PrintStream out;
-    private final HttpClient http;
+    private final Http http;
     private final Object lock = new Object();
     private final Object sendLock = new Object();
     private final List<Item> queue = new ArrayList<>();
@@ -96,9 +79,9 @@ final class Client {
 
     Client(final Config cfg, final PrintStream out) {
         this.cfg = cfg;
-        this.out = out;
+        this.out = Safe.lines(out);
         this.masker = new Masker(cfg.secretEnv, cfg.secretValues, cfg.secretPatterns, cfg.env);
-        this.http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).connectTimeout(Duration.ofSeconds(10)).build();
+        this.http = new Http(cfg);
         this.offline = cfg.offline;
         this.offlineReason = cfg.offline ? "offline mode" : "";
         this.running = cfg.runningResults;
@@ -128,6 +111,10 @@ final class Client {
         if (offline) {
             return;
         }
+        final String warning = Safe.plainHttpWarning(cfg.url, cfg.token);
+        if (warning != null) {
+            warnOnce("http", warning);
+        }
         sender = daemon(this::loop, "fastproof-sender");
         sender.start();
     }
@@ -147,63 +134,8 @@ final class Client {
 
     // ---- HTTP -------------------------------------------------------------------------------------------
 
-    private String base(final String suffix) {
-        return cfg.url.replaceAll("/+$", "") + "/api/v1/projects/" + cfg.project + "/launches" + suffix;
-    }
-
-    private Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers, final int retries) {
-        Resp last = new Resp(0, null, 0, "no request");
-        for (int attempt = 0; attempt <= retries; attempt++) {
-            last = once(suffix, contentType, body, headers);
-            if (!last.retryable() || attempt == retries) {
-                return last;
-            }
-            try {
-                Thread.sleep(last.retryAfterMs() > 0 ? last.retryAfterMs() : backoff(attempt));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return last;
-            }
-        }
-        return last;
-    }
-
-    static long backoff(final int attempt) {
-        final long exp = Math.min(8000, 250L << Math.min(attempt, 16));
-        return exp / 2 + (long) (RANDOM.nextDouble() * (exp / 2));
-    }
-
-    private Resp once(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers) {
-        try {
-            final HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base(suffix)))
-                    .timeout(Duration.ofMillis(cfg.requestTimeoutMs))
-                    .header("accept", "application/json")
-                    .header("user-agent", "fastproof-allure-java/" + VERSION)
-                    .header("content-type", contentType)
-                    .POST(body);
-            if (!cfg.token.isEmpty()) {
-                b.header("authorization", "Bearer " + cfg.token);
-            }
-            headers.forEach(b::header);
-            final HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
-            long ra = 0;
-            final String h = r.headers().firstValue("retry-after").orElse(null);
-            if (h != null) {
-                try {
-                    ra = Math.min(Math.max(Long.parseLong(h.strip()), 0), 60) * 1000;
-                } catch (NumberFormatException e) {
-                    ra = 0;
-                }
-            }
-            return new Resp(r.statusCode(), r.body().isEmpty() ? null : Json.parse(r.body()), ra, "");
-        } catch (IOException e) {
-            return new Resp(0, null, 0, String.valueOf(e));
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new Resp(0, null, 0, "interrupted");
-        } catch (RuntimeException e) {
-            return new Resp(-1, null, 0, String.valueOf(e));
-        }
+    private Http.Resp call(final String suffix, final String contentType, final HttpRequest.BodyPublisher body, final Map<String, String> headers, final int retries) {
+        return http.post(cfg.project, suffix, contentType, body, headers, retries);
     }
 
     private static HttpRequest.BodyPublisher ndjson(final List<Map<String, Object>> lines) {
@@ -214,17 +146,17 @@ final class Client {
         return HttpRequest.BodyPublishers.ofString(sb.toString());
     }
 
-    private void failed(final Resp r) {
-        if (r.status > 0 && !r.retryable()) {
-            if (r.status == 401 || r.status == 403 || r.status == 404) {
-                goOffline("HTTP " + r.status);
+    private void failed(final Http.Resp r) {
+        if (r.status() > 0 && !r.retryable()) {
+            if (r.status() == 401 || r.status() == 403 || r.status() == 404) {
+                goOffline("HTTP " + r.status());
             } else {
-                warnOnce("fatal:" + r.status, "the server refused a request: HTTP " + r.status);
+                warnOnce("fatal:" + r.status(), "the server refused a request: HTTP " + r.status());
             }
             return;
         }
         if (++failures >= BREAKER) {
-            goOffline(r.error.isEmpty() ? "HTTP " + r.status : r.error);
+            goOffline(r.error().isEmpty() ? "HTTP " + r.status() : r.error());
         }
     }
 
@@ -232,15 +164,15 @@ final class Client {
         if (offline) {
             return;
         }
-        offline = true;
         offlineReason = reason;
-        warnOnce("offline", "reporting continues offline (" + reason + "); results go to " + cfg.spoolDir);
         final List<Item> q;
         synchronized (lock) {
+            offline = true;
             q = new ArrayList<>(queue);
             queue.clear();
             logs.clear();
         }
+        warnOnce("offline", "reporting continues offline (" + reason + "); results go to " + cfg.spoolDir);
         for (final Item i : q) {
             if (!i.running()) {
                 spoolResult(i.result(), List.of(), true);
@@ -252,7 +184,7 @@ final class Client {
         if (launchId != null || offline) {
             return;
         }
-        final Resp r = call("", "application/json", HttpRequest.BodyPublishers.ofString(Json.write(cfg.launch)), Map.of(), retries);
+        final Http.Resp r = call("", "application/json", HttpRequest.BodyPublishers.ofString(Json.write(cfg.launch)), Map.of(), retries);
         if (r.ok()) {
             final Map<String, Object> m = Json.object(r.body());
             if (m.get("id") instanceof String id) {
@@ -276,10 +208,15 @@ final class Client {
         enqueue(r, true);
     }
 
-    private void enqueue(final Map<String, Object> result, final boolean isRunning) {
+    /** {@code false} when reporting went offline: nobody sends the queue any more. */
+    private boolean enqueue(final Map<String, Object> result, final boolean isRunning) {
         final int bytes = Json.write(result).length();
         synchronized (lock) {
+            if (offline) {
+                return false;
+            }
             queue.add(new Item(result, isRunning, bytes));
+            return true;
         }
     }
 
@@ -332,7 +269,7 @@ final class Client {
 
     private Prepared prepare(final FileRef f) {
         try {
-            long size = Files.size(f.path());
+            long size = fileSize(f.path());
             if (size > cfg.maxAttachmentBytes) {
                 warnOnce("big:" + f.name(), "attachment " + f.name() + " is too large; skipped");
                 return null;
@@ -353,6 +290,13 @@ final class Client {
             warnOnce("read:" + f.name(), "cannot read attachment " + f.name() + ": " + e.getMessage());
             return null;
         }
+    }
+
+    private static long fileSize(final Path path) throws IOException {
+        if (!Files.isRegularFile(path)) {
+            throw new IOException("not a regular file");
+        }
+        return Files.size(path);
     }
 
     static boolean isText(final String ct) {
@@ -405,7 +349,9 @@ final class Client {
             spoolResult(result, pending, passed);
             return;
         }
-        enqueue(result, false);
+        if (!enqueue(result, false)) {
+            spoolResult(result, pending, passed);
+        }
     }
 
     private static Map<String, Object> ref(final String id, final Prepared p) {
@@ -433,7 +379,7 @@ final class Client {
                 warnOnce("read:" + p.name(), "cannot read attachment " + p.name());
                 return "skip";
             }
-            final Resp r = call("/" + launchId + "/attachments", p.contentType(), body,
+            final Http.Resp r = call("/" + Http.segment(launchId) + "/attachments", p.contentType(), body,
                     Map.of("X-FastProof-Attachment-Name", headerValue(p.name())), 2);
             if (r.ok() && Json.object(r.body()).get("id") instanceof String id) {
                 attachments.incrementAndGet();
@@ -441,8 +387,8 @@ final class Client {
                 failures = 0;
                 return id;
             }
-            if (r.status == 400 || r.status == 413 || r.status == 415 || r.status == -1) {
-                warnOnce("att:" + r.status, "attachment " + p.name() + " rejected: HTTP " + r.status);
+            if (r.status() == 400 || r.status() == 413 || r.status() == 415 || r.status() == -1) {
+                warnOnce("att:" + r.status(), "attachment " + p.name() + " rejected: HTTP " + r.status());
                 return "skip";
             }
             failed(r);
@@ -478,6 +424,9 @@ final class Client {
         r.put("attachments", refs);
         if (!spool.append(r, kept)) {
             lost.incrementAndGet();
+            if (!spool.error().isEmpty()) {
+                warnOnce("spool", "cannot write to " + cfg.spoolDir + ": " + spool.error());
+            }
         }
     }
 
@@ -504,8 +453,8 @@ final class Client {
         if (!"unknown".equals(logsState)) {
             return;
         }
-        final Resp r = call("/" + launchId + "/logs", "application/x-ndjson", HttpRequest.BodyPublishers.ofString(""), Map.of(), 0);
-        if (r.status == 404 || r.status == 405 || r.status == 501) {
+        final Http.Resp r = call("/" + Http.segment(launchId) + "/logs", "application/x-ndjson", HttpRequest.BodyPublishers.ofString(""), Map.of(), 0);
+        if (r.status() == 404 || r.status() == 405 || r.status() == 501) {
             logsState = "off";
             synchronized (lock) {
                 logs.clear();
@@ -547,9 +496,9 @@ final class Client {
             for (final Item i : batch) {
                 lines.add(i.result());
             }
-            final Resp r = call("/" + launchId + "/results", "application/x-ndjson", ndjson(lines), Map.of(), 0);
+            final Http.Resp r = call("/" + Http.segment(launchId) + "/results", "application/x-ndjson", ndjson(lines), Map.of(), 0);
             if (!r.ok()) {
-                if (r.status == 413 && batch.size() > 1) {
+                if (r.status() == 413 && batch.size() > 1) {
                     final List<Item> big = new ArrayList<>();
                     for (final Item i : batch) {
                         big.add(new Item(i.result(), i.running(), RESULT_BYTES));
@@ -557,7 +506,7 @@ final class Client {
                     requeue(big);
                     continue;
                 }
-                if (r.status == 413) {
+                if (r.status() == 413) {
                     lost.addAndGet((int) batch.stream().filter(i -> !i.running()).count());
                     warnOnce("413", "a result is too large for the server");
                     continue;
@@ -582,7 +531,7 @@ final class Client {
                     running = false;
                 } else {
                     lost.incrementAndGet();
-                    warnOnce("rej:" + rej.get("message"), "the server rejected a result: " + rej.get("message"));
+                    warnOnce("rej:" + Safe.printable(rej.get("message"), 40), "the server rejected a result: " + rej.get("message"));
                 }
             }
             for (int i = 0; i < batch.size(); i++) {
@@ -604,11 +553,11 @@ final class Client {
             if (batch.isEmpty()) {
                 return;
             }
-            final Resp r = call("/" + launchId + "/logs", "application/x-ndjson", ndjson(batch), Map.of(), 0);
+            final Http.Resp r = call("/" + Http.segment(launchId) + "/logs", "application/x-ndjson", ndjson(batch), Map.of(), 0);
             if (r.ok()) {
                 logsState = "on";
                 failures = 0;
-            } else if (r.status == 404 || r.status == 405 || r.status == 501 || (r.status > 0 && !r.retryable())) {
+            } else if (r.status() == 404 || r.status() == 405 || r.status() == 501 || (r.status() > 0 && !r.retryable())) {
                 logsState = "off";
                 synchronized (lock) {
                     logs.clear();
@@ -624,10 +573,23 @@ final class Client {
         }
     }
 
+    /**
+     * A batch taken from the queue is neither queued nor sent until its request ends; waiting for the send lock waits
+     * for it, and a failed send puts the batch back.
+     */
+    private boolean senderIdle() {
+        synchronized (sendLock) {
+            synchronized (lock) {
+                return queue.isEmpty() && logs.isEmpty();
+            }
+        }
+    }
+
     // ---- closing ----------------------------------------------------------------------------------------
 
     Summary close(final String status) {
         final long deadline = System.currentTimeMillis() + cfg.flushTimeoutMs;
+        http.deadline(deadline);
         try {
             stop = true;
             if (sender != null) {
@@ -643,7 +605,10 @@ final class Client {
                     before = queue.size() + logs.size();
                 }
                 if (before == 0) {
-                    break;
+                    if (senderIdle()) {
+                        break;
+                    }
+                    continue;
                 }
                 pump();
                 final int after;
@@ -655,11 +620,16 @@ final class Client {
                 }
             }
             final boolean leftover;
+            senderIdle(); // a request cut off by the deadline gives its results back
             synchronized (lock) {
                 leftover = !inflight.isEmpty() || queue.stream().anyMatch(i -> !i.running());
             }
             if (leftover) {
                 goOffline(offlineReason.isEmpty() ? "the flush timeout was reached" : offlineReason);
+                final long grace = System.currentTimeMillis() + 2000;
+                while (!inflight.isEmpty() && System.currentTimeMillis() < grace) {
+                    Thread.sleep(20); // the upload threads write their results to the spool
+                }
             }
             final boolean wantFinish = cfg.finishLaunch.equals("always") || (cfg.finishLaunch.equals("auto") && cfg.ownLaunch);
             if (spool.opened()) {
@@ -667,7 +637,7 @@ final class Client {
             } else if (wantFinish && launchId != null && System.currentTimeMillis() < deadline) {
                 final Map<String, Object> body = new LinkedHashMap<>();
                 body.put("status", status);
-                call("/" + launchId + "/finish", "application/json", HttpRequest.BodyPublishers.ofString(Json.write(body)), Map.of(), 1);
+                call("/" + Http.segment(launchId) + "/finish", "application/json", HttpRequest.BodyPublishers.ofString(Json.write(body)), Map.of(), 1);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -682,9 +652,5 @@ final class Client {
     /** UTC timestamp used in session names. */
     static String stamp() {
         return OffsetDateTime.now(ZoneOffset.UTC).format(DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss"));
-    }
-
-    static void append(final Path p, final String line) throws IOException {
-        Files.writeString(p, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
     }
 }

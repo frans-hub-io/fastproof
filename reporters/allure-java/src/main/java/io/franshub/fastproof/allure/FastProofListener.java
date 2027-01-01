@@ -69,7 +69,7 @@ public final class FastProofListener implements TestLifecycleListener, StepLifec
         final Config cfg = Config.resolve(env, cwd, cwd.resolve(dir));
         if (!cfg.enabled) {
             if (!cfg.reason.equals("disabled") && !cfg.quiet) {
-                err.println("[fastproof] reporting is off: " + cfg.reason);
+                err.println("[fastproof] reporting is off: " + Safe.printable(cfg.reason));
             }
             return new State(cfg, null, "");
         }
@@ -82,7 +82,8 @@ public final class FastProofListener implements TestLifecycleListener, StepLifec
         return s;
     }
 
-    private static void finish(final State s, final PrintStream err) {
+    private static void finish(final State s, final PrintStream to) {
+        final PrintStream err = Safe.lines(to);
         final Client.Summary sum = s.client.close("finished");
         if (sum.spooled() > 0) {
             err.println("[fastproof] " + sum.sent() + " results sent, " + sum.spooled() + " saved to " + sum.spoolDir()

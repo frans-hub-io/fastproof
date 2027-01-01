@@ -60,7 +60,7 @@ class SpoolTest {
         assertTrue(meta.contains("\"ended\":true"));
         assertFalse(meta.contains(TOKEN));
 
-        try (FakeServer srv = new FakeServer(TOKEN, true, true)) {
+        try (FakeServer srv = new FakeServer(TOKEN, true, true, port)) {
             final Reporter up = Reporter.start(env(srv.url(), "ci-spool"), dir, new PrintStream(new ByteArrayOutputStream()), false);
             up.close();
             assertEquals(1, srv.results.size());
@@ -71,7 +71,7 @@ class SpoolTest {
             assertEquals(1, atts.size());
             assertFalse(String.valueOf(Json.object(atts.get(0)).get("id")).startsWith("blob:"));
             try (Stream<Path> s = Files.list(dir.resolve("spool"))) {
-                assertEquals(0, s.count());
+                assertEquals(List.of(".gitignore"), s.map(p -> p.getFileName().toString()).toList());
             }
         }
     }

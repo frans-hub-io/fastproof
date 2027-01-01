@@ -14,6 +14,7 @@ import type {
 
 import { Client, cut } from './client';
 import { type Config, type FastProofOptions, resolveConfig } from './config';
+import { safeOut } from './safe';
 import { FULL_NAME_SEPARATOR, ID_ANNOTATIONS, fullNameOf } from './testplan';
 import { LAUNCH_ENV, SEED_ENV, TRACE_ANNOTATION, parseTraceparent, traceFor } from './trace';
 import type { AttachmentFile, Label, Link, Parameter, ReportError, ReportResult, ReportStep, Status } from './types';
@@ -65,7 +66,7 @@ export class FastProofReporter implements Reporter {
 
   constructor(options: FastProofOptions = {}, out?: (m: string) => void) {
     this.cfg = resolveConfig(options);
-    this.out = out ?? ((m) => process.stderr.write(m + '\n'));
+    this.out = safeOut(out ?? ((m) => process.stderr.write(m + '\n')));
     this.seed = randomBytes(16).toString('hex');
     this.runId = randomBytes(6).toString('hex');
     if (this.cfg.enabled) {

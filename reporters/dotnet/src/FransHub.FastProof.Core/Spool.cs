@@ -25,6 +25,8 @@ internal sealed class SpoolSession
     public const int SpoolVersion = 1;
     public const string BlobPrefix = "blob:";
 
+    private static readonly EnumerationOptions All = new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+
     private readonly string _root;
     private readonly long _maxBytes;
     private readonly JsonObject _meta;
@@ -48,12 +50,16 @@ internal sealed class SpoolSession
     public int DroppedBlobs { get; private set; }
     public int WrittenResults { get; private set; }
 
+    /// <summary>Why nothing could be written, for the log.</summary>
+    public string Error { get; private set; } = string.Empty;
+
+    /// <summary>Bytes below <paramref name="path"/>; links are not followed.</summary>
     public static long DirSize(string path)
     {
         long total = 0;
         try
         {
-            foreach (var f in new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories))
+            foreach (var f in new DirectoryInfo(path).EnumerateFiles("*", All))
             {
                 total += f.Length;
             }
@@ -71,12 +77,7 @@ internal sealed class SpoolSession
     internal static FileStream NewTemp(string path, out string tmp)
     {
         tmp = $"{path}.{Environment.ProcessId}.{Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant()}.tmp";
-        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
-        if (!OperatingSystem.IsWindows())
-        {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        }
-        return new FileStream(tmp, options);
+        return PrivateFiles.Create(tmp);
     }
 
     public static void WriteAtomic(string path, string data)
@@ -106,15 +107,27 @@ internal sealed class SpoolSession
         }
         try
         {
-            Directory.CreateDirectory(Path.Combine(Dir, "blobs"));
+            PrivateFiles.CreateRoot(_root);
+            PrivateFiles.CreateNewDir(Dir);
+            PrivateFiles.CreateNewDir(Path.Combine(Dir, "blobs"));
             WriteAtomic(Path.Combine(Dir, "meta.json"), Api.Serialize(_meta));
             Opened = true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            Error = e.Message;
             return false;
         }
         return true;
+    }
+
+    /// <summary>Fails when the session directory is no longer the one this process made, such as a link put in its place.</summary>
+    private void CheckIntact()
+    {
+        if (!PrivateFiles.IsOwnDir(Dir) || !PrivateFiles.IsOwnDir(Path.Combine(Dir, "blobs")))
+        {
+            throw new IOException("the session directory was replaced");
+        }
     }
 
     public bool AddBlob(string sha256, long size, bool low, string? path, byte[]? body)
@@ -139,6 +152,7 @@ internal sealed class SpoolSession
             string? tmp = null;
             try
             {
+                CheckIntact();
                 using (var f = NewTemp(target, out var t))
                 {
                     tmp = t;
@@ -191,7 +205,8 @@ internal sealed class SpoolSession
             }
             try
             {
-                using var fs = new FileStream(Path.Combine(Dir, "results.ndjson"), FileMode.Append, FileAccess.Write, FileShare.Read);
+                CheckIntact();
+                using var fs = PrivateFiles.Append(Path.Combine(Dir, "results.ndjson"));
                 fs.Write(line, 0, line.Length);
                 fs.Flush(true);
             }
@@ -221,6 +236,7 @@ internal sealed class SpoolSession
             }
             try
             {
+                CheckIntact();
                 WriteAtomic(Path.Combine(Dir, "meta.json"), Api.Serialize(_meta));
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -237,10 +253,15 @@ internal sealed class FlushResult
     public int Failed;
     public int Remaining;
     public List<string> Errors = new();
+
+    /// <summary>Sessions of the project left alone because this user did not record them for this server.</summary>
+    public int Skipped;
 }
 
 internal static class SpoolFlusher
 {
+    private const int MaxMetaBytes = 1024 * 1024;
+    private const int MaxResultsBytes = 500 * 1024 * 1024;
     private static readonly Regex BlobName = new("^[0-9a-f]{64}$", RegexOptions.CultureInvariant);
 
     internal static bool IsBlobName(string sha) => BlobName.IsMatch(sha);
@@ -249,7 +270,7 @@ internal static class SpoolFlusher
     /// planted spool line or a link swapped into <c>blobs/</c> cannot send another file with this run's token.</summary>
     internal static Stream OpenVerified(string path, string sha)
     {
-        var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var fs = PrivateFiles.Open(path);
         try
         {
             var actual = Convert.ToHexString(SHA256.HashData(fs)).ToLowerInvariant();
@@ -269,6 +290,10 @@ internal static class SpoolFlusher
 
     private static bool PidAlive(int pid)
     {
+        if (pid <= 0)
+        {
+            return false;
+        }
         try
         {
             using var p = Process.GetProcessById(pid);
@@ -284,9 +309,15 @@ internal static class SpoolFlusher
         }
     }
 
-    public static List<(string Id, string Dir, JsonObject Meta)> ListSessions(string root, string? exclude)
+    /// <summary>Sessions that can be sent now: ended, or left by a process that is gone. Links, special files and the files
+    /// of other users are never read. <c>Private</c>: the session is this user's and nobody else could write to it.</summary>
+    public static List<(string Id, string Dir, JsonObject Meta, bool Private)> ListSessions(string root, string? exclude)
     {
-        var o = new List<(string, string, JsonObject)>();
+        var o = new List<(string, string, JsonObject, bool)>();
+        if (!PrivateFiles.IsDir(root))
+        {
+            return o;
+        }
         string[] names;
         try
         {
@@ -303,30 +334,49 @@ internal static class SpoolFlusher
                 continue;
             }
             var d = Path.Combine(root, name);
-            JsonObject? meta;
-            try
-            {
-                meta = JsonNode.Parse(File.ReadAllText(Path.Combine(d, "meta.json"))) as JsonObject;
-            }
-            catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+            if (!PrivateFiles.IsOwnDir(d) || ReadMeta(Path.Combine(d, "meta.json")) is not { } meta)
             {
                 continue;
             }
-            if (meta == null || meta["v"]?.GetValue<int>() != SpoolSession.SpoolVersion)
-            {
-                continue;
-            }
-            var pid = meta["pid"]?.GetValue<int>() ?? 0;
-            var running = meta["ended"]?.GetValue<bool>() != true
-                && meta["host"]?.GetValue<string>() == Environment.MachineName
+            var pid = Safe.Number(meta["pid"]) ?? 0;
+            var running = !Safe.True(meta["ended"])
+                && Safe.Text(meta["host"]) == Environment.MachineName
                 && pid != Environment.ProcessId
                 && PidAlive(pid);
             if (!running)
             {
-                o.Add((name, d, meta));
+                o.Add((name, d, meta, PrivateFiles.IsPrivate(d) && PrivateFiles.IsPrivate(Path.Combine(d, "meta.json"))));
             }
         }
         return o;
+    }
+
+    private static JsonObject? ReadMeta(string path)
+    {
+        try
+        {
+            var meta = JsonNode.Parse(PrivateFiles.Read(path, MaxMetaBytes)) as JsonObject;
+            var ok = Safe.Number(meta?["v"]) == SpoolSession.SpoolVersion && Safe.Text(meta?["project"]) != null
+                && Safe.Text(Safe.Member(meta?["launch"], "externalId")) != null;
+            return ok ? meta : null;
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>How many of <paramref name="total"/> lines were sent before.</summary>
+    private static int ReadProgress(string path, int total)
+    {
+        try
+        {
+            return Math.Clamp(Safe.Number(Safe.Member(JsonNode.Parse(PrivateFiles.Read(path, 4096)), "lines")) ?? 0, 0, total);
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or ArgumentException)
+        {
+            return 0;
+        }
     }
 
     private static void ReplaceBlobIds(JsonNode? node, Dictionary<string, string> ids)
@@ -340,16 +390,20 @@ internal static class SpoolFlusher
             var kept = new List<JsonNode>();
             foreach (var a in atts.ToList())
             {
-                var id = a?["id"]?.GetValue<string>() ?? string.Empty;
+                if (a is not JsonObject)
+                {
+                    continue;
+                }
+                var id = Safe.Text(a["id"]) ?? string.Empty;
                 if (id.StartsWith(SpoolSession.BlobPrefix, StringComparison.Ordinal))
                 {
                     if (!ids.TryGetValue(id.Substring(SpoolSession.BlobPrefix.Length), out var real))
                     {
                         continue;
                     }
-                    a![ "id"] = real;
+                    a["id"] = real;
                 }
-                kept.Add(a!);
+                kept.Add(a);
             }
             var fresh = new JsonArray();
             foreach (var k in kept)
@@ -367,33 +421,41 @@ internal static class SpoolFlusher
         }
     }
 
-    public static FlushResult Flush(Api api, string root, string? exclude, DateTime? deadline, string? project, int batch = 200)
+    /// <summary>Sends saved sessions. With <paramref name="server"/> (see <see cref="Safe.ServerId"/>) only those that this
+    /// user recorded for that server, the rule for sending without being asked; <paramref name="own"/> is the session of
+    /// this process.</summary>
+    public static FlushResult Flush(Api api, string root, string? exclude, DateTime? deadline, string? project, int batch = 200,
+        string? server = null, string? own = null)
     {
         var outp = new FlushResult();
         bool Late() => deadline.HasValue && DateTime.UtcNow > deadline.Value;
-        foreach (var (_, dir, meta) in ListSessions(root, exclude))
+        foreach (var (id, dir, meta, isPrivate) in ListSessions(root, exclude))
         {
-            if (project != null && meta["project"]?.GetValue<string>() != project)
+            if (project != null && Safe.Text(meta["project"]) != project)
             {
                 continue;
             }
-            List<string> lines;
+            var resultsFile = Path.Combine(dir, "results.ndjson");
+            if (server != null && id != own && !(isPrivate && Safe.Text(meta["server"]) == server
+                && (PrivateFiles.IsPrivate(resultsFile) || !PrivateFiles.Exists(resultsFile))))
+            {
+                outp.Skipped++;
+                continue;
+            }
+            var lines = new List<string>();
             try
             {
-                lines = File.ReadAllText(Path.Combine(dir, "results.ndjson")).Split('\n').Where(l => l.Trim().Length > 0).ToList();
+                lines = PrivateFiles.Read(resultsFile, MaxResultsBytes).Split('\n').Where(l => l.Trim().Length > 0).ToList();
+            }
+            catch (FileNotFoundException)
+            {
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                lines = new List<string>();
+                outp.Errors.Add($"session {id} skipped: results.ndjson: {e.Message}");
+                continue;
             }
-            var done = 0;
-            try
-            {
-                done = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, "progress.json")))?["lines"]?.GetValue<int>() ?? 0;
-            }
-            catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-            {
-            }
+            var done = ReadProgress(Path.Combine(dir, "progress.json"), lines.Count);
             if (Late())
             {
                 outp.Remaining += lines.Count - done;
@@ -415,31 +477,32 @@ internal static class SpoolFlusher
                         {
                             e = JsonNode.Parse(ln) as JsonObject;
                         }
-                        catch (JsonException)
+                        catch (Exception x) when (x is JsonException or ArgumentException)
                         {
                             e = null;
                         }
-                        if (e?["result"] is not JsonObject result)
+                        if (Safe.Member(e, "result") is not JsonObject result)
                         {
                             outp.Failed++;
                             continue;
                         }
-                        foreach (var b in (e["blobs"] as JsonArray) ?? new JsonArray())
+                        foreach (var b in (e!["blobs"] as JsonArray) ?? new JsonArray())
                         {
-                            var sha = b!["sha256"]!.GetValue<string>();
+                            var sha = Safe.Text(Safe.Member(b, "sha256")) ?? string.Empty;
                             if (blobIds.ContainsKey(sha) || !IsBlobName(sha))
                             {
                                 continue;
                             }
                             var p = Path.Combine(dir, "blobs", sha);
-                            if (!File.Exists(p) || new FileInfo(p).LinkTarget != null)
+                            if (!PrivateFiles.IsOwnDir(Path.Combine(dir, "blobs")) || !PrivateFiles.Exists(p))
                             {
                                 continue;
                             }
                             JsonObject r;
                             try
                             {
-                                r = api.UploadAttachment(launchId, b["name"]!.GetValue<string>(), b["contentType"]!.GetValue<string>(), null, null, 2,
+                                r = api.UploadAttachment(launchId, Safe.Text(b!["name"]) ?? "attachment",
+                                    Safe.Text(b["contentType"]) ?? "application/octet-stream", null, null, 2,
                                     () => OpenVerified(p, sha));
                             }
                             catch (ApiException x) when (x.Status < 0)
@@ -464,11 +527,11 @@ internal static class SpoolFlusher
                 }
                 if (done >= lines.Count)
                 {
-                    if (meta["ended"]?.GetValue<bool>() == true && meta["finish"]?.GetValue<string>() is { } fin)
+                    if (Safe.True(meta["ended"]) && Safe.Text(meta["finish"]) is "finished" or "interrupted")
                     {
-                        api.FinishLaunch(launchId, fin, 2);
+                        api.FinishLaunch(launchId, Safe.Text(meta["finish"])!, 2);
                     }
-                    if (meta["ended"]?.GetValue<bool>() == true || meta["pid"]?.GetValue<int>() != Environment.ProcessId)
+                    if (Safe.True(meta["ended"]) || Safe.Number(meta["pid"]) != Environment.ProcessId)
                     {
                         try
                         {
@@ -494,8 +557,9 @@ internal static class SpoolFlusher
                     break;
                 }
             }
-            catch (Exception e) when (e is IOException or KeyNotFoundException or JsonException or InvalidOperationException or UnauthorizedAccessException)
+            catch (Exception e)
             {
+                // a session of another shape must not stop the others
                 outp.Remaining += lines.Count - done;
                 outp.Errors.Add(e.Message);
             }

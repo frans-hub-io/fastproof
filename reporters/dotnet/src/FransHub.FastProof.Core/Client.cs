@@ -69,10 +69,14 @@ internal sealed class Client
         public List<FileRef> Files = new();
         public bool Passed;
         public string? Fallback;
+
+        /// <summary>The upload thread reports the attempt; the end of the run leaves it alone.</summary>
+        public bool Claimed;
     }
 
     private readonly Config _cfg;
     private readonly Action<string> _out;
+    private readonly string _server;
     private readonly Api _api;
     private readonly object _lock = new();
     private readonly List<QueueItem> _queue = new();
@@ -100,7 +104,9 @@ internal sealed class Client
     public Client(Config cfg, Action<string>? output = null)
     {
         _cfg = cfg;
-        _out = output ?? (m => Console.Error.WriteLine(m));
+        var write = output ?? Safe.WriteError;
+        _out = m => write(Safe.Printable(m));
+        _server = cfg.Url.Length > 0 ? Safe.ServerId(cfg.Url) : string.Empty;
         _api = new Api(cfg.Url, cfg.Token, cfg.Project, cfg.RequestTimeout);
         Masker = new Masker(cfg.SecretEnv, cfg.SecretValues, cfg.SecretPatterns, cfg.Env);
         Offline = cfg.Offline;
@@ -109,7 +115,7 @@ internal sealed class Client
         LogsState = cfg.LiveLogs ? "unknown" : "off";
         var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss");
         SessionId = $"{stamp}-{Environment.ProcessId}-{TraceContext.RandomHex(4)}";
-        _spool = new SpoolSession(cfg.SpoolDir, SessionId, new JsonObject
+        var meta = new JsonObject
         {
             ["v"] = SpoolSession.SpoolVersion,
             ["reporter"] = $"dotnet/{Api.Version}",
@@ -118,7 +124,12 @@ internal sealed class Client
             ["createdAt"] = DateTime.UtcNow.ToString("o"),
             ["pid"] = Environment.ProcessId,
             ["host"] = Environment.MachineName,
-        }, cfg.SpoolMaxBytes);
+        };
+        if (_server.Length > 0)
+        {
+            meta["server"] = _server;
+        }
+        _spool = new SpoolSession(cfg.SpoolDir, SessionId, meta, cfg.SpoolMaxBytes);
     }
 
     public Masker Masker { get; }
@@ -156,6 +167,10 @@ internal sealed class Client
         {
             return;
         }
+        if (Safe.PlainHttpWarning(_cfg.Url, _cfg.Token) is { } warning)
+        {
+            WarnOnce("http", warning);
+        }
         _thread = new Thread(Loop) { Name = "fastproof-sender", IsBackground = true };
         _thread.Start();
         if (flushOld)
@@ -174,7 +189,12 @@ internal sealed class Client
             {
                 return;
             }
-            var r = SpoolFlusher.Flush(_api, _cfg.SpoolDir, SessionId, null, _cfg.Project);
+            var r = SpoolFlusher.Flush(_api, _cfg.SpoolDir, SessionId, null, _cfg.Project, server: _server);
+            if (r.Skipped > 0)
+            {
+                WarnOnce("skipped", $"{r.Skipped} saved sessions in {_cfg.SpoolDir} were not recorded by this user for this server and stay there; "
+                    + "the flush command of a FastProof reporter sends them");
+            }
             if (r.Sessions > 0)
             {
                 Info($"sent {r.Results} results left by earlier runs from {_cfg.SpoolDir}");
@@ -214,7 +234,7 @@ internal sealed class Client
             if (LaunchId == null)
             {
                 LaunchId = launch["id"]!.GetValue<string>();
-                LaunchNumber = launch["number"] is JsonValue v && v.TryGetValue<int>(out var n) ? n : null;
+                LaunchNumber = Safe.Number(launch["number"]);
             }
             _failures = 0;
         }
@@ -317,16 +337,22 @@ internal sealed class Client
         return b.StartsWith("text/", StringComparison.Ordinal) || b is "application/json" or "application/x-ndjson" || b.EndsWith("+json", StringComparison.Ordinal);
     }
 
-    private void Enqueue(JsonObject result, bool running)
+    /// <summary>False when reporting went offline: nobody sends the queue any more.</summary>
+    private bool Enqueue(JsonObject result, bool running)
     {
         var size = Encoding.UTF8.GetByteCount(Api.Serialize(result));
         lock (_lock)
         {
+            if (Offline)
+            {
+                return false;
+            }
             _queue.Add(new QueueItem { Running = running, Result = result, Bytes = size });
             if (_queue.Count >= ResultBatch)
             {
                 Monitor.PulseAll(_lock);
             }
+            return true;
         }
     }
 
@@ -399,7 +425,7 @@ internal sealed class Client
         {
             var body = f.Body;
             var path = f.Path;
-            var size = body?.LongLength ?? new FileInfo(path ?? string.Empty).Length;
+            var size = body?.LongLength ?? PrivateFiles.AttachmentSize(path ?? string.Empty);
             if (size > _cfg.MaxAttachmentBytes)
             {
                 WarnOnce($"big:{f.Name}", $"attachment {f.Name} is too large; skipped");
@@ -523,24 +549,22 @@ internal sealed class Client
             }
             return null;
         }
-        var status = t["status"]?.GetValue<string>();
-        if (status == "exists" && t["id"]?.GetValue<string>() is { } existing)
+        var status = Safe.Text(t["status"]);
+        if (status == "exists" && Safe.Text(t["id"]) is { } existing)
         {
             return existing;
         }
-        if (status != "upload" || t["url"]?.GetValue<string>() is not { } url || t["uploadId"]?.GetValue<string>() is not { } uploadId)
+        if (status != "upload" || Safe.Text(t["url"]) is not { } url || Safe.Text(t["uploadId"]) is not { } uploadId)
         {
             return null;
         }
-        var headers = new Dictionary<string, string>();
-        if (t["headers"] is JsonObject h)
+        if (Safe.UploadTarget(_cfg.Url, url, t["headers"]) is not { } target)
         {
-            foreach (var kv in h)
-            {
-                headers[kv.Key] = kv.Value?.GetValue<string>() ?? string.Empty;
-            }
+            _directOff = "the server named an upload address that cannot be used";
+            WarnOnce("direct:target", $"direct uploads off: {_directOff}; attachments go through the server");
+            return null;
         }
-        var code = _api.PutPresigned(url, headers, p.Size, p.Path, p.Body, TimeSpan.FromSeconds(120 + p.Size / (512.0 * 1024)));
+        var code = _api.PutPresigned(target.Url, target.Headers, p.Size, p.Path, p.Body, TimeSpan.FromSeconds(120 + p.Size / (512.0 * 1024)));
         if (code == 0)
         {
             _directOff = "the S3 store is not reachable";
@@ -633,13 +657,25 @@ internal sealed class Client
                     refs.Add(new JsonObject { ["id"] = id, ["name"] = p.Name, ["contentType"] = p.ContentType });
                 }
             }
+            lock (_lock)
+            {
+                // The end of the run may have put the attempt into the spool already.
+                if (!_inflight.ContainsKey(f.Result["id"]!.GetValue<string>()))
+                {
+                    return;
+                }
+                f.Claimed = true;
+            }
             AppendAttachments(f.Result, refs);
             if (Offline || pending.Count > 0)
             {
                 SpoolResult(f.Result, pending, f.Passed);
                 return;
             }
-            Enqueue(f.Result, false);
+            if (!Enqueue(f.Result, false))
+            {
+                SpoolResult(f.Result, pending, f.Passed);
+            }
         }
         catch (Exception e)
         {
@@ -679,6 +715,10 @@ internal sealed class Client
         if (!_spool.Append(entry))
         {
             Interlocked.Increment(ref _lost);
+            if (_spool.Error.Length > 0)
+            {
+                WarnOnce("spool", $"cannot write to {_cfg.SpoolDir}: {_spool.Error}");
+            }
         }
     }
 
@@ -871,14 +911,25 @@ internal sealed class Client
         List<Inflight> inflight;
         lock (_lock)
         {
-            inflight = _inflight.Values.ToList();
-            _inflight.Clear();
+            inflight = _inflight.Values.Where(f => !f.Claimed).ToList();
+            foreach (var f in inflight)
+            {
+                _inflight.Remove(f.Result["id"]!.GetValue<string>());
+            }
         }
         foreach (var f in inflight)
         {
             FoldLogs(f.Result, f.Fallback);
             var blobs = f.Files.Select(Prepare).OfType<PreparedFile>().ToList();
             SpoolResult(f.Result, blobs, f.Passed);
+        }
+        var until = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+        lock (_lock)
+        {
+            while (_inflight.Count > 0 && DateTime.UtcNow < until)
+            {
+                Monitor.Wait(_lock, 50); // the upload threads write these to the spool themselves
+            }
         }
     }
 
@@ -888,6 +939,7 @@ internal sealed class Client
     {
         var deadline = DateTime.UtcNow + _cfg.FlushTimeout;
         TimeSpan Remaining() => deadline > DateTime.UtcNow ? deadline - DateTime.UtcNow : TimeSpan.Zero;
+        _api.SetDeadline(_cfg.FlushTimeout);
         try
         {
             lock (_lock)
@@ -927,6 +979,7 @@ internal sealed class Client
                 }
             }
             _oldSpool?.Join(Remaining());
+            _thread?.Join(2000); // a request cut off by the deadline gives its results back
             bool leftover;
             lock (_lock)
             {
@@ -955,7 +1008,7 @@ internal sealed class Client
                 {
                     try
                     {
-                        var r = SpoolFlusher.Flush(_api, _cfg.SpoolDir, null, deadline, _cfg.Project);
+                        var r = SpoolFlusher.Flush(_api, _cfg.SpoolDir, null, deadline, _cfg.Project, server: _server, own: SessionId);
                         Interlocked.Add(ref _sent, r.Results);
                     }
                     catch (Exception)

@@ -32,7 +32,7 @@ public final class Reporter {
     private Reporter(final Config cfg, final Client client, final PrintStream err, final String runId, final TestPlan plan) {
         this.cfg = cfg;
         this.client = client;
-        this.err = err;
+        this.err = Safe.lines(err);
         this.runId = runId;
         this.plan = plan;
     }
@@ -45,7 +45,7 @@ public final class Reporter {
                     try {
                         instance = start(System.getenv(), Path.of("").toAbsolutePath(), System.err, true);
                     } catch (RuntimeException | LinkageError e) {
-                        System.err.println("[fastproof] reporting is off: " + e);
+                        System.err.println("[fastproof] reporting is off: " + Safe.printable(e));
                     }
                     initialized = true;
                 }
@@ -67,7 +67,7 @@ public final class Reporter {
         final Config cfg = Config.resolve(env, cwd);
         if (!cfg.enabled) {
             if (!cfg.reason.equals("disabled") && !cfg.quiet) {
-                err.println("[fastproof] reporting is off: " + cfg.reason);
+                err.println("[fastproof] reporting is off: " + Safe.printable(cfg.reason));
             }
             return null;
         }
@@ -88,6 +88,11 @@ public final class Reporter {
             Runtime.getRuntime().addShutdownHook(new Thread(r::close, "fastproof-close"));
         }
         return r;
+    }
+
+    /** Prints an error of an adapter that must not reach the tests. */
+    public static void ignored(final Throwable e) {
+        System.err.println("[fastproof] reporter error (ignored): " + Safe.printable(e));
     }
 
     /** A warning printed once per key; the message is masked. */

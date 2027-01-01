@@ -30,8 +30,8 @@ internal static class CiDetector
                 ExternalId = pipeline != null ? $"gitlab-{V("CI_PROJECT_ID") ?? ""}-{pipeline}" : null,
                 Name = path == null ? null : iid != null ? $"{path} #{iid}" : path,
                 Ci = Clean(("provider", "gitlab"), ("pipelineId", pipeline), ("jobId", V("CI_JOB_ID")),
-                    ("url", V("CI_PIPELINE_URL") ?? V("CI_JOB_URL")), ("buildOrder", Num(iid))),
-                Vcs = Clean(("repository", V("CI_PROJECT_URL")),
+                    ("url", Safe.CleanUrl(V("CI_PIPELINE_URL") ?? V("CI_JOB_URL"))), ("buildOrder", Num(iid))),
+                Vcs = Clean(("repository", Safe.CleanUrl(V("CI_PROJECT_URL"))),
                     ("branch", V("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME") ?? V("CI_COMMIT_REF_NAME")),
                     ("commit", V("CI_COMMIT_SHA"))),
             };
@@ -40,7 +40,7 @@ internal static class CiDetector
         {
             var run = V("GITHUB_RUN_ID");
             var repo = V("GITHUB_REPOSITORY");
-            var server = V("GITHUB_SERVER_URL") ?? "https://github.com";
+            var server = Safe.CleanUrl(V("GITHUB_SERVER_URL")) ?? "https://github.com";
             var workflow = V("GITHUB_WORKFLOW");
             var number = V("GITHUB_RUN_NUMBER");
             return new CiInfo
@@ -67,9 +67,9 @@ internal static class CiDetector
             {
                 ExternalId = job != null && build != null ? $"jenkins-{job}-{build}" : null,
                 Name = job == null ? null : build != null ? $"{job} #{build}" : job,
-                Ci = Clean(("provider", "jenkins"), ("pipelineId", build), ("jobId", job), ("url", V("BUILD_URL")),
+                Ci = Clean(("provider", "jenkins"), ("pipelineId", build), ("jobId", job), ("url", Safe.CleanUrl(V("BUILD_URL"))),
                     ("buildOrder", Num(build))),
-                Vcs = Clean(("repository", V("GIT_URL")), ("branch", branch), ("commit", V("GIT_COMMIT"))),
+                Vcs = Clean(("repository", Safe.CleanUrl(V("GIT_URL"))), ("branch", branch), ("commit", V("GIT_COMMIT"))),
             };
         }
         return null;

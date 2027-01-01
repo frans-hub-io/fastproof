@@ -19,6 +19,8 @@ import pytest
 
 from .client import FALLBACK_LOGS, Client, cut
 from .config import Config, resolve_config
+from .files import write_staged
+from .safe import printable
 from .testplan import TestPlan, load_test_plan, strip_params
 from .trace import TraceContext
 
@@ -153,14 +155,7 @@ class Executor:
             return
         if body is not None:
             sha = hashlib.sha256(body).hexdigest()
-            os.makedirs(self.staging, exist_ok=True)
-            target = os.path.join(self.staging, sha)
-            if not os.path.exists(target):
-                tmp = f"{target}.{os.getpid()}.tmp"
-                with open(tmp, "wb") as f:
-                    f.write(body)
-                os.replace(tmp, target)
-            path = target
+            path = write_staged(self.cfg.spool_dir, self.staging, sha, body)
         if path is None:
             return
         att.files.append({"name": name, "contentType": content_type, "path": os.path.abspath(path)})
@@ -703,7 +698,7 @@ class FastProofPlugin:
             if s["lost"]:
                 lines.append(f"[fastproof] {s['lost']} results could not be reported")
         for ln in lines:
-            terminalreporter.write_line(ln)
+            terminalreporter.write_line(printable(ln))
 
 
 def pytest_configure(config: pytest.Config) -> None:

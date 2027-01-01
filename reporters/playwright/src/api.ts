@@ -1,4 +1,5 @@
-import { Http, type HttpResult, backoffMs, ok, retryable, sleep } from './http';
+import { Http, type HttpResult, backoffMs, ok, retryable } from './http';
+import { printable } from './safe';
 import type { IngestSummary, Launch, LaunchStart, LogLine, ReportResult } from './types';
 
 /** One answer of `POST .../attachments/direct`. */
@@ -29,8 +30,22 @@ export class ApiError extends Error {
 function describe(r: HttpResult): string {
   if (r.status === 0) return `server unreachable (${r.error ?? 'network error'})`;
   if (r.status < 0) return r.error ?? 'local error';
-  const b = r.body as { code?: string; message?: string } | undefined;
-  return `HTTP ${r.status}${b?.message ? `: ${b.message}` : ''}`;
+  const message = (r.body as { message?: unknown } | null | undefined)?.message;
+  return printable(`HTTP ${r.status}${typeof message === 'string' && message ? `: ${message}` : ''}`, 500);
+}
+
+function count(v: unknown): number {
+  return typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : 0;
+}
+
+/** The ingest summary with only the expected types, whatever the server answered. */
+function summary(body: unknown): IngestSummary {
+  const s = (body ?? {}) as { accepted?: unknown; duplicates?: unknown; rejected?: unknown };
+  const rejected = (Array.isArray(s.rejected) ? s.rejected : []).map((r: { index?: unknown; message?: unknown } | null) => ({
+    index: typeof r?.index === 'number' ? r.index : -1,
+    message: printable(typeof r?.message === 'string' ? r.message : 'no reason given', 500),
+  }));
+  return { accepted: count(s.accepted), duplicates: count(s.duplicates), rejected };
 }
 
 /** Typed calls of the FastProof API with bounded retries. */
@@ -60,7 +75,7 @@ export class Api {
       last = await fn();
       if (ok(last)) return last;
       if (!retryable(last)) throw new ApiError(describe(last), last.status, true);
-      if (i < retries) await sleep(last.retryAfterMs ?? backoffMs(i));
+      if (i < retries && !(await this.http.pause(last.retryAfterMs ?? backoffMs(i)))) break;
     }
     throw new ApiError(describe(last), last.status, false);
   }
@@ -69,6 +84,7 @@ export class Api {
     const r = await this.call(() => this.http.request('POST', `${this.base()}/launches`, { json: start }), retries);
     const l = r.body as Launch;
     if (!l || typeof l.id !== 'string') throw new ApiError('unexpected launch response', r.status, true);
+    if (typeof l.number !== 'number') delete (l as { number?: unknown }).number;
     return l;
   }
 
@@ -77,8 +93,7 @@ export class Api {
       () => this.http.request('POST', `${this.base(launchId)}/results`, { ndjson: results }),
       retries,
     );
-    const s = r.body as IngestSummary;
-    return { accepted: s?.accepted ?? 0, duplicates: s?.duplicates ?? 0, rejected: s?.rejected ?? [] };
+    return summary(r.body);
   }
 
   /** `undefined` when the server has no logs endpoint (404/405). */
@@ -161,7 +176,7 @@ export class Api {
       } catch (e) {
         if (!(e instanceof ApiError) || e.status !== 409) throw e;
         last = e;
-        await sleep(backoffMs(i, 500));
+        if (!(await this.http.pause(backoffMs(i, 500)))) break;
       }
     }
     throw last!;

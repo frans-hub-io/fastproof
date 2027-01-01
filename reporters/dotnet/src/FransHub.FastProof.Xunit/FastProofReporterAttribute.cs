@@ -72,7 +72,7 @@ public sealed class FastProofReporterAttribute : BeforeAfterTestAttribute
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[fastproof] reporting error (ignored): {e.Message}");
+            ReporterSession.ReportIgnored(e);
         }
     }
 
@@ -95,7 +95,7 @@ public sealed class FastProofReporterAttribute : BeforeAfterTestAttribute
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[fastproof] reporting error (ignored): {e.Message}");
+            ReporterSession.ReportIgnored(e);
         }
     }
 

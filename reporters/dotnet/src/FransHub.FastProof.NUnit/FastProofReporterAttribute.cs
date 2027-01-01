@@ -61,7 +61,7 @@ public sealed class FastProofReporterAttribute : NUnitAttribute, ITestAction
         }
         catch (Exception e) when (e is not ResultStateException)
         {
-            Console.Error.WriteLine($"[fastproof] reporting error (ignored): {e.Message}");
+            ReporterSession.ReportIgnored(e);
         }
     }
 
@@ -88,7 +88,7 @@ public sealed class FastProofReporterAttribute : NUnitAttribute, ITestAction
         }
         catch (Exception e)
         {
-            Console.Error.WriteLine($"[fastproof] reporting error (ignored): {e.Message}");
+            ReporterSession.ReportIgnored(e);
         }
     }
 

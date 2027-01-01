@@ -49,7 +49,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
         try {
             Reporter.get();
         } catch (RuntimeException | LinkageError e) {
-            System.err.println("[fastproof] reporter error (ignored): " + e);
+            Reporter.ignored(e);
         }
     }
 
@@ -61,7 +61,7 @@ public final class FastProofTestNgListener implements ITestListener, IConfigurat
                 r.drain();
             }
         } catch (RuntimeException | LinkageError e) {
-            System.err.println("[fastproof] reporter error (ignored): " + e);
+            Reporter.ignored(e);
         }
     }
 

@@ -10,8 +10,8 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -28,12 +28,16 @@ import java.util.stream.Stream;
 /** Sends spooled sessions (format v1 in reporters/PROTOCOL.md): launch by external id, blobs once per hash, results in batches. */
 final class SpoolFlush {
     private static final int BATCH = 200;
+    private static final long MAX_META_BYTES = 1024 * 1024;
+    private static final long MAX_RESULTS_BYTES = 500L * 1024 * 1024;
     private static final Pattern BLOB_NAME = Pattern.compile("^[0-9a-f]{64}$");
 
-    record Session(String id, Path dir, Map<String, Object> meta) {
+    /** {@code isPrivate}: the session belongs to this user and nobody else could write to it. */
+    record Session(String id, Path dir, Map<String, Object> meta, boolean isPrivate) {
     }
 
-    record Result(int sessions, int results, int failed, int remaining, List<String> errors) {
+    /** {@code skipped}: sessions of the project left alone because this user did not record them for this server. */
+    record Result(int sessions, int results, int failed, int remaining, List<String> errors, int skipped) {
     }
 
     private final Http http;
@@ -44,15 +48,18 @@ final class SpoolFlush {
         this.cfg = cfg;
     }
 
-    /** Sessions that can be sent now: ended, or left by a process that is gone. */
+    /**
+     * Sessions that can be sent now: ended, or left by a process that is gone. Links, special files and the files of
+     * other users are never read.
+     */
     static List<Session> list(final Path root, final String exclude) {
         final List<Session> out = new ArrayList<>();
-        if (!Files.isDirectory(root)) {
+        if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
             return out;
         }
         final List<Path> dirs = new ArrayList<>();
         try (Stream<Path> s = Files.list(root)) {
-            s.filter(Files::isDirectory).sorted(Comparator.comparing(p -> p.getFileName().toString())).forEach(dirs::add);
+            s.filter(PrivateFiles::ownDir).sorted(Comparator.comparing(p -> p.getFileName().toString())).forEach(dirs::add);
         } catch (IOException e) {
             return out;
         }
@@ -64,24 +71,28 @@ final class SpoolFlush {
             }
             final Map<String, Object> meta;
             try {
-                meta = Json.object(Json.parse(Files.readString(d.resolve("meta.json"), StandardCharsets.UTF_8)));
+                meta = Json.object(Json.parse(PrivateFiles.read(d.resolve("meta.json"), MAX_META_BYTES)));
             } catch (IOException | RuntimeException e) {
                 continue;
             }
-            if (!(meta.get("v") instanceof Number v) || v.intValue() != 1) {
+            if (!(meta.get("v") instanceof Number v) || v.intValue() != 1 || !(meta.get("project") instanceof String)
+                    || !(Json.object(meta.get("launch")).get("externalId") instanceof String)) {
                 continue;
             }
             final long pid = meta.get("pid") instanceof Number n ? n.longValue() : 0;
             final boolean running = !Boolean.TRUE.equals(meta.get("ended")) && host.equals(meta.get("host"))
                     && pid != ProcessHandle.current().pid() && alive(pid);
             if (!running) {
-                out.add(new Session(name, d, meta));
+                out.add(new Session(name, d, meta, PrivateFiles.isPrivate(d) && PrivateFiles.isPrivate(d.resolve("meta.json"))));
             }
         }
         return out;
     }
 
     private static boolean alive(final long pid) {
+        if (pid <= 0) {
+            return false;
+        }
         final Optional<ProcessHandle> h = ProcessHandle.of(pid);
         return h.isPresent() && h.get().isAlive();
     }
@@ -95,134 +106,165 @@ final class SpoolFlush {
     }
 
     Result run(final Path root, final String exclude, final long deadlineMs, final String project) {
+        return run(root, exclude, deadlineMs, project, null, null);
+    }
+
+    /**
+     * With {@code server} (see {@link Safe#serverId}) only sessions that this user recorded for that server are sent,
+     * the rule for sending without being asked; {@code own} is the session of this process.
+     */
+    Result run(final Path root, final String exclude, final long deadlineMs, final String project, final String server, final String own) {
+        int skipped = 0;
         int sessions = 0;
         int results = 0;
         int failed = 0;
         int remaining = 0;
         final List<String> errors = new ArrayList<>();
         for (final Session s : list(root, exclude)) {
-            final String sessionProject = String.valueOf(s.meta().get("project"));
-            if (project != null && !project.isEmpty() && !project.equals(sessionProject)) {
-                continue;
-            }
-            if (!Config.validProject(sessionProject)) {
-                errors.add("session " + s.id() + ": not a valid project key; skipped");
-                continue;
-            }
-            final List<String> lines = new ArrayList<>();
             try {
-                for (final String l : Files.readString(s.dir().resolve("results.ndjson"), StandardCharsets.UTF_8).split("\n")) {
-                    if (!l.isBlank()) {
-                        lines.add(l);
-                    }
+                final String sessionProject = String.valueOf(s.meta().get("project"));
+                if (project != null && !project.isEmpty() && !project.equals(sessionProject)) {
+                    continue;
                 }
-            } catch (IOException e) {
-                // an empty session is only cleaned up
-            }
-            int done = 0;
-            try {
-                final Object p = Json.object(Json.parse(Files.readString(s.dir().resolve("progress.json"), StandardCharsets.UTF_8))).get("lines");
-                done = p instanceof Number n ? n.intValue() : 0;
-            } catch (IOException | RuntimeException e) {
-                done = 0;
-            }
-            if (System.currentTimeMillis() > deadlineMs) {
-                remaining += Math.max(0, lines.size() - done);
-                continue;
-            }
-            final Http.Resp lr = http.post(sessionProject, "", "application/json",
-                    HttpRequest.BodyPublishers.ofString(Json.write(s.meta().get("launch"))), Map.of(), 1);
-            if (!lr.ok() || !(Json.object(lr.body()).get("id") instanceof String launchId)) {
-                remaining += Math.max(0, lines.size() - done);
-                errors.add("launch: HTTP " + lr.status() + " " + lr.error());
-                if (lr.retryable()) {
-                    break;
+                if (!Config.validProject(sessionProject)) {
+                    errors.add("session " + s.id() + ": not a valid project key; skipped");
+                    continue;
                 }
-                continue;
-            }
-            final Map<String, String> blobIds = new HashMap<>();
-            boolean stopped = false;
-            while (done < lines.size() && System.currentTimeMillis() <= deadlineMs && !stopped) {
-                final List<String> chunk = lines.subList(done, Math.min(lines.size(), done + BATCH));
-                final List<Map<String, Object>> batch = new ArrayList<>();
-                for (final String ln : chunk) {
-                    final Object parsed = Json.parse(ln);
-                    if (!(parsed instanceof Map)) {
-                        failed++;
-                        continue;
+                final Path resultsFile = s.dir().resolve("results.ndjson");
+                if (server != null && !s.id().equals(own) && !(s.isPrivate() && server.equals(s.meta().get("server"))
+                        && (PrivateFiles.isPrivate(resultsFile) || Files.notExists(resultsFile, LinkOption.NOFOLLOW_LINKS)))) {
+                    skipped++;
+                    continue;
+                }
+                final List<String> lines = new ArrayList<>();
+                try {
+                    for (final String l : PrivateFiles.read(resultsFile, MAX_RESULTS_BYTES).split("\n")) {
+                        if (!l.isBlank()) {
+                            lines.add(l);
+                        }
                     }
-                    final Map<String, Object> entry = Json.object(parsed);
-                    for (final Object b : Json.array(entry.get("blobs"))) {
-                        final Map<String, Object> blob = Json.object(b);
-                        final String sha = String.valueOf(blob.get("sha256"));
-                        if (blobIds.containsKey(sha) || !BLOB_NAME.matcher(sha).matches()) {
+                } catch (NoSuchFileException e) {
+                    // an empty session is only cleaned up
+                } catch (IOException e) {
+                    errors.add("session " + s.id() + " skipped: results.ndjson: " + e.getMessage());
+                    continue;
+                }
+                int done = 0;
+                try {
+                    final Object p = Json.object(Json.parse(PrivateFiles.read(s.dir().resolve("progress.json"), 4096))).get("lines");
+                    done = p instanceof Number n ? Math.min(Math.max(n.intValue(), 0), lines.size()) : 0;
+                } catch (IOException | RuntimeException e) {
+                    done = 0;
+                }
+                if (System.currentTimeMillis() > deadlineMs) {
+                    remaining += Math.max(0, lines.size() - done);
+                    continue;
+                }
+                final Http.Resp lr = http.post(sessionProject, "", "application/json",
+                        HttpRequest.BodyPublishers.ofString(Json.write(s.meta().get("launch"))), Map.of(), 1);
+                if (!lr.ok() || !(Json.object(lr.body()).get("id") instanceof String launchId)) {
+                    remaining += Math.max(0, lines.size() - done);
+                    errors.add("launch: HTTP " + lr.status() + " " + lr.error());
+                    if (lr.retryable()) {
+                        break;
+                    }
+                    continue;
+                }
+                final Map<String, String> blobIds = new HashMap<>();
+                boolean stopped = false;
+                while (done < lines.size() && System.currentTimeMillis() <= deadlineMs && !stopped) {
+                    final List<String> chunk = lines.subList(done, Math.min(lines.size(), done + BATCH));
+                    final List<Map<String, Object>> batch = new ArrayList<>();
+                    for (final String ln : chunk) {
+                        final Map<String, Object> entry = line(ln);
+                        if (!(entry.get("result") instanceof Map)) {
+                            failed++;
                             continue;
                         }
-                        final Path file = s.dir().resolve("blobs").resolve(sha);
-                        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                            continue;
-                        }
-                        try {
-                            final HttpRequest.BodyPublisher verified = verifiedBlob(file, sha);
-                            final Http.Resp up = http.post(sessionProject, "/" + launchId + "/attachments",
-                                    String.valueOf(blob.get("contentType")), verified,
-                                    Map.of("X-FastProof-Attachment-Name", Client.headerValue(String.valueOf(blob.get("name")))), 2);
-                            if (up.ok() && Json.object(up.body()).get("id") instanceof String id) {
-                                blobIds.put(sha, id);
-                            } else if (up.retryable()) {
-                                stopped = true;
-                                errors.add("attachment: HTTP " + up.status() + " " + up.error());
+                        for (final Object b : Json.array(entry.get("blobs"))) {
+                            final Map<String, Object> blob = Json.object(b);
+                            final String sha = String.valueOf(blob.get("sha256"));
+                            if (blobIds.containsKey(sha) || !BLOB_NAME.matcher(sha).matches()) {
+                                continue;
                             }
-                        } catch (IOException e) {
-                            errors.add("attachment: " + e.getMessage());
+                            final Path file = s.dir().resolve("blobs").resolve(sha);
+                            if (!PrivateFiles.ownDir(file.getParent()) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                                continue;
+                            }
+                            try {
+                                final HttpRequest.BodyPublisher verified = verifiedBlob(file, sha);
+                                final Http.Resp up = http.post(sessionProject, "/" + Http.segment(launchId) + "/attachments",
+                                        String.valueOf(blob.get("contentType")), verified,
+                                        Map.of("X-FastProof-Attachment-Name", Client.headerValue(String.valueOf(blob.get("name")))), 2);
+                                if (up.ok() && Json.object(up.body()).get("id") instanceof String id) {
+                                    blobIds.put(sha, id);
+                                } else if (up.retryable()) {
+                                    stopped = true;
+                                    errors.add("attachment: HTTP " + up.status() + " " + up.error());
+                                }
+                            } catch (IOException e) {
+                                errors.add("attachment: " + e.getMessage());
+                            }
                         }
+                        if (stopped) {
+                            break;
+                        }
+                        replaceBlobIds(Json.object(entry.get("result")), blobIds);
+                        batch.add(Json.object(entry.get("result")));
                     }
                     if (stopped) {
                         break;
                     }
-                    replaceBlobIds(Json.object(entry.get("result")), blobIds);
-                    batch.add(Json.object(entry.get("result")));
-                }
-                if (stopped) {
-                    break;
-                }
-                if (!batch.isEmpty()) {
-                    final StringBuilder body = new StringBuilder();
-                    for (final Map<String, Object> r : batch) {
-                        body.append(Json.write(r)).append('\n');
+                    if (!batch.isEmpty()) {
+                        final StringBuilder body = new StringBuilder();
+                        for (final Map<String, Object> r : batch) {
+                            body.append(Json.write(r)).append('\n');
+                        }
+                        final Http.Resp pr = http.post(sessionProject, "/" + Http.segment(launchId) + "/results", "application/x-ndjson",
+                                HttpRequest.BodyPublishers.ofString(body.toString()), Map.of(), 2);
+                        if (!pr.ok()) {
+                            errors.add("results: HTTP " + pr.status() + " " + pr.error());
+                            stopped = true;
+                            break;
+                        }
+                        final Map<String, Object> summary = Json.object(pr.body());
+                        final int accepted = summary.get("accepted") instanceof Number n ? n.intValue() : 0;
+                        final int dup = summary.get("duplicates") instanceof Number n ? n.intValue() : 0;
+                        final List<Object> rejected = Json.array(summary.get("rejected"));
+                        results += accepted + dup;
+                        failed += rejected.size();
+                        for (final Object r : rejected.subList(0, Math.min(3, rejected.size()))) {
+                            errors.add(String.valueOf(Json.object(r).get("message")));
+                        }
                     }
-                    final Http.Resp pr = http.post(sessionProject, "/" + launchId + "/results", "application/x-ndjson",
-                            HttpRequest.BodyPublishers.ofString(body.toString()), Map.of(), 2);
-                    if (!pr.ok()) {
-                        errors.add("results: HTTP " + pr.status() + " " + pr.error());
-                        stopped = true;
-                        break;
-                    }
-                    final Map<String, Object> summary = Json.object(pr.body());
-                    final int accepted = summary.get("accepted") instanceof Number n ? n.intValue() : 0;
-                    final int dup = summary.get("duplicates") instanceof Number n ? n.intValue() : 0;
-                    final List<Object> rejected = Json.array(summary.get("rejected"));
-                    results += accepted + dup;
-                    failed += rejected.size();
-                    for (final Object r : rejected.subList(0, Math.min(3, rejected.size()))) {
-                        errors.add(String.valueOf(Json.object(r).get("message")));
-                    }
+                    done += chunk.size();
+                    write(s.dir().resolve("progress.json"), Json.write(Map.of("lines", done)));
                 }
-                done += chunk.size();
-                write(s.dir().resolve("progress.json"), Json.write(Map.of("lines", done)));
-            }
-            if (!stopped && done >= lines.size()) {
-                if (Boolean.TRUE.equals(s.meta().get("ended")) && s.meta().get("finish") instanceof String finish) {
-                    http.post(sessionProject, "/" + launchId + "/finish", "application/json",
-                            HttpRequest.BodyPublishers.ofString(Json.write(Map.of("status", finish))), Map.of(), 2);
+                if (!stopped && done >= lines.size()) {
+                    if (Boolean.TRUE.equals(s.meta().get("ended")) && s.meta().get("finish") instanceof String finish
+                            && (finish.equals("finished") || finish.equals("interrupted"))) {
+                        http.post(sessionProject, "/" + Http.segment(launchId) + "/finish", "application/json",
+                                HttpRequest.BodyPublishers.ofString(Json.write(Map.of("status", finish))), Map.of(), 2);
+                    }
+                    delete(s.dir());
+                    sessions++;
+                } else {
+                    remaining += Math.max(0, lines.size() - done);
                 }
-                delete(s.dir());
-                sessions++;
-            } else {
-                remaining += Math.max(0, lines.size() - done);
+            } catch (RuntimeException e) {
+                errors.add("session " + s.id() + " skipped: " + e);
             }
         }
-        return new Result(sessions, results, failed, remaining, errors);
+        return new Result(sessions, results, failed, remaining, errors, skipped);
+    }
+
+    /** One spool line; empty when it is not JSON. */
+    private static Map<String, Object> line(final String text) {
+        try {
+            return Json.object(Json.parse(text));
+        } catch (RuntimeException e) {
+            return Map.of();
+        }
     }
 
     /**
@@ -245,7 +287,7 @@ final class SpoolFlush {
     }
 
     private static FileChannel openVerified(final Path file, final String sha) throws IOException {
-        final FileChannel ch = FileChannel.open(file, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+        final FileChannel ch = PrivateFiles.open(file);
         try {
             final MessageDigest md = MessageDigest.getInstance("SHA-256");
             final ByteBuffer buf = ByteBuffer.allocate(1 << 16);

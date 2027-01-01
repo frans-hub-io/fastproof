@@ -8,16 +8,18 @@ import json
 import os
 import re
 import secrets
-import stat
 import shutil
 import socket
 import time
 from typing import Any, BinaryIO, Dict, List, Optional
 
 from .api import Api, ApiError
+from .files import is_private, new_private_dir, open_regular, own_dir, read_regular, spool_root
 
 SPOOL_VERSION = 1
 BLOB_PREFIX = "blob:"
+MAX_META_BYTES = 1024 * 1024
+MAX_RESULTS_BYTES = 500 * 1024 * 1024
 
 
 def dir_size(path: str) -> int:
@@ -25,7 +27,7 @@ def dir_size(path: str) -> int:
     for root, _dirs, files in os.walk(path):
         for f in files:
             try:
-                total += os.path.getsize(os.path.join(root, f))
+                total += os.lstat(os.path.join(root, f)).st_size
             except OSError:
                 continue
     return total
@@ -64,6 +66,8 @@ class SpoolSession:
         self.max_bytes = max_bytes
         self.used = dir_size(root) if os.path.isdir(root) else 0
         self.opened = False
+        #: Why nothing could be written, for the log.
+        self.error = ""
         self.dropped = {"results": 0, "blobs": 0}
         self.written = {"results": 0, "blobs": 0}
 
@@ -71,12 +75,19 @@ class SpoolSession:
         if self.opened:
             return True
         try:
-            os.makedirs(os.path.join(self.dir, "blobs"), exist_ok=True)
+            spool_root(self.root)
+            new_private_dir(self.dir)
+            new_private_dir(os.path.join(self.dir, "blobs"))
             _write_atomic(os.path.join(self.dir, "meta.json"), json.dumps(self.meta))
             self.opened = True
-        except OSError:
+        except OSError as e:
+            self.error = str(e)
             return False
         return True
+
+    def _intact(self) -> bool:
+        """The session directory is still the one this process made, not a link put in its place."""
+        return own_dir(self.dir) is not None and own_dir(os.path.join(self.dir, "blobs")) is not None
 
     def add_blob(self, sha256: str, size: int, low: bool, path: Optional[str] = None, body: Optional[bytes] = None) -> bool:
         """Copies an attachment in. ``low`` priority (passed tests) may use only half of the budget."""
@@ -91,6 +102,8 @@ class SpoolSession:
             return False
         tmp = None
         try:
+            if not self._intact():
+                raise OSError("the session directory was replaced")
             tmp, fd = _new_temp(target)
             with os.fdopen(fd, "wb") as f:
                 if path is not None:
@@ -120,9 +133,14 @@ class SpoolSession:
             self.dropped["results"] += 1
             return False
         try:
-            fd = os.open(os.path.join(self.dir, "results.ndjson"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            if not self._intact():
+                raise OSError("the session directory was replaced")
+            flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            fd = os.open(os.path.join(self.dir, "results.ndjson"), flags, 0o600)
             try:
-                os.write(fd, line)
+                rest = memoryview(line)
+                while rest:
+                    rest = rest[os.write(fd, rest) :]
                 os.fsync(fd)
             finally:
                 os.close(fd)
@@ -140,12 +158,15 @@ class SpoolSession:
         if finish:
             self.meta["finish"] = finish
         try:
-            _write_atomic(os.path.join(self.dir, "meta.json"), json.dumps(self.meta))
+            if self._intact():
+                _write_atomic(os.path.join(self.dir, "meta.json"), json.dumps(self.meta))
         except OSError:
             pass
 
 
-def _pid_alive(pid: int) -> bool:
+def _pid_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or not 0 < pid < 2**31:
+        return False
     try:
         os.kill(pid, 0)
         return True
@@ -155,8 +176,29 @@ def _pid_alive(pid: int) -> bool:
         return False
 
 
+def _read_meta(d: str) -> Optional[Dict[str, Any]]:
+    """``meta`` of a well-formed session and ``private``: it is this user's and nobody else could write to it."""
+    st = own_dir(d)
+    if st is None:
+        return None
+    try:
+        text, file_st = read_regular(os.path.join(d, "meta.json"), MAX_META_BYTES)
+        meta = json.loads(text)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(meta, dict) or meta.get("v") != SPOOL_VERSION or not isinstance(meta.get("project"), str):
+        return None
+    launch = meta.get("launch")
+    if not isinstance(launch, dict) or not isinstance(launch.get("externalId"), str):
+        return None
+    return {"meta": meta, "private": is_private(st) and is_private(file_st)}
+
+
 def list_sessions(root: str, exclude: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Sessions that can be sent now: ended, or left by a process that is gone."""
+    """Sessions that can be sent now: ended, or left by a process that is gone. Links, special files and the files
+    of other users are never read."""
+    if os.path.islink(root):
+        return []
     try:
         names = sorted(os.listdir(root))
     except OSError:
@@ -166,21 +208,18 @@ def list_sessions(root: str, exclude: Optional[str] = None) -> List[Dict[str, An
         if name == exclude or name.startswith("."):
             continue
         d = os.path.join(root, name)
-        try:
-            with open(os.path.join(d, "meta.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
+        found = _read_meta(d)
+        if found is None:
             continue
-        if meta.get("v") != SPOOL_VERSION:
-            continue
+        meta = found["meta"]
         running = (
             not meta.get("ended")
             and meta.get("host") == socket.gethostname()
             and meta.get("pid") != os.getpid()
-            and _pid_alive(int(meta.get("pid") or 0))
+            and _pid_alive(meta.get("pid"))
         )
         if not running:
-            out.append({"id": name, "dir": d, "meta": meta})
+            out.append({"id": name, "dir": d, "meta": meta, "private": found["private"]})
     return out
 
 
@@ -211,25 +250,12 @@ def open_verified_blob(session_dir: str, name: Any) -> Optional[BinaryIO]:
     caller sends that same open file and closes it."""
     if not isinstance(name, str) or not BLOB_NAME.fullmatch(name):
         return None
-    path = os.path.join(session_dir, "blobs", name)
-    fd = -1
+    blobs = os.path.join(session_dir, "blobs")
     try:
-        before = os.lstat(path)
-        if not stat.S_ISREG(before.st_mode):
+        if own_dir(blobs) is None:
             return None
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(path, flags)
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (st.st_ino, st.st_dev) != (before.st_ino, before.st_dev):
-            os.close(fd)
-            return None
-        fh = os.fdopen(fd, "rb")
+        fh = open_regular(os.path.join(blobs, name))
     except OSError:
-        if fd >= 0:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
         return None
     h = hashlib.sha256()
     try:
@@ -245,13 +271,24 @@ def open_verified_blob(session_dir: str, name: Any) -> Optional[BinaryIO]:
     return fh
 
 
+def _progress(d: str, total: int) -> int:
+    """How many of ``total`` lines were sent before."""
+    try:
+        n = json.loads(read_regular(os.path.join(d, "progress.json"), 4096)[0])["lines"]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError):
+        return 0
+    return min(max(n, 0), total) if isinstance(n, int) else 0
+
+
 def flush_spool(
     api: Api, root: str, exclude: Optional[str] = None, deadline: Optional[float] = None,
-    project: Optional[str] = None, batch: int = 200,
+    project: Optional[str] = None, batch: int = 200, server: Optional[str] = None, own: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Sends spooled sessions: resolves each launch by external id, uploads blobs once per hash, posts results
-    (idempotent by client id), finishes the launch when asked, deletes the session. Resumable."""
-    out: Dict[str, Any] = {"sessions": 0, "results": 0, "failed": 0, "remaining": 0, "errors": []}
+    (idempotent by client id), finishes the launch when asked, deletes the session. Resumable. With ``server`` (see
+    ``safe.server_id``) only sessions that this user recorded for that server are sent, the rule for sending without
+    being asked; the others are counted in ``skipped``. ``own`` is the session of this process."""
+    out: Dict[str, Any] = {"sessions": 0, "results": 0, "failed": 0, "remaining": 0, "errors": [], "skipped": 0}
 
     def late() -> bool:
         return deadline is not None and time.time() > deadline
@@ -263,16 +300,23 @@ def flush_spool(
         if not isinstance(meta.get("project"), str) or not PROJECT_KEY.fullmatch(meta["project"]):
             out["errors"].append(f"session {s['id']} skipped: invalid project key")
             continue
+        strict = server is not None and s["id"] != own
+        if strict and not (s["private"] and meta.get("server") == server):
+            out["skipped"] += 1
+            continue
+        lines: List[str] = []
         try:
-            with open(os.path.join(s["dir"], "results.ndjson"), encoding="utf-8") as f:
-                lines = [ln for ln in f.read().split("\n") if ln.strip()]
-        except OSError:
-            lines = []
-        try:
-            with open(os.path.join(s["dir"], "progress.json"), encoding="utf-8") as f:
-                done = int(json.load(f).get("lines", 0))
-        except (OSError, ValueError):
-            done = 0
+            text, st = read_regular(os.path.join(s["dir"], "results.ndjson"), MAX_RESULTS_BYTES)
+            if strict and not is_private(st):
+                out["skipped"] += 1
+                continue
+            lines = [ln for ln in text.split("\n") if ln.strip()]
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            out["errors"].append(f"session {s['id']} skipped: results.ndjson: {e}")
+            continue
+        done = _progress(s["dir"], len(lines))
         if late():
             out["remaining"] += len(lines) - done
             continue
@@ -286,7 +330,9 @@ def flush_spool(
                 for ln in chunk:
                     try:
                         e = json.loads(ln)
-                    except ValueError:
+                    except (ValueError, RecursionError):
+                        e = None
+                    if not isinstance(e, dict) or not isinstance(e.get("result"), dict):
                         out["failed"] += 1
                         continue
                     for b in e.get("blobs") or []:
@@ -315,7 +361,7 @@ def flush_spool(
                 done += len(chunk)
                 _write_atomic(os.path.join(s["dir"], "progress.json"), json.dumps({"lines": done}))
             if done >= len(lines):
-                if meta.get("ended") and meta.get("finish"):
+                if meta.get("ended") and meta.get("finish") in ("finished", "interrupted"):
                     api.finish_launch(launch["id"], meta["finish"], retries=2)
                 if meta.get("ended") or meta.get("pid") != os.getpid():
                     shutil.rmtree(s["dir"], ignore_errors=True)
@@ -327,7 +373,7 @@ def flush_spool(
             out["errors"].append(str(e))
             if not e.fatal:
                 break
-        except (OSError, KeyError, ValueError) as e:
+        except Exception as e:  # a session of another shape must not stop the others
             out["remaining"] += len(lines) - done
             out["errors"].append(str(e))
     return out

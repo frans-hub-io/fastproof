@@ -9,6 +9,7 @@ from typing import List, Optional
 
 from .api import Api
 from .config import resolve_config
+from .safe import plain_http_warning, printable
 from .spool import PROJECT_KEY, flush_spool, list_sessions
 
 
@@ -30,11 +31,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         for s in list_sessions(cfg.spool_dir):
             m = s["meta"]
             state = "ended" if m.get("ended") else "interrupted"
-            print(f"{s['id']}\t{m.get('project')}\t{m.get('launch', {}).get('externalId')}\t{state}")
+            fields = (s["id"], m["project"], m["launch"]["externalId"])
+            print("\t".join([printable(f, 300) for f in fields] + [state]))
         return 0
     if not cfg.url:
         print("FASTPROOF_URL is required", file=sys.stderr)
         return 2
+    warning = plain_http_warning(cfg.url, cfg.token)
+    if warning:
+        print(warning, file=sys.stderr)
     if cfg.project:
         projects = [cfg.project]
     else:
@@ -43,13 +48,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     r = {"sessions": 0, "results": 0, "failed": 0, "remaining": 0, "errors": []}
     for project in projects:
         api = Api(cfg.url, cfg.token, project, cfg.request_timeout)
+        api.deadline = deadline
         one = flush_spool(api, cfg.spool_dir, deadline=deadline, project=project)
         for k in ("sessions", "results", "failed", "remaining"):
             r[k] += one[k]
         r["errors"].extend(one["errors"])
     print(f"sent {r['results']} results from {r['sessions']} sessions; {r['remaining']} left, {r['failed']} rejected")
     for e in r["errors"][:5]:
-        print(f"  {e}", file=sys.stderr)
+        print(f"  {printable(e, 500)}", file=sys.stderr)
     return 1 if r["remaining"] else 0
 
 

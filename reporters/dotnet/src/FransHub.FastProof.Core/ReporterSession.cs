@@ -84,7 +84,7 @@ public sealed class ReporterSession
                 {
                     if (cfg.Reason.Length > 0 && cfg.Reason != "disabled" && !cfg.Quiet)
                     {
-                        (output ?? Console.Error.WriteLine)($"[fastproof] reporting is off: {cfg.Reason}");
+                        (output ?? Safe.WriteError)(Safe.Printable($"[fastproof] reporting is off: {cfg.Reason}"));
                     }
                     return null;
                 }
@@ -94,11 +94,14 @@ public sealed class ReporterSession
             }
             catch (Exception e)
             {
-                (output ?? Console.Error.WriteLine)($"[fastproof] reporting is off: {e.Message}");
+                (output ?? Safe.WriteError)(Safe.Printable($"[fastproof] reporting is off: {e.Message}"));
                 return null;
             }
         }
     }
+
+    /// <summary>Prints an error of an adapter that must not reach the tests.</summary>
+    public static void ReportIgnored(Exception e) => Safe.WriteError(Safe.Printable($"[fastproof] reporting error (ignored): {e.Message}"));
 
     internal static ReporterSession? Create(Config cfg, Action<string>? output = null)
     {

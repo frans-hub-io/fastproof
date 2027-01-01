@@ -13,7 +13,7 @@ project (role `uploader`). JSON is camelCase. Errors have the body `{code, messa
 
 | Variable | Meaning |
 |---|---|
-| `FASTPROOF_URL` | server URL; without it the reporter is off (one notice, the run is unaffected) |
+| `FASTPROOF_URL` | server URL; without it the reporter is off (one notice, the run is unaffected). Use `https://`: with `http://`, a token and a host other than this machine the reporter warns once |
 | `FASTPROOF_TOKEN` or `FASTPROOF_TOKEN_FILE` | API token (never written to the spool) |
 | `FASTPROOF_PROJECT` | project key, `^[a-z0-9][a-z0-9-]{1,62}$` |
 | `FASTPROOF_LAUNCH` | launch external id; every process with the same id joins one launch (default: from CI, see 2) |
@@ -30,6 +30,11 @@ project (role `uploader`). JSON is camelCase. Errors have the body `{code, messa
 
 Options in the runner's configuration override the environment, except `FASTPROOF_ENABLED=false`, which
 always wins.
+
+**Printed text.** Every line a reporter or a `flush` command prints is one line of at most 2000 characters. Control
+and text direction characters become spaces, and what GitHub, GitLab, Azure Pipelines and TeamCity read as a
+command (`::error`, `section_start:`, `##[`, `##vso`, `##teamcity`) is broken up with a space, so text from the
+server or from a saved session is only text in the CI log.
 
 ## 2. Launch
 
@@ -174,6 +179,8 @@ POST /api/v1/projects/{key}/launches/{id}/attachments/direct
 1. Hash the file (after masking, for text attachments), then ask with 1 to 100 items. Answers come in request
    order: `exists` (use `id` at once), `upload`, or `refused` (`code`, `limit`: use section 5 for that file).
    Do not follow redirects of the PUT; a 3xx is a failed PUT.
+   Check the target before using it: `url` is `https://`, or `http://` when `FASTPROOF_URL` is `http://` too, and has
+   no user info; `headers` has only `content-type`, `content-md5` and `x-amz-*` with printable text values.
 2. `PUT` the bytes to `url` with exactly `headers` plus `Content-Length`; send **no** `Authorization` header and
    never log the URL (it is a credential until `expiresAt`). Stream from disk.
 3. `POST .../attachments/direct/{uploadId}/complete` (no body): `201 {id, sha256, size}`, or `200` with the same
@@ -183,6 +190,7 @@ Fallbacks, all silent except one warning per run:
 
 - `404`, `405` or `501` on the first call: the server has no direct uploads; use section 5 for the rest of the
   run.
+- The target does not pass the check of step 1: use section 5 for the rest of the run.
 - The PUT gets no answer (DNS, connection, TLS, timeout): the bucket is not reachable from this runner; use
   section 5 for this file and the rest of the run.
 - The PUT answers an error, the completion answers `410` or `422`, or the item is `refused`: use section 5 for
@@ -197,6 +205,9 @@ flushing tool supports it.
 
 - Retryable: no response, `408`, `429`, `5xx`. Backoff with full jitter: `min(8 s, 250 ms × 2^n)`, between half
   and the full value; `Retry-After` is honoured up to 60 s.
+- **Limits**: an answer of more than 4 MiB and an answer that is not complete within the request timeout (15 s; 120 s
+  and more for attachments) count as no response. At the end of the run the flush timeout also ends requests in
+  flight and waits between retries. Members of an answer with another type than documented are ignored.
 - During the run the background sender does not wait inside a request: a failed batch goes back to the head of
   the queue and is retried on the next tick. Uploads and launch creation retry 1–2 times with backoff.
 - Five consecutive failures, or `401`/`403`/`404`, open the breaker: the reporter stops calling the server for
@@ -210,11 +221,12 @@ flushing tool supports it.
 ## 7. Offline spool (format v1)
 
 ```
-<spool>/<session>/meta.json        {"v":1, "reporter":"pytest/0.1.0", "project":"shop", "launch":{LaunchStart},
+<spool>/<session>/meta.json        {"v":1, "reporter":"pytest/0.1.0", "server":"<sha256>", "project":"shop", "launch":{LaunchStart},
                                     "createdAt":"...", "pid":1234, "host":"ci-runner-3", "ended":true, "finish":"finished"}
 <spool>/<session>/results.ndjson   {"v":1, "result":{ReportResult}, "blobs":[{"sha256","name","contentType","size"}]}
 <spool>/<session>/blobs/<sha256>   attachment bytes (already masked)
 <spool>/<session>/progress.json    {"lines": 120}   lines already sent
+<spool>/.gitignore                 "*", written when a reporter creates the spool directory
 <spool>/.staging/<runId>/<sha256>  pytest only: bodies of attach() calls until they are uploaded
 ```
 
@@ -225,7 +237,12 @@ flushing tool supports it.
 - **Budget**: the whole spool directory is limited (default 200 MB). Attachments of passed and skipped tests may
   use only half of it, so failures keep room for screenshots and traces; over the limit, attachments are dropped
   first, then results (counted and reported at the end).
-- `meta.json` holds no token and no URL; the sender uses its own configuration.
+- `meta.json` holds no token and no URL; the sender uses its own configuration. `server` names the server the run was
+  configured with: the SHA-256 (hex) of `FASTPROOF_URL` with scheme and host in lower case and without user info, a
+  default port and trailing slashes. Example: `HTTPS://user:pw@FastProof.Example.com:443/base/` is hashed as
+  `https://fastproof.example.com/base`. It is absent when the run had no URL.
+- **Access**: directories are created with mode `0700` and files with `0600`. A spool directory that is a link is not
+  used (one warning). Before each write the reporter checks that its session is still a real directory.
 - **Sending**: a session can be sent when it has `ended` or its process is gone (same host, dead pid). For each
   session: `POST launches` with the stored `LaunchStart` (idempotent by external id), upload `blobs/` once per
   hash, replace `blob:` ids, post results in batches of 200 (idempotent by client id), update `progress.json`
@@ -238,12 +255,22 @@ flushing tool supports it.
     special files); the sender opens it once, hashes that open file, and sends that same open file only when the
     hash equals the name; otherwise the attachment is skipped and the result is still sent;
   - the `project` in `meta.json` must match `^[a-z0-9][a-z0-9-]{1,62}$` before it is used in a request path; a
-    session with another value is skipped and stays on disk.
+    session with another value is skipped and stays on disk;
+  - the session and its `blobs/` must be real directories, and `meta.json`, `results.ndjson` and `progress.json`
+    regular files of this user or root; links, pipes and other special files are skipped without opening them. Sizes
+    are limited (1 MiB for `meta.json`, 500 MiB for `results.ndjson`);
+  - a session that cannot be read does not stop the others;
   - every file the sender or a reporter writes (`progress.json`, `meta.json`, blobs) goes through a new temp file
     with an unpredictable name (pid plus random hex), created exclusively (fail when the name exists, never
     through a link), then renamed over the target, so a link planted in a session cannot redirect the write.
-- Who sends: the next run of either reporter (in the background, same project), the end of the same run when
-  the server is back, `npx fastproof-playwright flush [--spool DIR]`, `python -m pytest_fastproof flush
+- **Sending without being asked** (the next run, the end of a run) takes only sessions of the same project that this
+  user owns, that nobody else can write to, and whose `server` is the configured server. The others stay, with one
+  notice. A `flush` command sends every session that passes the checks above, also one without `server`
+  (recorded by an older reporter or without `FASTPROOF_URL`) and one recorded for another address.
+- Keep the spool out of caches and artifacts that pipelines you do not trust can write: a `flush` sends what it finds
+  there with your token.
+- Who sends: the next run of any reporter except the Allure for Java one (in the background, same project and server),
+  the end of the same run when the server is back, `npx fastproof-playwright flush [--spool DIR]`, `python -m pytest_fastproof flush
   [--spool DIR]` or `java -jar fastproof-core.jar flush [--spool DIR]`. All read the same format, so any tool can send any session. The `flush` commands need
   `FASTPROOF_URL` and a token; each session goes to the project in its `meta.json`, and `FASTPROOF_PROJECT`
   limits a flush to one project.

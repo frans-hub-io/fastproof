@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import subprocess
@@ -104,6 +105,9 @@ def test_nunit_server_down_spools_and_the_next_run_sends_it(server, tmp_path):
     assert meta["v"] == 1 and meta["ended"] is True and meta["project"] == key
     assert server.token not in json.dumps(meta)
     assert server.launches(key) == []
+    # The next run sends only sessions of its own server; here that server was "down" under another address.
+    meta["server"] = hashlib.sha256(server.url.encode()).hexdigest()
+    (sessions[0] / "meta.json").write_text(json.dumps(meta))
     up = run_sample(
         server, key, tmp_path, "nunit",
         extra_env={"FASTPROOF_LAUNCH": "ci-dn-spool"}, args=("--filter", "Name=Waits"),

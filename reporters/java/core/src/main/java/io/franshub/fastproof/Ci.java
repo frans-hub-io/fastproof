@@ -40,9 +40,9 @@ final class Ci {
             put(c.ci, "provider", "gitlab");
             put(c.ci, "pipelineId", pipeline);
             put(c.ci, "jobId", v(env, "CI_JOB_ID"));
-            put(c.ci, "url", first(v(env, "CI_PIPELINE_URL"), v(env, "CI_JOB_URL")));
+            put(c.ci, "url", Safe.cleanUrl(first(v(env, "CI_PIPELINE_URL"), v(env, "CI_JOB_URL"))));
             put(c.ci, "buildOrder", num(iid));
-            put(c.vcs, "repository", v(env, "CI_PROJECT_URL"));
+            put(c.vcs, "repository", Safe.cleanUrl(v(env, "CI_PROJECT_URL")));
             put(c.vcs, "branch", first(v(env, "CI_MERGE_REQUEST_SOURCE_BRANCH_NAME"), v(env, "CI_COMMIT_REF_NAME")));
             put(c.vcs, "commit", v(env, "CI_COMMIT_SHA"));
             return c;
@@ -50,7 +50,7 @@ final class Ci {
         if (v(env, "GITHUB_ACTIONS") != null) {
             final String run = v(env, "GITHUB_RUN_ID");
             final String repo = v(env, "GITHUB_REPOSITORY");
-            final String server = first(v(env, "GITHUB_SERVER_URL"), "https://github.com");
+            final String server = first(Safe.cleanUrl(v(env, "GITHUB_SERVER_URL")), "https://github.com");
             final String workflow = v(env, "GITHUB_WORKFLOW");
             final String number = v(env, "GITHUB_RUN_NUMBER");
             c.externalId = run == null ? null : "github-" + first(repo, "") + "-" + run + "-" + first(v(env, "GITHUB_RUN_ATTEMPT"), "1");
@@ -73,9 +73,9 @@ final class Ci {
             put(c.ci, "provider", "jenkins");
             put(c.ci, "pipelineId", build);
             put(c.ci, "jobId", job);
-            put(c.ci, "url", v(env, "BUILD_URL"));
+            put(c.ci, "url", Safe.cleanUrl(v(env, "BUILD_URL")));
             put(c.ci, "buildOrder", num(build));
-            put(c.vcs, "repository", v(env, "GIT_URL"));
+            put(c.vcs, "repository", Safe.cleanUrl(v(env, "GIT_URL")));
             final String gb = v(env, "GIT_BRANCH");
             put(c.vcs, "branch", first(v(env, "BRANCH_NAME"), gb == null ? null : gb.replaceFirst("^origin/", "")));
             put(c.vcs, "commit", v(env, "GIT_COMMIT"));

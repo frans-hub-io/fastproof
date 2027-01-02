@@ -66,7 +66,7 @@ async fn opensearch_schema_is_idempotent() {
     if std::env::var("FASTPROOF_TEST_OPENSEARCH_URL").is_err() {
         return;
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let prefix = format!("fptest-schema-{:08x}-", rand::random::<u32>());
     let get = vars(
         "OPENSEARCH",

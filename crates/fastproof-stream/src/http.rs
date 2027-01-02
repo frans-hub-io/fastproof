@@ -1,4 +1,4 @@
-//! The HTTP client of the ClickHouse and OpenSearch backends: rustls (ring) with the Mozilla
+//! The HTTP client of the ClickHouse and OpenSearch backends: rustls (aws-lc-rs) with the Mozilla
 //! roots plus an optional private CA, no redirects (requests go only to the configured host),
 //! timeouts, and basic credentials.
 
@@ -17,7 +17,7 @@ pub struct HttpBackend {
 
 impl HttpBackend {
     pub fn new(endpoint: HttpEndpoint, what: &str) -> anyhow::Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut b = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))

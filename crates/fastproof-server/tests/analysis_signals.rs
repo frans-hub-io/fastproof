@@ -944,20 +944,12 @@ impl Drop for FastMockProcess {
     }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 impl FastMockProcess {
     async fn start(bin: &str) -> Self {
         use sha2::Digest;
         let token = format!("fm-{}", uuid::Uuid::now_v7().simple());
         let hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
-        let (data_port, admin_port) = (free_port(), free_port());
+        let (data_port, admin_port) = (common::free_port(), common::free_port());
         let dir = tempfile::tempdir().unwrap();
         let log = std::fs::File::create(dir.path().join("fastmock.log")).unwrap();
         let child = std::process::Command::new(bin)

@@ -511,3 +511,21 @@ pub fn tar_gz(dir: &Path, filter: &dyn Fn(&str) -> bool) -> Vec<u8> {
 pub fn read(rel: &str) -> Vec<u8> {
     std::fs::read(fixture(rel)).unwrap()
 }
+
+/// A port for a server process. It is below the range from which systems take the ports of
+/// outgoing connections and of `:0`, so nothing else gets it before the server listens.
+pub fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    const FIRST: u16 = 20_000;
+    const COUNT: u16 = 12_000;
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let start = (std::process::id() % u32::from(COUNT)) as u16;
+    for _ in 0..COUNT {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed) % COUNT;
+        let port = FIRST + (start + n) % COUNT;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("no free port");
+}

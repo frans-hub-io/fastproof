@@ -749,14 +749,6 @@ async fn big_object_range_s3() {
     big_object(true).await;
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// A server process of its own whose log is read; it ends with the test, also with a failed one.
 struct Logged {
     child: std::process::Child,
@@ -779,7 +771,7 @@ impl Logged {
         let tokens = dir.path().join("tokens");
         std::fs::write(&tokens, format!("admin:admin:{ADMIN_TOKEN}\n")).unwrap();
         let log = std::fs::File::create(dir.path().join("log")).unwrap();
-        let (port, ops) = (free_port(), free_port());
+        let (port, ops) = (common::free_port(), common::free_port());
         let child = Command::new(env!("CARGO_BIN_EXE_fastproof"))
             .arg("serve")
             .env_clear()
@@ -845,7 +837,7 @@ async fn signed_store_addresses_are_not_logged() {
     let Some(db) = TestDb::new().await else {
         return;
     };
-    let store = format!("http://127.0.0.1:{}", free_port());
+    let store = format!("http://127.0.0.1:{}", common::free_port());
     let mut server = Logged::start(
         &db,
         "trace",

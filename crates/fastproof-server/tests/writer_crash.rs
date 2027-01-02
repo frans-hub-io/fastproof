@@ -34,14 +34,6 @@ fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 async fn count(db: &TestDb, sql: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
         .fetch_one(&db.pool)
@@ -70,8 +62,14 @@ fn writer(db: &TestDb, dir: &std::path::Path, n: usize, kafka_vars: &[(&str, Str
         .env("FASTPROOF_DATABASE_MAX_CONNECTIONS", "6")
         .env("FASTPROOF_MIGRATE", "off")
         .env("FASTPROOF_ROLES", "writer")
-        .env("FASTPROOF_LISTEN", format!("127.0.0.1:{}", free_port()))
-        .env("FASTPROOF_OPS_LISTEN", format!("127.0.0.1:{}", free_port()))
+        .env(
+            "FASTPROOF_LISTEN",
+            format!("127.0.0.1:{}", common::free_port()),
+        )
+        .env(
+            "FASTPROOF_OPS_LISTEN",
+            format!("127.0.0.1:{}", common::free_port()),
+        )
         .env("FASTPROOF_BLOB_DIR", dir.join("blobs"))
         .env("FASTPROOF_SPOOL_DIR", dir.join("spool"))
         .env("FASTPROOF_ADMIN_TOKENS_FILE", &tokens)

@@ -17,6 +17,11 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 const PROJECT: &str = "example-project";
+/// A longer settle time than `FAST`: on a busy machine the replay of a recording can take more than
+/// 200 ms between a test's finish and its file (testng-v2-async), which a real agent sends within
+/// the 2 s default.
+const SETTLE: (&str, &str) = ("FASTPROOF_RP_SETTLE_MS", "1000");
+
 const FAST: &[(&str, &str)] = &[
     ("FASTPROOF_RP_SETTLE_MS", "200"),
     ("FASTPROOF_RP_FINISH_GRACE_SECONDS", "3"),
@@ -588,7 +593,7 @@ async fn snapshots_for(extra: &[(&str, &str)], names: &[String]) {
 
 #[tokio::test]
 async fn recordings_match_their_snapshots_direct() {
-    snapshots_for(&[], &recordings()).await;
+    snapshots_for(&[SETTLE], &recordings()).await;
 }
 
 #[tokio::test]
@@ -598,12 +603,9 @@ async fn recordings_match_their_snapshots_kafka() {
         return;
     };
     let prefix = format!("fptest{:08x}.", rand::random::<u32>());
-    // A longer settle time than `FAST`: through Kafka the replay of a recording can take more
-    // than 200 ms between a test's finish and its file (testng-v2-async), which a real agent
-    // sends within the 2 s default.
     snapshots_for(
         &[
-            ("FASTPROOF_RP_SETTLE_MS", "1000"),
+            SETTLE,
             ("FASTPROOF_INGEST_MODE", "kafka"),
             ("FASTPROOF_KAFKA_BROKERS", &brokers),
             ("FASTPROOF_KAFKA_TOPIC_PREFIX", &prefix),
@@ -618,7 +620,7 @@ async fn recordings_match_their_snapshots_kafka() {
 /// A retry after a lost response must not change the outcome.
 #[tokio::test]
 async fn duplicated_requests_change_nothing() {
-    let Some((_db, s, token)) = setup(&[]).await else {
+    let Some((_db, s, token)) = setup(&[SETTLE]).await else {
         return;
     };
     let mut seen = Vec::new();

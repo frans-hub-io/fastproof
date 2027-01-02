@@ -3,18 +3,10 @@
 
 mod common;
 
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use common::TestDb;
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 #[tokio::test]
 async fn migrate_needs_only_the_database_and_serve_starts() {
@@ -68,7 +60,9 @@ async fn migrate_needs_only_the_database_and_serve_starts() {
     let dir = tempfile::tempdir().unwrap();
     let tokens = dir.path().join("tokens");
     std::fs::write(&tokens, format!("admin:admin:{}\n", common::ADMIN_TOKEN)).unwrap();
-    let (port, ops) = (free_port(), free_port());
+    let (port, ops) = (common::free_port(), common::free_port());
+    let log_path = dir.path().join("serve.log");
+    let log_file = std::fs::File::create(&log_path).unwrap();
     let mut child = Command::new(bin)
         .arg("serve")
         .env_clear()
@@ -79,8 +73,9 @@ async fn migrate_needs_only_the_database_and_serve_starts() {
         .env("FASTPROOF_BLOB_DIR", dir.path().join("blobs"))
         .env("FASTPROOF_SPOOL_DIR", dir.path().join("spool"))
         .env("FASTPROOF_ADMIN_TOKENS_FILE", &tokens)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .env("FASTPROOF_LOG_FORMAT", "text")
+        .stdout(log_file.try_clone().unwrap())
+        .stderr(log_file)
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -122,7 +117,11 @@ async fn migrate_needs_only_the_database_and_serve_starts() {
     .await;
     child.kill().unwrap();
     let _ = child.wait();
-    assert!(ready, "serve did not become ready");
+    assert!(
+        ready,
+        "serve did not become ready:\n{}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
     assert_eq!(me.unwrap(), 200);
     assert_eq!(
         version.unwrap()["version"],
@@ -201,23 +200,26 @@ async fn serve_waits_for_postgresql_and_kafka_at_start() {
         real.host_str().unwrap(),
         real.port().unwrap_or(5432)
     );
-    let pg_port = free_port();
+    let pg_port = common::free_port();
     real.set_port(Some(pg_port)).unwrap();
     let kafka = std::env::var("FASTPROOF_TEST_KAFKA_BROKERS")
         .ok()
         .filter(|v| !v.is_empty());
-    let kafka_port = free_port();
+    let kafka_port = common::free_port();
     let dir = tempfile::tempdir().unwrap();
     let tokens = dir.path().join("tokens");
     std::fs::write(&tokens, format!("admin:admin:{}\n", common::ADMIN_TOKEN)).unwrap();
     let log_path = dir.path().join("serve.log");
-    let ops = free_port();
+    let ops = common::free_port();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_fastproof"));
     cmd.arg("serve")
         .env_clear()
         .env("FASTPROOF_DATABASE_URL", real.as_str())
         .env("FASTPROOF_DATABASE_WAIT", "2m")
-        .env("FASTPROOF_LISTEN", format!("127.0.0.1:{}", free_port()))
+        .env(
+            "FASTPROOF_LISTEN",
+            format!("127.0.0.1:{}", common::free_port()),
+        )
         .env("FASTPROOF_OPS_LISTEN", format!("127.0.0.1:{ops}"))
         .env("FASTPROOF_BLOB_DIR", dir.path().join("blobs"))
         .env("FASTPROOF_SPOOL_DIR", dir.path().join("spool"))
@@ -311,7 +313,10 @@ async fn serve_gives_up_after_the_connect_timeout() {
                 .env_clear()
                 .env(
                     "FASTPROOF_DATABASE_URL",
-                    format!("postgres://fp:secret-pw@127.0.0.1:{}/fp", free_port()),
+                    format!(
+                        "postgres://fp:secret-pw@127.0.0.1:{}/fp",
+                        common::free_port()
+                    ),
                 )
                 .env("FASTPROOF_DATABASE_CONNECT_TIMEOUT_SECONDS", "3")
                 .env("FASTPROOF_LISTEN", "127.0.0.1:0")
@@ -349,7 +354,7 @@ async fn migrate_waits_for_postgresql() {
     };
     let mut url = url::Url::parse(&db.url).unwrap();
     let target = format!("{}:{}", url.host_str().unwrap(), url.port().unwrap_or(5432));
-    let port = free_port();
+    let port = common::free_port();
     url.set_port(Some(port)).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let log_path = dir.path().join("migrate.log");

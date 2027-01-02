@@ -13,14 +13,6 @@ use common::{ADMIN_TOKEN, TestDb};
 use futures::StreamExt;
 use serde_json::{Value, json};
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 #[tokio::test]
 async fn sigterm_finishes_requests_in_flight_and_exits_within_the_timeout() {
     let Some(db) = TestDb::new().await else {
@@ -30,7 +22,7 @@ async fn sigterm_finishes_requests_in_flight_and_exits_within_the_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let tokens = dir.path().join("tokens");
     std::fs::write(&tokens, format!("admin:admin:{ADMIN_TOKEN}\n")).unwrap();
-    let (port, ops) = (free_port(), free_port());
+    let (port, ops) = (common::free_port(), common::free_port());
     let mut child = Command::new(bin)
         .arg("serve")
         .env_clear()

@@ -28,14 +28,6 @@ fn env(k: &str) -> Option<String> {
     std::env::var(k).ok().filter(|v| !v.is_empty())
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn status_kib(pid: u32, field: &str) -> Option<u64> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     s.lines()
@@ -230,8 +222,14 @@ async fn writer_memory_stays_bounded_while_draining_a_backlog() {
         .env("FASTPROOF_DATABASE_URL", &db.url)
         .env("FASTPROOF_MIGRATE", "off")
         .env("FASTPROOF_ROLES", "writer")
-        .env("FASTPROOF_LISTEN", format!("127.0.0.1:{}", free_port()))
-        .env("FASTPROOF_OPS_LISTEN", format!("127.0.0.1:{}", free_port()))
+        .env(
+            "FASTPROOF_LISTEN",
+            format!("127.0.0.1:{}", common::free_port()),
+        )
+        .env(
+            "FASTPROOF_OPS_LISTEN",
+            format!("127.0.0.1:{}", common::free_port()),
+        )
         .env("FASTPROOF_BLOB_DIR", dir.path().join("blobs"))
         .env("FASTPROOF_SPOOL_DIR", dir.path().join("spool"))
         .env("FASTPROOF_ADMIN_TOKENS_FILE", &tokens)

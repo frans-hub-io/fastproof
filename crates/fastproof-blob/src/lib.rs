@@ -35,7 +35,7 @@ use tokio::io::{AsyncWriteExt, BufReader};
 /// Installs ring as the process-wide rustls provider (the build has no other provider); safe
 /// to call more than once.
 pub fn install_crypto_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 /// Objects up to this size are written with one request; larger ones with a multipart upload.
